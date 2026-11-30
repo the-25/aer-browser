@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+AER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$AER_ROOT"
+AER_SETTINGS_APP="$AER_ROOT/.build/tests/SettingsWindowTests.app"
+mkdir -p "$AER_SETTINGS_APP/Contents/MacOS" .build/module-cache
+cp Resources/Info.plist "$AER_SETTINGS_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$AER_SETTINGS_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.aer.settings-window-tests' "$AER_SETTINGS_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName SettingsWindowTests' "$AER_SETTINGS_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName SettingsWindowTests' "$AER_SETTINGS_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable settings-window-checks' "$AER_SETTINGS_APP/Contents/Info.plist"
+AER_SETTINGS_SOURCES=()
+while IFS= read -r AER_SETTINGS_SOURCE; do AER_SETTINGS_SOURCES+=("$AER_SETTINGS_SOURCE"); done < <(rg --files Sources -g '*.swift' | sort)
+xcrun swiftc -swift-version 5 -D AER_EXTERNAL_LINK_TESTING -D AER_LAYOUT_TESTING -parse-as-library -module-cache-path .build/module-cache \
+    -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
+    Tests/TestSupport.swift "${AER_SETTINGS_SOURCES[@]}" Tests/SettingsWindowTests.swift \
+    -L core/target/release -laer_core -lsqlite3 -liconv \
+    -framework AppKit -framework SwiftUI -framework WebKit -framework Security \
+    -o "$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks"
+"$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks"
+"$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --settings-tab

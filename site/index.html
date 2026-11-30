@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#fafaf8">
+<title>Just aer. — A browser for Mac</title>
+<meta name="description" content="A native browser for Apple Silicon Macs with page search, spaces, and wallpapers.">
+<meta property="og:title" content="Just aer. — A browser for Mac">
+<meta property="og:description" content="A native browser for Apple Silicon Macs with page search, spaces, and wallpapers.">
+<meta property="og:type" content="website">
+<!-- TODO: Replace the placeholder origin in og:url, og:image, and canonical with the published site URL. -->
+<meta property="og:url" content="https://aer.example/">
+<meta property="og:image" content="https://aer.example/media/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<link rel="canonical" href="https://aer.example/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="32x32" href="media/favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="media/aer.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="media/apple-touch-icon.png">
+<script>
+  document.documentElement.classList.add('js');
+  setTimeout(() => {
+    if (!window.__landingReady) document.documentElement.classList.remove('js');
+  }, 4000);
+</script>
+<link rel="stylesheet" href="landing.css?v=9">
+<script defer src="landing.js?v=15" onerror="document.documentElement.classList.remove('js')"></script>
+</head>
+<body>
+<svg id="ribbon" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="sage" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="1" y2="0"><stop/><stop/><stop/><stop/></linearGradient>
+    <radialGradient id="shine" gradientUnits="userSpaceOnUse"><stop stop-color="white" stop-opacity=".95"/><stop offset=".38" stop-color="#f5fff7" stop-opacity=".6"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <path id="curve" pathLength="1"/>
+    <mask id="shapeMask" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
+      <use id="maskShape" href="#curve" fill="none" stroke="#fff" stroke-linecap="round"/>
+    </mask>
+    <filter id="softBlur" filterUnits="userSpaceOnUse" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feGaussianBlur/>
+    </filter>
+    <pattern id="noise" patternUnits="userSpaceOnUse" width="128" height="128">
+      <image id="noiseImg" width="128" height="128"/>
+    </pattern>
+  </defs>
+  <path id="curve-body" fill="none" visibility="hidden"/>
+  <g fill="none" stroke-linecap="round" stroke-dasharray="1 2" stroke-dashoffset="1">
+    <use id="edge" href="#curve"/>
+    <use id="rim" href="#curve"/>
+    <use id="surface" href="#curve" stroke="url(#sage)"/>
+    <g id="lit" mask="url(#shapeMask)">
+      <g id="soft">
+        <use id="shadow-outer" href="#curve"/>
+        <use id="shadow" href="#curve"/>
+        <use id="body-outer" href="#curve"/>
+        <use id="body-mid" href="#curve"/>
+        <use id="body" href="#curve"/>
+        <use id="core-outer" href="#curve"/>
+        <use id="core" href="#curve"/>
+      </g>
+    </g>
+    <use id="grain" href="#curve" stroke="url(#noise)"/>
+    <use id="ink" href="#curve" stroke="#2a312d"/>
+    <use id="light" href="#curve" stroke="url(#shine)"/>
+  </g>
+</svg>
+<main>
+<section class="hero">
+  <div>
+    <img class="app-icon" src="media/aer.svg" alt="" data-reveal style="--i:0">
+    <h1 data-reveal style="--i:1" aria-label="Just aer.">
+      <span class="reveal-word" aria-hidden="true"><span>Just</span></span>
+      <span class="reveal-word" aria-hidden="true" style="--word:1"><span>aer.</span></span>
+    </h1>
+    <a class="download" href="aer-mac.zip" download data-reveal style="--i:2"><span aria-hidden="true">↓</span> Download for Mac</a>
+    <p class="note" data-reveal style="--i:3">Apple Silicon · macOS 14 or later</p>
+  </div>
+  <a class="hint" href="#demo" aria-label="Explore the search demo" data-reveal style="--i:5">↓</a>
+</section>
+<section id="demo" aria-labelledby="demo-title">
+  <h2 id="demo-title" data-reveal style="--i:0" aria-label="Just yours.">
+    <span class="reveal-word" aria-hidden="true"><span>Just</span></span>
+    <span class="reveal-word" aria-hidden="true" style="--word:1"><span>yours.</span></span>
+  </h2>
+  <p class="lead" data-reveal style="--i:1">Search a page, then make the window yours.</p>
+  <div class="demo-clip-window" data-reveal style="--i:2">
+    <video id="demo-clip" aria-label="Search in aer." width="1440" height="900" muted playsinline preload="metadata"
+      poster="media/search.jpg?v=2"></video>
+  </div>
+  <div class="demo-clips" role="group" aria-label="Demo clips" data-reveal style="--i:3">
+    <button type="button" data-clip="search" aria-pressed="true" aria-controls="demo-clip">Search</button>
+    <button type="button" data-clip="tabs" aria-pressed="false" aria-controls="demo-clip">Tabs</button>
+    <button type="button" data-clip="space" aria-pressed="false" aria-controls="demo-clip">Wallpapers &amp; Spaces</button>
+  </div>
+  <div class="demo-features">
+    <div data-reveal style="--i:0"><h3>Site colors</h3><p>The toolbar takes on the site’s colors.</p></div>
+    <div data-reveal style="--i:1"><h3>Liquid Glass</h3><p>See through translucent panels.</p></div>
+    <div data-reveal style="--i:2"><h3>Native to Mac</h3><p>Built for Apple Silicon, partly in Rust.</p></div>
+  </div>
+</section>
+<section class="recording" aria-labelledby="recording-title">
+  <h2 id="recording-title" data-reveal style="--i:0" aria-label="Just look.">
+    <span class="reveal-word" aria-hidden="true"><span>Just</span></span>
+    <span class="reveal-word" aria-hidden="true" style="--word:1"><span>look.</span></span>
+  </h2>
+  <div class="recording-window">
+    <video id="browser-recording" aria-label="A recording of the aer. browser"
+      width="2340" height="1448" muted playsinline loop preload="none"
+      poster="media/first.jpg" data-src="media/first.mp4"></video>
+  </div>
+</section>
+<section class="finish" aria-labelledby="finish-title">
+  <h2 id="finish-title" data-reveal style="--i:0" aria-label="Just download.">
+    <span class="reveal-word" aria-hidden="true"><span>Just</span></span>
+    <span class="reveal-word" aria-hidden="true" style="--word:1"><span>download.</span></span>
+  </h2>
+  <a class="download" id="final-download" href="aer-mac.zip" download><span aria-hidden="true">↓</span> Download for Mac</a>
+  <p class="note" data-reveal style="--i:1">Apple Silicon · macOS 14 or later</p>
+</section>
+</main>
+<footer class="site-footer" id="footer">
+  <div class="footer-top">
+    <div>
+      <p class="footer-copyright">© 2026 aer.</p>
+      <p class="footer-credit">Made for Mac. Built by the-25.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer" data-reveal style="--i:0">
+      <a href="aer-mac.zip" download>Download</a>
+      <!-- TODO: Set the Releases URL. -->
+      <a href="#">Releases</a>
+      <a href="mailto:aer.browser@gmail.com">Contact</a>
+      <a href="privacy.html">Privacy</a>
+    </nav>
+  </div>
+  <div class="footer-wordmark-mask" aria-hidden="true">
+    <div class="footer-wordmark" data-reveal style="--i:1">aer.</div>
+  </div>
+</footer>
+</body></html>

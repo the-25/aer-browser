@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>aer — проверяем браузер</title>
+<style>
+body{font:17px/1.5 system-ui,sans-serif;max-width:920px;margin:32px auto;padding:0 22px;color:#20232a;background:#f7f8fb}h1{line-height:1.2}section{background:white;border:1px solid #d5d9e4;border-radius:12px;margin:22px 0;padding:22px;scroll-margin-top:16px}button,input,a{font:inherit}button{padding:8px 12px;margin:4px;cursor:pointer}a{color:#194db4}nav a{display:inline-block;margin:4px 12px 4px 0}output,.result{display:block;background:#eef2fa;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;margin-top:12px}label{display:block;margin:12px 0}img{width:144px;height:96px;object-fit:fill;border:1px solid #9099aa}figure{display:inline-block;margin:8px}video{display:block;max-width:100%;width:560px;background:#111}small{display:block;color:#505969}li{margin:8px 0}details{margin-top:20px}summary{cursor:pointer;font-weight:600}.expected{color:#354b36}
+</style>
+<h1>Проверяем aer</h1>
+<p>Иди сверху вниз. В каждом разделе написано, что нажать и что должно получиться. Если что-то работает иначе, напиши мне номер раздела и что произошло.</p>
+<p>Эта страница работает на твоём компьютере. Выбранные файлы, видео и звук никуда не отправляются. Окно Terminal пока оставь открытым — без него кнопки перестанут работать.</p>
+<nav><a href="#dialogs">Сообщения сайта</a><a href="#uploads">Выбор файлов</a><a href="#popups">Новые вкладки</a><a href="#auth">Сохранение входа</a><a href="#images">Картинки</a><a href="#downloads">Загрузки</a><a href="#errors">Ошибка сайта</a><a href="#video">Видео</a><a href="#capture">Камера и микрофон</a><a href="#screen-share">Показ экрана</a></nav>
+
+<section id="dialogs">
+<h2>1. Сообщения сайта</h2>
+<ol><li>Нажми «Показать сообщение» и закрой появившееся окошко.</li><li>Нажми «Задать вопрос». Сначала выбери OK, затем повтори и выбери «Отмена».</li><li>Нажми «Попросить ввести текст», напиши что-нибудь и подтверди. Повтори с отменой.</li></ol>
+<button id="show-alert">Показать сообщение</button><button id="show-confirm">Задать вопрос</button><button id="show-prompt">Попросить ввести текст</button>
+<output id="dialog-result">Здесь появится результат твоего нажатия.</output>
+<p class="expected"><b>Всё хорошо, если:</b> окошки открываются и закрываются, а результат ниже кнопок совпадает с твоим выбором.</p>
+</section>
+
+<section id="uploads">
+<h2>2. Выбор файлов и папки</h2>
+<ol><li>В поле «Один файл» выбери любой тестовый файл.</li><li>В следующем поле выбери сразу два файла. В последнем — папку с тестовыми файлами.</li><li>Открой выбор ещё раз и нажми «Отмена».</li></ol>
+<label>Один файл: <input id="file-single" type="file"></label><label>Несколько файлов: <input id="file-multiple" type="file" multiple></label><label>Папка: <input id="file-folder" type="file" webkitdirectory directory multiple></label>
+<output id="upload-result">Пока ничего не выбрано.</output>
+<p class="expected"><b>Всё хорошо, если:</b> ниже появляются имена выбранных файлов. Выбор папки показывает файлы внутри неё. После отмены браузером можно пользоваться дальше.</p>
+<small>Страница показывает только имена и размеры. Сами файлы она не читает и никуда не отправляет.</small>
+</section>
+
+<section id="popups">
+<h2>3. Новые вкладки</h2>
+<ol><li>Нажми «Открыть новую вкладку».</li><li>На открывшейся странице нажми «Закрыть это окно». Ты должен вернуться сюда.</li><li>Повтори с кнопкой «Открыть окно по кнопке» — это второй способ, которым сайты открывают страницы.</li></ol>
+<a id="target-blank" href="/popup" target="_blank">Открыть новую вкладку</a> <button id="open-popup">Открыть окно по кнопке</button>
+<output id="popup-result">Сначала нажми ссылку или кнопку выше.</output>
+<p class="expected"><b>Всё хорошо, если:</b> новая страница открывается, а после её закрытия ты возвращаешься к этой проверке. Если сайт не смог закрыть свою страницу кнопкой, закрой её крестиком и напиши мне об этом.</p>
+</section>
+
+<section id="auth">
+<h2>4. Запоминает ли браузер вход</h2>
+<p>Здесь мы проверяем то же, что происходит, когда сайт запоминает тебя после входа. Нажмёшь «Войти» — сразу окажешься в тестовом аккаунте. Регистрироваться и вводить пароль не нужно.</p>
+<h3>Проверка входа</h3>
+<ol><li>Нажми «Войти». Ниже должно появиться «Ты вошёл».</li><li>Полностью закрой aer через <b>⌘Q</b>. Окно Terminal оставь открытым.</li><li>Снова запусти aer с рабочего стола и вернись на эту страницу. Нажми «Проверить вход» — ты всё ещё должен быть внутри.</li><li>Теперь нажми «Выйти» и обнови страницу через <b>⌘R</b>. Вход не должен вернуться сам. Для полной проверки ещё раз закрой и открой aer.</li></ol>
+<a id="login" href="/login">Войти</a> · <a id="logout" href="/logout">Выйти</a> <button id="refresh-account">Проверить вход</button>
+<output id="account-result">Проверяем, выполнен ли вход…</output>
+<p class="expected"><b>Всё хорошо, если:</b> после перезапуска вход сохраняется, а после нажатия «Выйти» — больше не возвращается.</p>
+<h3>Сохраняется ли введённый текст</h3>
+<ol><li>Напиши что-нибудь в поле ниже и нажми «Сохранить текст».</li><li>Обнови страницу через <b>⌘R</b>, затем нажми «Показать сохранённый текст».</li><li>Проверь, что ниже появился именно твой текст. Он также должен остаться после закрытия и повторного запуска aer.</li><li>Когда закончишь, нажми «Удалить текст».</li></ol>
+<label>Твой тестовый текст: <input id="storage-note" value="Проверка aer"></label><button id="save-storage">Сохранить текст</button><button id="read-storage">Показать сохранённый текст</button><button id="clear-storage">Удалить текст</button>
+<output id="storage-result">Напиши текст и нажми «Сохранить текст».</output>
+<details id="session-storage"><summary>Дополнительно: вкладка с важными данными не должна засыпать</summary>
+<p>Чтобы экономить память, aer может выгружать вкладки, которыми давно не пользуются. Но если сайт держит в такой вкладке важные временные данные, их нужно сохранить.</p>
+<ol><li>Нажми «Сохранить состояние вкладки».</li><li>Переключись на другую вкладку и не возвращайся сюда 18–20 минут.</li><li>Наведи на эту вкладку. В карточке должно быть «В фоне», а не «Выгружена».</li><li>Вернись сюда и нажми «Удалить временные данные».</li></ol>
+<button id="save-session">Сохранить состояние вкладки</button><button id="clear-session">Удалить временные данные</button><output id="session-result">Эту дополнительную проверку ты пока не запускал.</output>
+<p>Обычный сон проверяется на отдельной простой странице. Скопируй адрес ссылки <a id="clean-page" href="/clean">«Страница для проверки сна»</a>, создай новую вкладку через <b>⌘T</b> и вставь туда адрес. Для этой проверки нужна именно новая вкладка, созданная тобой.</p>
+</details>
+<small>На время этой проверки не закрывай и не перезапускай Terminal: адрес тестовой страницы должен остаться тем же. Приватное окно проверяется отдельно — после закрытия всех приватных окон его вход и сохранённый текст должны исчезнуть.</small>
+</section>
+
+<section id="images">
+<h2>5. Сохранение картинок</h2>
+<ol><li>Нажми правой кнопкой по первой картинке и выбери «Загрузить изображение».</li><li>Выбери папку для сохранения. Проверь файл в Finder и запись в загрузках aer.</li><li>Повтори для второй и третьей картинки, сохраняя их под разными именами.</li></ol>
+<figure><img id="image-http" src="/image.png" alt="Тестовая картинка 1"><figcaption>Картинка 1</figcaption></figure><figure><img id="image-data" src="data:image/png;base64,{{PNG_BASE64}}" alt="Тестовая картинка 2"><figcaption>Картинка 2</figcaption></figure><figure><img id="image-blob" alt="Тестовая картинка 3"><figcaption>Картинка 3</figcaption></figure>
+<output id="image-result">Готовим картинки…</output>
+<p class="expected"><b>Всё хорошо, если:</b> все три картинки сохранились и видны в загрузках. Они выглядят одинаково, но устроены по-разному — поэтому стоит проверить каждую.</p>
+</section>
+
+<section id="downloads">
+<h2>6. Скачивание и пауза</h2>
+<ol><li>Скачай маленький файл и найди его в панели загрузок aer.</li><li>Начни скачивать медленный файл. Он весит 16 МБ и скачивается примерно полминуты.</li><li>Пока он скачивается, открой загрузки aer, нажми «Пауза», немного подожди и нажми «Продолжить».</li><li>Дождись завершения. Затем отдельно проверь кнопку «Скачать созданный на странице файл».</li></ol>
+<a id="download-small" href="/small.txt" download>Скачать маленький файл</a> · <a id="download-slow" href="/slow.bin" download>Скачать медленный файл (16 МБ)</a> <button id="download-blob">Скачать созданный на странице файл</button>
+<output id="download-result">Сначала выбери, какой файл скачать.</output>
+<p class="expected"><b>Всё хорошо, если:</b> файлы появляются в загрузках и сохраняются в выбранную папку. Пауза останавливает передачу, а продолжение доводит тот же файл до конца.</p>
+<small>Terminal оставь открытым до окончания скачивания. Файлы запускать или устанавливать не нужно.</small>
+</section>
+
+<section id="errors">
+<h2>7. Если сайт ответил ошибкой</h2>
+<p><a id="http-error" href="/error">Открыть страницу с ошибкой</a>, затем вернись кнопкой «Назад» в aer.</p>
+<p class="expected"><b>Всё хорошо, если:</b> появляется надпись «Тестовая ошибка сайта», а возврат назад работает. Ошибка здесь сделана специально — браузер при этом не должен закрываться или зависать.</p>
+<small>Это проверка ошибки самого сайта. Работу без интернета нужно проверять отдельно.</small>
+</section>
+
+<section id="video">
+<h2>8. Видео на весь экран</h2>
+<ol><li>Выбери любой короткий тестовый видеофайл на компьютере.</li><li>Запусти видео, поставь на паузу, перемотай и снова включи.</li><li>Нажми кнопку полного экрана на самом видео. Выйди через <b>Esc</b>.</li></ol>
+<input id="video-file" type="file" accept="video/*"><video id="local-video" controls playsinline></video><output id="video-result">Видео пока не выбрано.</output>
+<p class="expected"><b>Всё хорошо, если:</b> видео воспроизводится на весь экран, а после выхода ты возвращаешься к тому же видео. Файл остаётся на твоём компьютере.</p>
+</section>
+
+<section id="capture">
+<h2>9. Камера и микрофон</h2>
+<ol><li>Нажми «Включить камеру». Если появится запрос, разреши доступ. Ниже должно появиться изображение с камеры.</li><li>Нажми «Выключить камеру и микрофон».</li><li>Теперь нажми «Включить микрофон» и разреши доступ. Ниже должно появиться сообщение, что микрофон включён. Звук здесь специально не проигрывается.</li><li>Снова выключи устройства. Потом повтори проверку, выбрав «Запретить» в запросе доступа, если он появится.</li></ol>
+<button id="request-camera">Включить камеру</button><button id="request-microphone">Включить микрофон</button><button id="stop-capture">Выключить камеру и микрофон</button><video id="camera-preview" autoplay muted playsinline></video><output id="capture-result">Камера и микрофон пока не включены.</output>
+<p class="expected"><b>Всё хорошо, если:</b> разрешённое устройство включается, запрещённое — нет. После выключения исчезает изображение с камеры и системный индикатор её использования.</p>
+<small>Записи и передачи нет. Если macOS ранее запретила aer доступ, его нужно проверить в системных настройках. При уходе с этой страницы устройства выключаются.</small>
+</section>
+
+<section id="screen-share">
+<h2>10. Показ экрана — дополнительная проверка</h2>
+<p>Этот пункт пока можно пропустить: поддержка показа экрана ещё не подтверждена. Если кнопка доступна, выбери обычное тестовое окно, затем останови показ. Изображение никуда не отправляется и не записывается.</p>
+<button id="request-screen">Выбрать окно для показа</button><button id="stop-screen">Остановить показ</button><output id="screen-result">Проверяем, доступен ли показ экрана…</output>
+</section>
+<script>
+const $ = id => document.getElementById(id), out = (id, text) => $(id).textContent = text;
+$('show-alert').onclick = () => { alert('Это тестовое сообщение. Нажми OK, чтобы закрыть его.'); out('dialog-result', 'Сообщение закрыто. Можно переходить к следующей кнопке.'); };
+$('show-confirm').onclick = () => out('dialog-result', confirm('Выбери OK или «Отмена». Твой выбор появится на странице.') ? 'Ты выбрал OK.' : 'Ты выбрал «Отмена».');
+$('show-prompt').onclick = () => { const value = prompt('Напиши любой тестовый текст.', 'Привет, aer'); out('dialog-result', value === null ? 'Ты отменил ввод текста.' : `Ты ввёл: ${value}`); };
+['file-single', 'file-multiple', 'file-folder'].forEach(id => $(id).onchange = () => out('upload-result', Array.from($(id).files, file => `${file.webkitRelativePath || file.name} — ${file.size} байт`).join('\n') || 'Пока ничего не выбрано.'));
+$('open-popup').onclick = () => { const popup = window.open('/popup', 'aer-manual-qa-popup', 'width=560,height=360'); out('popup-result', popup ? 'Проверь открывшуюся страницу и нажми там «Закрыть это окно».' : 'Новое окно не открылось. Запомни, было ли сообщение о блокировке, и напиши мне.'); };
+async function account() { try { const response = await fetch('/account'); const status = await response.text(); out('account-result', status.startsWith('Фиктивный вход активен:') ? 'Ты вошёл. Браузер запомнил вход на этой тестовой странице.' : status.startsWith('Вы не вошли:') ? 'Сейчас ты не вошёл. Нажми «Войти», чтобы начать проверку.' : status); } catch (error) { out('account-result', 'Не удалось проверить вход. Убедись, что окно Terminal ещё открыто, и обнови страницу.'); } }
+$('refresh-account').onclick = account; account();
+function storage(action) { try { const key = 'aer-manual-qa-note'; if (action === 'save') localStorage.setItem(key, $('storage-note').value); if (action === 'clear') localStorage.removeItem(key); const value = localStorage.getItem(key); out('storage-result', value === null ? 'Сохранённого текста нет.' : `Сохранённый текст: ${value}`); } catch (error) { out('storage-result', 'Не удалось сохранить или прочитать текст. Обнови страницу и попробуй ещё раз.'); } }
+$('save-storage').onclick = () => storage('save'); $('read-storage').onclick = () => storage('read'); $('clear-storage').onclick = () => storage('clear');
+function session(save) { try { const key = 'aer-manual-qa-session'; if (save) sessionStorage.setItem(key, 'Сохраните состояние вкладки'); else sessionStorage.removeItem(key); out('session-result', save ? 'Состояние сохранено. Переключись на другую вкладку; эта должна остаться в памяти.' : 'Тестовые временные данные удалены.'); } catch (error) { out('session-result', 'Не удалось изменить временные данные вкладки. Обнови страницу и попробуй ещё раз.'); } }
+$('save-session').onclick = () => session(true); $('clear-session').onclick = () => session(false);
+const objectURLs = [], streams = new Map(), generations = new Map();
+fetch('/image.png').then(response => response.blob()).then(blob => { const url = URL.createObjectURL(blob); objectURLs.push(url); $('image-blob').src = url; out('image-result', 'Все три картинки готовы. Можно сохранять их правой кнопкой.'); }).catch(error => out('image-result', 'Третья картинка не загрузилась. Проверь, что Terminal открыт, и обнови страницу.'));
+$('download-blob').onclick = () => { const url = URL.createObjectURL(new Blob(['Тестовый файл aer\n'], {type:'text/plain;charset=utf-8'})); objectURLs.push(url); const link = document.createElement('a'); link.href = url; link.download = 'aer-blob.txt'; document.body.append(link); link.click(); link.remove(); out('download-result', 'Теперь проверь панель загрузок aer: там должен появиться aer-blob.txt.'); };
+let videoURL;
+$('video-file').onchange = () => { const file = $('video-file').files[0]; if (!file) return; if (videoURL) URL.revokeObjectURL(videoURL); videoURL = URL.createObjectURL(file); $('local-video').src = videoURL; out('video-result', `Выбрано видео: ${file.name}. Нажми ▶ на плеере.`); };
+$('local-video').onerror = () => out('video-result', 'Это видео не удалось воспроизвести. Попробуй другой файл и сообщи, какой не открылся.');
+function stop(name) { generations.set(name, (generations.get(name) || 0) + 1); const stream = streams.get(name); if (stream) stream.getTracks().forEach(track => track.stop()); streams.delete(name); if (name === 'devices') $('camera-preview').srcObject = null; }
+function captureError(error) { if (['NotAllowedError','PermissionDeniedError'].includes(error.name)) return 'Доступ запрещён. Проверь разрешения этого сайта в aer и доступ aer к устройству в настройках macOS.'; if (['NotFoundError','DevicesNotFoundError'].includes(error.name)) return 'Подходящее устройство не найдено. Проверь, подключена ли камера или микрофон.'; if (['NotReadableError','TrackStartError'].includes(error.name)) return 'Устройство не удалось включить. Возможно, оно занято другим приложением или недоступно в macOS.'; if (error.name === 'AbortError') return 'Включение отменено. Можно попробовать ещё раз.'; return 'Не удалось включить эту возможность. Сообщи мне номер раздела и что было перед этим.'; }
+async function capture(name, constraints) { const id = name === 'screen' ? 'screen-result' : 'capture-result'; stop(name); const generation = generations.get(name); out(id, 'Подтверди доступ, если появилось окошко с запросом.'); try { const media = navigator.mediaDevices; if (!media || typeof media[name === 'screen' ? 'getDisplayMedia' : 'getUserMedia'] !== 'function') { out(id, 'Эта возможность сейчас недоступна в браузере. Этот пункт пока можно пропустить.'); return; } const stream = await media[name === 'screen' ? 'getDisplayMedia' : 'getUserMedia'](constraints); if (generation !== generations.get(name)) { stream.getTracks().forEach(track => track.stop()); return; } streams.set(name, stream); if (name === 'devices' && constraints.video) $('camera-preview').srcObject = stream; stream.getTracks().forEach(track => track.onended = () => out(id, 'Устройство или показ экрана выключены.')); out(id, name === 'screen' ? 'Окно выбрано. Когда закончишь проверку, нажми «Остановить показ».' : constraints.video ? 'Камера включена. Ниже должно быть видно изображение.' : 'Микрофон включён. Звук здесь не проигрывается и не записывается.'); } catch (error) { if (generation === generations.get(name)) out(id, captureError(error)); } }
+$('request-camera').onclick = () => capture('devices', {video:true,audio:false}); $('request-microphone').onclick = () => capture('devices', {video:false,audio:true});
+$('stop-capture').onclick = () => { stop('devices'); out('capture-result', 'Камера и микрофон выключены.'); };
+const screenSupported = typeof navigator.mediaDevices?.getDisplayMedia === 'function'; $('request-screen').disabled = !screenSupported; out('screen-result', screenSupported ? 'Кнопка доступна. Проверку можно начать, если хочешь.' : 'Показ экрана сейчас недоступен. Этот пункт можно пропустить.');
+$('request-screen').onclick = () => capture('screen', {video:true,audio:false}); $('stop-screen').onclick = () => { stop('screen'); out('screen-result', 'Показ экрана остановлен.'); };
+addEventListener('pagehide', event => { stop('devices'); stop('screen'); if (!event.persisted) { objectURLs.forEach(url => URL.revokeObjectURL(url)); if (videoURL) URL.revokeObjectURL(videoURL); } });
+</script>
+</html>

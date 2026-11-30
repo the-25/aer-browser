@@ -1,0 +1,9 @@
+.build/
+build/
+.toolchains/
+.superpowers/
+core/target/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+browser-concepts-preview.html
