@@ -9,7 +9,7 @@ aer. is a native macOS browser built with Swift, system WebKit, and a Rust core.
 - Search open tabs, bookmarks, and history from the address bar.
 - Organize tabs in spaces and view multiple pages in one window.
 - Use private windows, built-in content blocking, and site controls.
-- Import browsing data from supported browsers.
+- Import browsing data from supported browsers during first-time setup.
 
 ## Requirements and build
 

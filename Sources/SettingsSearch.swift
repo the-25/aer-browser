@@ -90,7 +90,6 @@ enum SettingsSearchIndex {
         .init(section: .passwords, titleKey: "Offer to save passwords", anchor: "password-saving", keywords: "saving credentials сохранение паролей", regularOnly: true),
         .init(section: .passwords, titleKey: "Offer password autofill", anchor: "password-filling", keywords: "fill login автозаполнение паролей", regularOnly: true),
         .init(section: .passwords, titleKey: "Password save exceptions", anchor: "password-save-exceptions", keywords: "never ask site исключения не спрашивать", regularOnly: true),
-        .init(section: .general, titleKey: "Welcome to aer.", anchor: "welcome", keywords: "getting started import transfer первые шаги импорт перенос", regularOnly: true),
 
         .init(section: .glass, titleKey: "Glass intensity", anchor: "glass-strength",
               keywords: "slider toolbar buttons search field address bar ползунок прозрачность стеклянные кнопки панели строка поиска адресная"),

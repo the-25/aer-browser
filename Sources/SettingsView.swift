@@ -100,7 +100,6 @@ struct SettingsRootView: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject var navigation: SettingsNavigationState
     var embedded = false
-    let replayWelcome: () -> Void
     let showDownloads: () -> Void
     let createSpace: () -> Void
     @State private var homeImageError: String?
@@ -618,14 +617,6 @@ struct SettingsRootView: View {
                     .accessibilityHint(AerL10n.string("See recent downloads and show files in Finder."))
                     .accessibilityIdentifier("aer-settings-downloads")
                 }
-                SettingsGroup("Getting started", palette: palette) {
-                    settingRow(AerL10n.string("Welcome to aer."), symbol: "sparkles", detail: AerL10n.string("Return to setup and browser import."), anchor: "welcome") {
-                        Button(AerL10n.string("Show Welcome"), action: replayWelcome)
-                            .accessibilityIdentifier("aer-settings-welcome")
-                    }
-                }
-                .controlSize(.regular)
-                .disabled(writingImport)
             }
         }
     }

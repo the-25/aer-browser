@@ -279,13 +279,6 @@ import WebKit
     private func makeSettingsView(for context: WindowContext, embedded: Bool) -> SettingsRootView {
         let model = context.model
         return SettingsRootView(model: model, navigation: context.settingsNavigation, embedded: embedded,
-            replayWelcome: { [weak context, weak model] in
-                guard let context, let model, !model.dataImportBusy else { return }
-                if embedded { model.closeTab(BrowserModel.UtilityTab.settings.rawValue) }
-                else { context.settingsWindow?.performClose(nil) }
-                model.showWelcome()
-                context.window.makeKeyAndOrderFront(nil)
-            },
             showDownloads: { [weak context, weak model] in
                 guard let context, let model, !model.dataImportBusy else { return }
                 if embedded { model.closeTab(BrowserModel.UtilityTab.settings.rawValue) }

@@ -136,9 +136,9 @@ import Darwin
                     results("saved logins", privateWindow: true).isEmpty &&
                     results("autofill", privateWindow: true).isEmpty,
                     "Search must find password controls only in regular windows")
-        try require(results("импорт").first?.anchor == "welcome" &&
+        try require(results("импорт").isEmpty && results("import").isEmpty &&
                     SettingsSection.allCases.allSatisfy { $0.rawValue != "importing" },
-                    "Import search must lead to Welcome without a separate Settings section")
+                    "Settings search must omit Welcome replay and browser import")
         try require(results("cache").first?.anchor == "website-data", "Search must find website data by its cache alias")
         try require(!results("show bookmarks bar").contains { $0.anchor == "bookmarks-bar" } &&
                     results("панель закладок").first?.anchor == "home-bookmarksBar",
