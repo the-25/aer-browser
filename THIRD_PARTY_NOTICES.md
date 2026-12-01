@@ -1,5 +1,7 @@
 # Third-party notices
 
+The names and logos of Chrome, Firefox, Microsoft Edge, Brave, Vivaldi, and Safari are trademarks of their respective owners. They are used solely to identify browser import sources and are outside the scope of the MIT License.
+
 The bundled domain and cosmetic content-blocking rules are adapted from Search’s `Shield.swift`. The app bundles the original notice. [Source revision](https://github.com/driceroland/Search/blob/57912adc64631bb928b7af68d2172e0415bb0760/Sources/Search/Shield.swift) · [Bundled notices and browser icon credits](Resources/ThirdPartyNotices.txt)
 
 ```text

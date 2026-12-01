@@ -13,6 +13,10 @@ aer. is a native macOS browser built with Swift, system WebKit, and a Rust core.
 
 To import again, go to **Settings → General → Import from another browser…**. The browser picker opens in a dedicated **Import** tab.
 
+## Install
+
+Download the latest DMG from Releases. The beta is not notarized. See the [install guide](https://aer-browser.pages.dev/install).
+
 ## Requirements and build
 
 macOS 14 or later on an Apple Silicon Mac. Building requires Xcode and stable Rust.
@@ -23,7 +27,7 @@ bash scripts/build.sh
 
 The build is saved to `build/aer.app`.
 
-[Website](https://aer.example/) · [Releases](https://aer.example/releases) · [Русское руководство](docs/guide.ru.md)
+[Website](https://aer-browser.pages.dev/) · [Releases](https://github.com/the-25/aer-browser/releases) · [Русское руководство](docs/guide.ru.md)
 
 ## License
 

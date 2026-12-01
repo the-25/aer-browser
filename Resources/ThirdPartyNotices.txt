@@ -8,6 +8,10 @@ Brave: https://brave.com/static-assets/images/cropped-brave_appicon_release-192x
 Vivaldi: Vivaldi for macOS (https://vivaldi.com/press/)
 Safari: Safari for macOS, supplied by the system.
 
+The names and logos of Chrome, Firefox, Microsoft Edge, Brave, Vivaldi, and
+Safari are trademarks of their respective owners. They are used solely to
+identify browser import sources and are outside the scope of the MIT License.
+
 Content blocking domain and cosmetic rules are adapted from Search:
 https://github.com/driceroland/Search/blob/57912adc64631bb928b7af68d2172e0415bb0760/Sources/Search/Shield.swift
 
