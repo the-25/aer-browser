@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#fafaf8">
+<meta name="description" content="Install aer. on an Apple Silicon Mac with macOS 14 or later.">
+<title>Install the beta — aer.</title>
+<link rel="canonical" href="https://aer-browser.pages.dev/install.html">
+<link rel="icon" type="image/svg+xml" href="media/aer.svg">
+<link rel="stylesheet" href="landing.css?v=10">
+</head>
+<body>
+<main class="info-page">
+  <a href="./">Back to aer.</a>
+  <h1>Install the beta</h1>
+  <p>Beta 0.1.0 · Apple Silicon · macOS 14+ · 39.1 MB</p>
+  <p>This beta is not notarized by Apple, so macOS may block the first launch.</p>
+  <ol>
+    <li>Download the <a href="/download/aer-0.1.0.dmg" download>DMG</a> and its <a href="/download/aer-0.1.0.dmg.sha256" download>SHA-256 file</a>. Verify the download using the command below.</li>
+    <li>Open the DMG in Finder and drag <strong>aer.app</strong> into <strong>Applications</strong>.</li>
+    <li>Open <strong>aer.app</strong> from Applications. If Finder offers <strong>Open</strong> when you right-click the app, you can try that option.</li>
+    <li>If macOS blocks the launch, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong> after the first attempt. Confirm only if you trust the source and the checksum matches.</li>
+    <li>Follow the welcome screens. Importing browsing data is optional.</li>
+  </ol>
+  <h2>Verify SHA-256</h2>
+  <p>With both files in the same folder, open Terminal in that folder and run:</p>
+  <pre><code>shasum -a 256 -c aer-0.1.0.dmg.sha256</code></pre>
+  <p>The expected result is <code>aer-0.1.0.dmg: OK</code>.</p>
+  <p><a href="https://support.apple.com/102445">Apple’s guide to opening apps safely</a></p>
+</main>
+</body>
+</html>

@@ -9,12 +9,11 @@
 <meta property="og:title" content="Just aer. — A browser for Mac">
 <meta property="og:description" content="A native browser for Apple Silicon Macs with page search, spaces, and wallpapers.">
 <meta property="og:type" content="website">
-<!-- TODO: Replace the placeholder origin in og:url, og:image, and canonical with the published site URL. -->
-<meta property="og:url" content="https://aer.example/">
-<meta property="og:image" content="https://aer.example/media/og.png">
+<meta property="og:url" content="https://aer-browser.pages.dev/">
+<meta property="og:image" content="https://aer-browser.pages.dev/media/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<link rel="canonical" href="https://aer.example/">
+<link rel="canonical" href="https://aer-browser.pages.dev/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" sizes="32x32" href="media/favicon-32.png">
 <link rel="icon" type="image/svg+xml" href="media/aer.svg">
@@ -25,7 +24,7 @@
     if (!window.__landingReady) document.documentElement.classList.remove('js');
   }, 4000);
 </script>
-<link rel="stylesheet" href="landing.css?v=9">
+<link rel="stylesheet" href="landing.css?v=10">
 <script defer src="landing.js?v=15" onerror="document.documentElement.classList.remove('js')"></script>
 </head>
 <body>
@@ -73,8 +72,12 @@
       <span class="reveal-word" aria-hidden="true"><span>Just</span></span>
       <span class="reveal-word" aria-hidden="true" style="--word:1"><span>aer.</span></span>
     </h1>
-    <a class="download" href="aer-mac.zip" download data-reveal style="--i:2"><span aria-hidden="true">↓</span> Download for Mac</a>
-    <p class="note" data-reveal style="--i:3">Apple Silicon · macOS 14 or later</p>
+    <p class="beta-warning">This beta is not notarized. <a href="install.html">How to open it</a></p>
+    <div class="download-actions">
+      <a class="download" href="/download/aer-0.1.0.dmg" download><span aria-hidden="true">↓</span> Download for Mac</a>
+      <a class="checksum" href="/download/aer-0.1.0.dmg.sha256" download>SHA-256</a>
+    </div>
+    <p class="note">Beta 0.1.0 · Apple Silicon · macOS 14+ · 39.1 MB</p>
   </div>
   <a class="hint" href="#demo" aria-label="Explore the search demo" data-reveal style="--i:5">↓</a>
 </section>
@@ -115,20 +118,23 @@
     <span class="reveal-word" aria-hidden="true"><span>Just</span></span>
     <span class="reveal-word" aria-hidden="true" style="--word:1"><span>download.</span></span>
   </h2>
-  <a class="download" id="final-download" href="aer-mac.zip" download><span aria-hidden="true">↓</span> Download for Mac</a>
-  <p class="note" data-reveal style="--i:1">Apple Silicon · macOS 14 or later</p>
+  <p class="beta-warning">This beta is not notarized. <a href="install.html">How to open it</a></p>
+  <div class="download-actions">
+    <a class="download" id="final-download" href="/download/aer-0.1.0.dmg" download><span aria-hidden="true">↓</span> Download for Mac</a>
+    <a class="checksum" href="/download/aer-0.1.0.dmg.sha256" download>SHA-256</a>
+  </div>
+  <p class="note">Beta 0.1.0 · Apple Silicon · macOS 14+ · 39.1 MB</p>
 </section>
 </main>
 <footer class="site-footer" id="footer">
   <div class="footer-top">
     <div>
       <p class="footer-copyright">© 2026 aer.</p>
-      <p class="footer-credit">Made for Mac. Built by the-25.</p>
+      <p class="footer-credit">Made for Mac. Built by <a href="https://github.com/the-25">the-25</a>.</p>
     </div>
     <nav class="footer-links" aria-label="Footer" data-reveal style="--i:0">
-      <a href="aer-mac.zip" download>Download</a>
-      <!-- TODO: Set the Releases URL. -->
-      <a href="#">Releases</a>
+      <a href="https://github.com/the-25/aer-browser">Source on GitHub</a>
+      <a href="releases.html">Releases</a>
       <a href="mailto:aer.browser@gmail.com">Contact</a>
       <a href="privacy.html">Privacy</a>
     </nav>

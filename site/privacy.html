@@ -4,15 +4,31 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#fafaf8">
+<meta name="description" content="How aer. stores browser data and what its website collects.">
 <title>Privacy — aer.</title>
+<link rel="canonical" href="https://aer-browser.pages.dev/privacy.html">
 <link rel="icon" type="image/svg+xml" href="media/aer.svg">
-<link rel="stylesheet" href="landing.css?v=9">
+<link rel="stylesheet" href="landing.css?v=10">
 </head>
 <body>
-<main class="privacy-page">
-  <a href="index.html">Back</a>
+<main class="info-page">
+  <a href="./">Back to aer.</a>
   <h1>Privacy</h1>
-  <p>TODO: Add the reviewed privacy information for the aer. browser and this website before publication.</p>
+  <h2>Browser data</h2>
+  <p>aer. stores your history, settings, bookmarks, and tabs in a local SQLite database. WebKit stores cookies, caches, and other website data locally. Saved passwords are stored in macOS Keychain.</p>
+  <p>Private windows share a temporary session separate from your regular browsing. Private history and tabs are not written to the regular database. Temporary website data is discarded when the last private window closes. Files you explicitly download remain where you saved them.</p>
+
+  <h2>Network connections</h2>
+  <p>aer. connects to the sites you visit, sends searches to your selected search engine, and fetches site icons. Websites can make their own network requests and use cookies. aer. has no account, cloud sync, telemetry, or analytics.</p>
+
+  <h2>This website</h2>
+  <p>This is a static website. It sets no cookies and runs no analytics. The hosting provider may keep technical request logs. GitHub handles requests when you follow a GitHub link or download a release asset hosted there.</p>
+
+  <h2>Beta builds</h2>
+  <p>The beta is not notarized by Apple. The code is open source and you can build it yourself. <a href="https://github.com/the-25/aer-browser">View the source on GitHub</a>.</p>
+
+  <h2>Contact</h2>
+  <p>Email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
 </main>
 </body>
 </html>
