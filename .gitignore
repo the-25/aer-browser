@@ -1,5 +1,6 @@
 .build/
 build/
+/dist/
 .toolchains/
 .superpowers/
 core/target/
