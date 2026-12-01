@@ -201,9 +201,23 @@ import WebKit
     enum UtilityTab: String, CaseIterable {
         case settings = "aer-settings-tab"
         case downloads = "aer-downloads-tab"
+        case browserImport = "aer-import-tab"
 
-        var title: String { self == .settings ? AerText.settings : AerL10n.string("Downloads") }
-        var symbol: String { self == .settings ? "gearshape" : "arrow.down.to.line" }
+        var title: String {
+            switch self {
+            case .settings: return AerText.settings
+            case .downloads: return AerL10n.string("Downloads")
+            case .browserImport: return AerL10n.string("Import")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .settings: return "gearshape"
+            case .downloads: return "arrow.down.to.line"
+            case .browserImport: return "square.and.arrow.down"
+            }
+        }
     }
     private enum UtilityTabState { case background, selected }
     @Published private var utilityTabs: [UtilityTab: UtilityTabState] = [:]
@@ -211,6 +225,9 @@ import WebKit
     private var selectedUtilityTab: UtilityTab? { utilityTabs.first { $0.value == .selected }?.key }
     var isSettingsTabSelected: Bool { selectedUtilityTab == .settings }
     var isDownloadsTabSelected: Bool { selectedUtilityTab == .downloads }
+    var isImportTabSelected: Bool { selectedUtilityTab == .browserImport }
+    var hasImportTab: Bool { utilityTabs[.browserImport] != nil }
+    var isImportTabApplying = false
     var isUtilityTabSelected: Bool { selectedUtilityTab != nil }
     // Window-local presentation state; never stored with the browsing session.
     @Published var pinnedTabsPreferredWidth: CGFloat?
@@ -237,7 +254,6 @@ import WebKit
     @Published var panel: BrowserPanel?
     @Published var pageIcons: [String: NSImage] = [:]
     @Published var welcomePresented = false
-    var welcomeStartsAtImport = false
     @Published var welcomeCanDismiss = false
     @Published private(set) var setupGuidePresented = false
     @Published var setupSaving = false
@@ -692,7 +708,6 @@ import WebKit
             if automaticallyShowWelcome && snapshot.setupCompleted == false {
                 panel = nil
                 welcomeCanDismiss = false
-                welcomeStartsAtImport = false
                 welcomePresented = true
             }
             preparingWelcome = false
@@ -708,9 +723,8 @@ import WebKit
         }
     }
 
-    func showWelcome(startsAtImport: Bool = false) {
+    func showWelcome() {
         guard !isPrivate, !isShutDown, !dataImportBusy, !setupSaving else { return }
-        welcomeStartsAtImport = startsAtImport
         dismissTabs(restoreSearch: false)
         dismissSearch()
         panel = nil
@@ -720,12 +734,9 @@ import WebKit
         welcomePresented = true
     }
 
-    func showImport() { showWelcome(startsAtImport: true) }
-
     func dismissWelcome() {
         guard welcomeCanDismiss, !setupSaving, !dataImportBusy else { return }
         welcomePresented = false
-        welcomeStartsAtImport = false
         searchFocusToken += 1
         drainExternalURLs()
     }
@@ -753,7 +764,6 @@ import WebKit
             }
             if finishingWelcome { setupGuidePresented = true }
             welcomePresented = false
-            welcomeStartsAtImport = false
             searchFocusToken += 1
         } catch { setupFailure = error; setupError = storageMessage(error) }
     }
@@ -865,6 +875,11 @@ import WebKit
 
     func showSettingsTab() {
         showUtilityTab(.settings)
+    }
+
+    func showImport() {
+        guard !isPrivate else { return }
+        showUtilityTab(.browserImport)
     }
 
     func openDownloads() {
@@ -1133,6 +1148,7 @@ import WebKit
     func closeTab(_ id: String) {
         guard !browsingBlocked else { return }
         if let tab = UtilityTab(rawValue: id) {
+            guard tab != .browserImport || !isImportTabApplying else { return }
             if utilityTabs[tab] != nil { utilityTabs.removeValue(forKey: tab) }
             return
         }

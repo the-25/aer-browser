@@ -11,7 +11,7 @@ aer. is a native macOS browser built with Swift, system WebKit, and a Rust core.
 - Use private windows, built-in content blocking, and site controls.
 - Import browsing data from supported browsers during first-time setup.
 
-To import again, go to **Settings → General → Import from another browser…**.
+To import again, go to **Settings → General → Import from another browser…**. The browser picker opens in a dedicated **Import** tab.
 
 ## Requirements and build
 

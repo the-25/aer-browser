@@ -121,17 +121,15 @@ struct WelcomeView<ImportContent: View>: View {
     let dismiss: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var step: WelcomeStep
+    @State private var step = WelcomeStep.welcome
     @State private var direction: CGFloat = 1
     @FocusState private var keyboardFocused: Bool
 
     init(preferences: Binding<Preferences>, palette: AerPalette,
          importContent: ImportContent, finishing: Bool, completionError: String?,
-         busy: Bool = false, importCompleted: Bool = false, startsAtImport: Bool = false,
-         finish: @escaping () -> Void,
+         busy: Bool = false, importCompleted: Bool = false, finish: @escaping () -> Void,
          dismiss: (() -> Void)? = nil) {
         _preferences = preferences
-        _step = State(initialValue: startsAtImport ? .importData : .welcome)
         self.palette = palette
         self.importContent = importContent
         self.finishing = finishing
@@ -161,7 +159,7 @@ struct WelcomeView<ImportContent: View>: View {
                         .id(step)
                         .transition(transition)
                 }
-                importStage
+                BrowserImportStage(palette: palette) { importContent }
                     .opacity(step == .importData ? 1 : 0)
                     .offset(x: reduceMotion || step == .importData ? 0 : 12)
                     // The import view owns its own busy controls, including
@@ -295,28 +293,6 @@ struct WelcomeView<ImportContent: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .importData:
             EmptyView()
-        }
-    }
-
-    private var importStage: some View {
-        GeometryReader { viewport in
-            ScrollView {
-                VStack(spacing: 14) {
-                    VStack(spacing: 8) {
-                        Text(AerL10n.string("Bring your web."))
-                            .font(.system(size: 24, weight: .medium))
-                        Text(AerL10n.string("Choose a browser to import bookmarks, history and available tabs."))
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.subtle)
-                    }
-                    .multilineTextAlignment(.center)
-                    importContent
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: 400)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: viewport.size.height)
-            }
         }
     }
 
@@ -487,6 +463,34 @@ struct WelcomeView<ImportContent: View>: View {
         guard !unavailable else { return }
         direction = next.rawValue > step.rawValue ? 1 : -1
         step = next
+    }
+}
+
+@MainActor
+struct BrowserImportStage<Content: View>: View {
+    let palette: AerPalette
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 14) {
+                    VStack(spacing: 8) {
+                        Text(AerL10n.string("Bring your web."))
+                            .font(.system(size: 24, weight: .medium))
+                            .accessibilityAddTraits(.isHeader)
+                        Text(AerL10n.string("Choose a browser to import bookmarks, history and available tabs."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.subtle)
+                    }
+                    .multilineTextAlignment(.center)
+                    content().fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: 400)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: viewport.size.height)
+            }
+        }
     }
 }
 

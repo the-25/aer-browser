@@ -4,6 +4,26 @@ import SwiftUI
 import WebKit
 
 @MainActor
+private struct BrowserImportTabView: View {
+    let model: BrowserModel
+    let palette: AerPalette
+    @StateObject private var session = BrowserImportSession(automaticallyImportProfiles: true)
+
+    var body: some View {
+        BrowserImportStage(palette: palette) {
+            BrowserImportView(model: model, session: session, palette: palette)
+        }
+        .padding(16)
+        .background(palette.canvas)
+        .onChange(of: session.importing) { _, applying in model.isImportTabApplying = applying }
+        .onDisappear {
+            session.resetReview()
+            model.isImportTabApplying = false
+        }
+    }
+}
+
+@MainActor
 struct BrowserRootView: View {
     private enum SiteInformationLocation { case menu, address }
 
@@ -358,7 +378,6 @@ struct BrowserRootView: View {
                         finishing: model.setupSaving, completionError: model.setupError,
                         busy: importSession.busy,
                         importCompleted: importSession.imported,
-                        startsAtImport: model.welcomeStartsAtImport,
                         finish: { Task { await model.completeSetup() } },
                         dismiss: model.welcomeCanDismiss ? { model.dismissWelcome() } : nil
                     )
@@ -669,6 +688,15 @@ struct BrowserRootView: View {
             if let image = spaceTransitionImage {
                 Image(nsImage: image).resizable().scaledToFill().frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                     .opacity(spaceTransitionOpacity).offset(x: spaceTransitionOffset).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .overlay {
+            if model.hasImportTab {
+                BrowserImportTabView(model: model, palette: palette)
+                    .opacity(model.isImportTabSelected ? 1 : 0)
+                    .allowsHitTesting(model.isImportTabSelected)
+                    .accessibilityHidden(!model.isImportTabSelected)
+                    .inspectTabsLayout("import-page")
             }
         }
         .overlay {

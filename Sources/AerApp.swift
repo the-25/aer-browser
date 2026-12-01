@@ -288,8 +288,7 @@ import WebKit
             },
             showImport: { [weak context, weak model] in
                 guard let context, let model, !model.isPrivate, !model.dataImportBusy else { return }
-                if embedded { model.closeTab(BrowserModel.UtilityTab.settings.rawValue) }
-                else { context.settingsWindow?.performClose(nil) }
+                if !embedded { context.settingsWindow?.performClose(nil) }
                 context.window.makeKeyAndOrderFront(nil)
                 model.showImport()
             },

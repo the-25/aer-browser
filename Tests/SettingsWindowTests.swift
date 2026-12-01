@@ -531,6 +531,25 @@ import Darwin
         regular.updatePreferences(panelPreferences)
         let spaceSettings = try await openSettings(delegate, model: regular, owner: browser)
         try await verifyCreateSpaceFromSettings(in: spaceSettings, host: try host(spaceSettings), owner: browser, model: regular)
+        let importSettings = try await openSettings(delegate, model: regular, owner: browser)
+        let pagesBeforeImport = regular.pages
+        let pageBeforeImport = regular.activeID
+        try host(importSettings).rootView.showImport()
+        try await wait("Import opens as a tab in the owning browser") {
+            !importSettings.isVisible && NSApp.keyWindow === browser &&
+                regular.isImportTabSelected && !regular.welcomePresented &&
+                browser.contentView.map { layoutFrame("import-page", in: $0) != nil && layoutFrame("import-tab", in: $0) != nil } == true
+        }
+        try require(regular.pages == pagesBeforeImport && regular.activeID == pageBeforeImport,
+                    "Opening the Import tab must preserve the browsing session")
+        regular.showImport()
+        try require(regular.openUtilityTabs.filter { $0 == .browserImport }.count == 1,
+                    "Opening Import again must reuse its tab")
+        try await key(browser, code: 13, text: "w", flags: .command)
+        try await wait("Command-W closes Import and returns to the previous tab") {
+            regular.selectedTabID == regular.activeTabID && !regular.setupGuidePresented &&
+                !regular.hasImportTab
+        }
         let regularSettings = try await openSettings(delegate, model: regular, owner: browser)
         try host(regularSettings).rootView.navigation.selection = .appearance
 

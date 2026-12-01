@@ -303,7 +303,12 @@ import SwiftUI
     }
 
     private func utilityTab(_ tab: BrowserModel.UtilityTab, width: CGFloat, shortcut: Int?) -> some View {
-        let isSettings = tab == .settings
+        let layoutID: String
+        switch tab {
+        case .settings: layoutID = "settings-tab"
+        case .downloads: layoutID = "downloads-tab"
+        case .browserImport: layoutID = "import-tab"
+        }
         let title = tab.title
         let selected = model.selectedTabID == tab.rawValue
         let close = { model.closeTab(tab.rawValue) }
@@ -326,7 +331,7 @@ import SwiftUI
             .buttonStyle(.plain)
             .accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier(isSettings ? "aer-browser-settings-tab" : "aer-browser-downloads-tab")
+            .accessibilityIdentifier("aer-browser-\(layoutID)")
             .help(title)
             if selected && layout != .icons {
                 Button(action: close) {
@@ -351,7 +356,7 @@ import SwiftUI
             }
         }
         .contextMenu { Button(AerText.closePage, action: close) }
-        .inspectTabsLayout(isSettings ? "settings-tab" : "downloads-tab")
+        .inspectTabsLayout(layoutID)
     }
 
     private func tab(_ page: PageRecord, width: CGFloat, compact: Bool, shortcut: Int?) -> some View {
