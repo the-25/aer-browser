@@ -176,6 +176,10 @@ h2 {font-size:clamp(48px,6.8vw,100px)}
   transition-delay:calc(var(--i,0) * 90ms + var(--word,0) * 70ms),0s;
 }
 .js [data-reveal].is-in .reveal-word > span {transform:none;opacity:1}
+@media(width < 700px){
+  #ribbon {filter:none}
+  #lit,#grain,#light {display:none}
+}
 @media(max-width:820px){
   .demo-features {grid-template-columns:1fr}
 }

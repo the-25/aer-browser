@@ -218,9 +218,12 @@ function initializeRibbon() {
   const softBlur = $('#softBlur feGaussianBlur');
   const grain = $('#grain');
   const ink = $('#ink');
+  const light = $('#light');
+  const shine = $('#shine');
   const finalButton = $('#final-download');
   edge.setAttribute('stroke', ribbonLook.edge.color);
   rim.setAttribute('stroke', ribbonLook.rim.color);
+  rim.setAttribute('transform', `translate(${ribbonLook.rim.x} ${ribbonLook.rim.y})`);
   ribbon.querySelectorAll('#sage stop').forEach((stop, index) => {
     const [offset, color] = ribbonLook.sage[index];
     stop.setAttribute('offset', offset);
@@ -298,7 +301,8 @@ function initializeRibbon() {
     context.putImageData(pixels, 0, 0);
     image.setAttribute('href', canvas.toDataURL());
   }
-  createRibbonGrain();
+  let grainReady = false;
+  let gradientViewport = '';
 
   const clamp = value => Math.max(0, Math.min(1, value));
   const mix = (a,b,t) => a + (b-a)*t;
@@ -322,16 +326,26 @@ function initializeRibbon() {
     return {point: [x + length * unitX, y + length * unitY], length};
   }
 
-  function drawRibbonPath(points, w, h, width, dock) {
+  function drawRibbonPath(points, w, h, width, dock, compact) {
     const format = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
     const start = format(points[0]);
     const controls = points.slice(1).map(format).join(' ');
     const body = `M ${start} C ${controls}`;
-    if (curveBody.getAttribute('d') !== body) {
+    const bodyChanged = curveBody.getAttribute('d') !== body;
+    if (bodyChanged && (!compact || !introDone || (dock > 0 && dock < 1))) {
       curveBody.setAttribute('d', body);
-      // Keep the gradient in the coordinate system of the original curve.
+    }
+    if (compact) {
+      // Anchor the gradient to the viewport so scrolling does not measure the SVG path.
+      const viewport = `scale(${w} ${h})`;
+      if (gradientViewport !== viewport) {
+        sage.setAttribute('gradientTransform', viewport);
+        gradientViewport = viewport;
+      }
+    } else if (bodyChanged || gradientViewport) {
       const box = curveBody.getBBox();
       sage.setAttribute('gradientTransform', `matrix(${box.width} 0 0 ${box.height} ${box.x} ${box.y})`);
+      gradientViewport = '';
     }
 
     let path = body;
@@ -386,13 +400,14 @@ function initializeRibbon() {
     frame = 0;
     const scroll = scrollY;
     const staticMotion = reducedMotion.matches;
+    const compact = narrowRibbon.matches;
     if (introStart === undefined) {
       introStart = now;
       shortIntro = scroll > 40;
       scrollSmooth = scroll;
     }
     const scrollDelta = scroll - scrollSmooth;
-    const catchingUp = !staticMotion && Math.abs(scrollDelta) >= .5;
+    const catchingUp = !staticMotion && !compact && Math.abs(scrollDelta) >= .5;
     scrollSmooth = catchingUp ? scrollSmooth + scrollDelta * .14 : scroll;
     const intro = introDone || staticMotion ? 1 : clamp((now - introStart) / (shortIntro ? 900 : 2200));
     introDone = intro === 1;
@@ -417,28 +432,33 @@ function initializeRibbon() {
       const cy = mix(hy,side[i][1],travel)*h;
       return [mix(x,mix(left,right,i/9),dock), mix(cy,y,verticalDock)];
     });
-    const [leadingLength, trailingLength] = drawRibbonPath(points, w, h, width, dock);
+    const [leadingLength, trailingLength] = drawRibbonPath(points, w, h, width, dock, compact);
     drawRibbonStroke(dock, leadingLength, trailingLength, reveal);
     const undocked = 1 - dock;
     edge.setAttribute('stroke-width', width + mix(ribbonLook.edge.outset, 0, dock));
     rim.setAttribute('stroke-width', width + ribbonLook.rim.outset);
-    rim.setAttribute('transform', `translate(${ribbonLook.rim.x} ${ribbonLook.rim.y})`);
     rim.style.opacity = ribbonLook.rim.opacity * undocked;
     surface.setAttribute('stroke-width', width);
-    maskShape.setAttribute('stroke-width', width);
-    lit.style.opacity = undocked;
-    drawRibbonLighting(width);
-    grain.setAttribute('stroke-width', width);
-    grain.style.opacity = ribbonLook.grain.opacity * undocked;
-    ink.setAttribute('stroke-width',width);
+    ink.setAttribute('stroke-width', width);
     ink.style.opacity = dock;
-    $('#light').setAttribute('stroke-width',width);
-    if (pointer) {
-      $('#shine').setAttribute('cx',pointer.x);
-      $('#shine').setAttribute('cy',pointer.y);
+    if (!compact) {
+      if (!grainReady) {
+        createRibbonGrain();
+        grainReady = true;
+      }
+      maskShape.setAttribute('stroke-width', width);
+      lit.style.opacity = undocked;
+      drawRibbonLighting(width);
+      grain.setAttribute('stroke-width', width);
+      grain.style.opacity = ribbonLook.grain.opacity * undocked;
+      light.setAttribute('stroke-width', width);
+      if (pointer) {
+        shine.setAttribute('cx', pointer.x);
+        shine.setAttribute('cy', pointer.y);
+      }
+      shine.setAttribute('r', Math.max(64, baseWidth * .85));
+      light.style.opacity = pointer && !staticMotion ? ribbonLook.pointerOpacity * undocked : 0;
     }
-    $('#shine').setAttribute('r',Math.max(64,baseWidth*.85));
-    $('#light').style.opacity = pointer && !reducedMotion.matches ? ribbonLook.pointerOpacity * undocked : 0;
     ribbon.style.opacity = staticMotion ? clamp(1-scroll/h) : shortIntro ? easeOut : ease(clamp(intro * 4));
     if (!introDone || catchingUp) scheduleRibbon();
   }
@@ -452,7 +472,7 @@ function initializeRibbon() {
   new ResizeObserver(scheduleRibbon).observe(document.body);
   reducedMotion.addEventListener('change',scheduleRibbon);
   document.addEventListener('pointermove',event => {
-    if (event.pointerType === 'touch') return;
+    if (narrowRibbon.matches || event.pointerType === 'touch') return;
     pointer = {x:event.clientX,y:event.clientY};
     scheduleRibbon();
   });
