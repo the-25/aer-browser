@@ -33,18 +33,15 @@
     <li>Confirm only if you trust the download. Enter your Mac login password when prompted. If the dialog asks for administrator credentials, use an administrator account.</li>
     <li>Confirm opening <strong>aer.app</strong> and follow the welcome screens. Importing browsing data is optional.</li>
   </ol>
+  <p>Before trying the fallback in <strong>Advanced (optional)</strong>, verify that the DMG's SHA-256 is <code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code>. If it still won't open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
   <p lang="ru"><strong>На русской macOS:</strong> Системные настройки → Конфиденциальность и безопасность → Всё равно открыть.</p>
   <p>You may need to approve aer. again after each update while the beta is not notarized.</p>
   <p><a href="https://support.apple.com/en-gb/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Build from source</a></p>
 
   <details>
     <summary>Advanced (optional)</summary>
-    <p>In Terminal, change to the folder containing the DMG and run:</p>
-    <pre><code>shasum -a 256 aer-0.1.0.dmg</code></pre>
-    <p>Your browser may rename the file, for example to <code>aer-0.1.0 (1).dmg</code>. Use the exact name in the command and put it in quotes if it contains spaces.</p>
-    <p>Compare the output with the published SHA-256:</p>
-    <pre><code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code></pre>
-    <p>The same value is in the <code>aer-0.1.0.dmg.sha256</code> asset on the <a href="https://github.com/the-25/aer-browser/releases/tag/v0.1.0">GitHub Release</a>.</p>
+    <p>Use this only if the checksum above matches.</p>
+    <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
   </details>
 </main>
 </body>
