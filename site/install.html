@@ -16,18 +16,36 @@
   <h1>Install the beta</h1>
   <p>Beta 0.1.0 · Apple Silicon · macOS 14+ · 39.1 MB</p>
   <p>This beta is not notarized by Apple, so macOS may block the first launch.</p>
+  <h2>Before you download</h2>
+  <p>Open the <strong>Apple menu → About This Mac</strong>. The <strong>Chip</strong> field should show an Apple M-series chip, such as Apple M1 or M2. Check that the macOS version is 14 or later.</p>
   <ol>
-    <li>Download the <a href="/download/aer-0.1.0.dmg" download>DMG</a> and its <a href="/download/aer-0.1.0.dmg.sha256" download>SHA-256 file</a>. Verify the download using the command below.</li>
+    <li>Download the <a href="/download/aer-0.1.0.dmg" download>DMG</a>.</li>
     <li>Open the DMG in Finder and drag <strong>aer.app</strong> into <strong>Applications</strong>.</li>
-    <li>Open <strong>aer.app</strong> from Applications. If Finder offers <strong>Open</strong> when you right-click the app, you can try that option.</li>
-    <li>If macOS blocks the launch, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong> after the first attempt. Confirm only if you trust the source and the checksum matches.</li>
-    <li>Follow the welcome screens. Importing browsing data is optional.</li>
   </ol>
-  <h2>Verify SHA-256</h2>
-  <p>With both files in the same folder, open Terminal in that folder and run:</p>
-  <pre><code>shasum -a 256 -c aer-0.1.0.dmg.sha256</code></pre>
-  <p>The expected result is <code>aer-0.1.0.dmg: OK</code>.</p>
-  <p><a href="https://support.apple.com/102445">Apple’s guide to opening apps safely</a></p>
+
+  <h2>First launch</h2>
+  <ul>
+    <li><strong>macOS 14 (Sonoma).</strong> In Applications, right-click <strong>aer.app</strong> and choose <strong>Open</strong>. If that does not work, follow the System Settings steps below.</li>
+    <li><strong>macOS 15 (Sequoia) and later.</strong> Right-clicking and choosing <strong>Open</strong> no longer overrides Gatekeeper. Try opening <strong>aer.app</strong> from Applications. If macOS blocks it, click <strong>Done</strong> in the alert and follow the steps below.</li>
+  </ul>
+  <ol>
+    <li>After trying to open aer., go to <strong>System Settings → Privacy &amp; Security</strong>. Scroll to <strong>Security</strong> and choose <strong>Open Anyway</strong>. The option is available for about an hour after the attempt.</li>
+    <li>Confirm only if you trust the download. Enter your Mac login password when prompted. If the dialog asks for administrator credentials, use an administrator account.</li>
+    <li>Confirm opening <strong>aer.app</strong> and follow the welcome screens. Importing browsing data is optional.</li>
+  </ol>
+  <p lang="ru"><strong>На русской macOS:</strong> Системные настройки → Конфиденциальность и безопасность → Всё равно открыть.</p>
+  <p>You may need to approve aer. again after each update while the beta is not notarized.</p>
+  <p><a href="https://support.apple.com/en-gb/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Build from source</a></p>
+
+  <details>
+    <summary>Advanced (optional)</summary>
+    <p>In Terminal, change to the folder containing the DMG and run:</p>
+    <pre><code>shasum -a 256 aer-0.1.0.dmg</code></pre>
+    <p>Your browser may rename the file, for example to <code>aer-0.1.0 (1).dmg</code>. Use the exact name in the command and put it in quotes if it contains spaces.</p>
+    <p>Compare the output with the published SHA-256:</p>
+    <pre><code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code></pre>
+    <p>The same value is in the <code>aer-0.1.0.dmg.sha256</code> asset on the <a href="https://github.com/the-25/aer-browser/releases/tag/v0.1.0">GitHub Release</a>.</p>
+  </details>
 </main>
 </body>
 </html>
