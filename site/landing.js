@@ -81,7 +81,7 @@ function playDemoClips() {
     } else if (!failed) {
       if (!video.hasAttribute('src')) {
         const clip = buttons[current].dataset.clip;
-        const version = clip === 'space' ? '?v=3' : mediaVersion;
+        const version = clip === 'space' ? '?v=4' : mediaVersion;
         video.src = 'media/' + clip + '.mp4' + version;
       }
       video.play().catch(() => {
