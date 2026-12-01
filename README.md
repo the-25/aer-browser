@@ -2,7 +2,7 @@
 
 aer. is a native macOS browser built with Swift, system WebKit, and a Rust core.
 
-![The aer. new tab page](docs/design/aer-home/desktop-reference.png)
+![The aer. new tab page](docs/aer-new-tab.png)
 
 ## Features
 
