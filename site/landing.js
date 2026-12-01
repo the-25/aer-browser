@@ -61,7 +61,7 @@ function playDemoClips() {
   const video = $('#demo-clip');
   const controls = $('.demo-clips');
   const buttons = [...controls.querySelectorAll('button')];
-  const mediaVersion = '?v=2';
+  const mediaVersion = '?v=3';
   let current = 0;
   let inView = false;
   let failed = false;
@@ -81,7 +81,7 @@ function playDemoClips() {
     } else if (!failed) {
       if (!video.hasAttribute('src')) {
         const clip = buttons[current].dataset.clip;
-        const version = clip === 'space' ? '?v=4' : mediaVersion;
+        const version = clip === 'space' ? '?v=5' : mediaVersion;
         video.src = 'media/' + clip + '.mp4' + version;
       }
       video.play().catch(() => {
@@ -181,11 +181,24 @@ try {
 }
 
 function initializeRibbon() {
-  // A single stroke runs behind the layout. Its final centreline is the straight
-  // segment between the two round ends of the measured download button.
-  const RIBBON_SCALE = 0.65;
   const ribbonLook = {
-    width: {viewportWidth: .17, viewportHeight: .23},
+    width: {scale: .65, viewportWidth: .17, viewportHeight: .23, travelTaper: .42},
+    physics: {
+      stiffness: 155, damping: 17, tailLag: .14, tailStretch: .68, overshoot: .035,
+      velocitySmoothing: .085, velocityScale: 2.4, restDistance: .5, restSpeed: 3,
+      maxFrameGap: .12, resumeStep: 1 / 60,
+    },
+    twist: {
+      turns: 4, samplesPerCurve: 24, amount: .10, speedAmount: .24, scrollPhase: .25,
+      velocityPhase: .19, endFade: .08, clipPadding: 2, faceWidth: .28, faceOpacity: .40,
+    },
+    crossing: {width: .18, maxWidth: 170, switchTravel: .5, edgeBlend: .085, fadeHeight: .22},
+    dock: {start: .95, length: .5, settle: .34, tailRelease: .02, labelStart: .88, labelFade: .10},
+    intro: {reloadAt: 40, shortDuration: 900, duration: 2200, shortReveal: .8, opacityRange: .25},
+    pointer: {opacity: .7, minRadius: 64, radiusScale: .85},
+    padding: 12,
+    hero: [[.12,1.26],[.24,.70],[.40,.15],[.64,.20],[.83,.23],[.84,.83],[1.04,.68],[1.12,.64],[1.15,.54],[1.20,.44]],
+    side: [[-.14,.03],[.05,.03],[.01,.69],[.22,.79],[.44,.91],[.68,.07],[.89,.15],[1.02,.20],[.96,.76],[1.12,.99]],
     edge: {color: '#a6b3a9', outset: 4},
     rim: {color: '#ffffff', opacity: .85, outset: 1, x: -.8, y: -1},
     sage: [[0, '#f1f4ee'], [.45, '#c9d3cb'], [.8, '#97a79c'], [1, '#7f9085']],
@@ -202,10 +215,17 @@ function initializeRibbon() {
     },
     blur: {minViewportWidth: 700, lowCoreCount: 4, widthStep: 8, minDeviation: 2, scale: .06},
     grain: {opacity: .14, gray: 128, variation: 55},
-    pointerOpacity: .7,
   };
   const ribbon = $('#ribbon');
-  const ribbonStrokes = ribbon.querySelector('g');
+  const ribbonStrokes = $('#ribbon-strokes');
+  const frontRibbon = $('#ribbon-front');
+  const frontStrokes = $('#ribbon-front-strokes');
+  const frontSurface = $('#ribbon-front-surface');
+  const crossing = $('#ribbon-crossing');
+  const crossingFade = $('#ribbon-crossing-fade');
+  const contour = $('#ribbon-contour path');
+  const face = $('#ribbon-face');
+  const demoWindow = $('.demo-clip-window');
   const curve = $('#curve');
   const curveBody = $('#curve-body');
   const sage = $('#sage');
@@ -243,7 +263,7 @@ function initializeRibbon() {
   const softViewport = usesWebKit && !lowCoreCount ? createWebKitLightingViewport() : null;
   const blurLayer = softViewport ?? softLighting;
   let fallbackLighting;
-  let lastBlurWidth;
+  let lightingWidth;
 
   function createWebKitLightingViewport() {
     // WebKit composites the CSS blur on an SVG viewport inside the ribbon mask.
@@ -267,11 +287,13 @@ function initializeRibbon() {
       blurLayer.classList.toggle('is-blurred', !useFallback);
     }
     const {widthStep, minDeviation, scale: blurScale} = ribbonLook.blur;
-    if (!useFallback && (lastBlurWidth === undefined || Math.abs(width - lastBlurWidth) > widthStep)) {
-      const stdDeviation = Math.max(minDeviation, width * blurScale);
+    const widthBucket = Math.max(widthStep, Math.round(width / widthStep) * widthStep);
+    if (!modeChanged && widthBucket === lightingWidth) return;
+    lightingWidth = widthBucket;
+    if (!useFallback) {
+      const stdDeviation = Math.max(minDeviation, widthBucket * blurScale);
       if (softViewport) softViewport.style.setProperty('--soft-radius', `${stdDeviation}px`);
       else softBlur.setAttribute('stdDeviation', stdDeviation);
-      lastBlurWidth = width;
     }
     for (const {layer, x, y, smooth, fallback} of lighting) {
       const appearance = useFallback ? fallback : smooth;
@@ -279,8 +301,8 @@ function initializeRibbon() {
       if (!appearance) continue;
       const [scale, opacity] = appearance;
       if (modeChanged) layer.setAttribute('opacity', opacity);
-      layer.setAttribute('stroke-width', width * scale);
-      layer.setAttribute('transform', `translate(${width * x} ${width * y})`);
+      layer.setAttribute('stroke-width', widthBucket * scale);
+      layer.setAttribute('transform', `translate(${widthBucket * x} ${widthBucket * y})`);
     }
   }
 
@@ -304,7 +326,7 @@ function initializeRibbon() {
   let grainReady = false;
   let gradientViewport = '';
 
-  const clamp = value => Math.max(0, Math.min(1, value));
+  const clamp = (value, min = 0, max = 1) => Math.max(min, Math.min(max, value));
   const mix = (a,b,t) => a + (b-a)*t;
   const ease = value => value*value*(3-2*value);
   const easeInOut = value => value < .5 ? 4 * value ** 3 : 1 - (2 - 2 * value) ** 3 / 2;
@@ -313,7 +335,59 @@ function initializeRibbon() {
   let introStart;
   let introDone = false;
   let shortIntro;
-  let scrollSmooth;
+  const head = {position: 0, velocity: 0};
+  const tail = {position: 0, velocity: 0};
+  const {physics} = ribbonLook;
+  const decay = physics.damping / 2;
+  const frequency = Math.sqrt(Math.abs(physics.stiffness - decay ** 2));
+  const oscillates = physics.stiffness > decay ** 2;
+  const tailRate = 1 / (1 + physics.stiffness * physics.tailLag / physics.damping);
+  let lastFrame;
+  let lastScroll;
+  let scrollVelocity = 0;
+  let twisting = false;
+  let demoRevealing = false;
+
+  function stepSpring(spring, target, dt) {
+    // Closed-form damped spring, with a constant scroll target for this interval.
+    const offset = spring.position - target;
+    const envelope = Math.exp(-decay * dt);
+    const angle = frequency * dt;
+    const cos = oscillates ? Math.cos(angle) : Math.cosh(angle);
+    const sin = frequency ? (oscillates ? Math.sin(angle) : Math.sinh(angle)) / frequency : dt;
+    const velocity = spring.velocity;
+    spring.position = target + envelope * (offset * cos + (velocity + decay * offset) * sin);
+    spring.velocity = envelope * (velocity * cos - (decay * velocity + physics.stiffness * offset) * sin);
+    if (Math.abs(spring.position - target) >= physics.restDistance ||
+        Math.abs(spring.velocity) >= physics.restSpeed) return true;
+    spring.position = target;
+    spring.velocity = 0;
+    return false;
+  }
+
+  function updateScroll(scroll, now, height, staticMotion, compact) {
+    if (lastFrame === undefined || staticMotion) {
+      head.position = tail.position = scroll;
+      head.velocity = tail.velocity = scrollVelocity = 0;
+      lastFrame = now;
+      lastScroll = scroll;
+      return false;
+    }
+    const elapsed = (now - lastFrame) / 1000;
+    const dt = elapsed > physics.maxFrameGap || elapsed <= 0 ? physics.resumeStep : elapsed;
+    const speed = clamp((scroll - lastScroll) / (dt * height * physics.velocityScale), -1, 1);
+    scrollVelocity = mix(speed, scrollVelocity, Math.exp(-dt / physics.velocitySmoothing));
+    if (Math.abs(scrollVelocity) < physics.restSpeed / (height * physics.velocityScale)) scrollVelocity = 0;
+    lastFrame = now;
+    lastScroll = scroll;
+    const headMoving = stepSpring(head, scroll, dt);
+    const tailMoving = !compact && stepSpring(tail, scroll, dt * tailRate);
+    if (compact) {
+      tail.position = head.position;
+      tail.velocity = head.velocity;
+    }
+    return headMoving || tailMoving || scrollVelocity !== 0;
+  }
 
   function extendRibbonEnd([x, y], [neighborX, neighborY], fallbackX, {w, h, padding, tail, release}) {
     const dx = x - neighborX, dy = y - neighborY;
@@ -326,8 +400,9 @@ function initializeRibbon() {
     return {point: [x + length * unitX, y + length * unitY], length};
   }
 
+  const format = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
+
   function drawRibbonPath(points, w, h, width, dock, compact) {
-    const format = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
     const start = format(points[0]);
     const controls = points.slice(1).map(format).join(' ');
     const body = `M ${start} C ${controls}`;
@@ -349,23 +424,116 @@ function initializeRibbon() {
     }
 
     let path = body;
-    let leadingLength = 0, trailingLength = 0;
+    let tailStart, tailEnd;
     if (dock < 1) {
       const undocked = 1 - dock;
       const extension = {
-        w, h, padding: width / 2 + 12,
+        w, h, padding: width / 2 + ribbonLook.padding,
         tail: (Math.hypot(w, h) + width) * undocked,
-        // Retract the extensions into the button during the last 2% of docking.
-        release: clamp(undocked / .02),
+        release: clamp(undocked / ribbonLook.dock.tailRelease),
       };
-      const tailStart = extendRibbonEnd(points[0], points[1], -1, extension);
-      const tailEnd = extendRibbonEnd(points[9], points[8], 1, extension);
+      tailStart = extendRibbonEnd(points[0], points[1], -1, extension);
+      tailEnd = extendRibbonEnd(points[9], points[8], 1, extension);
       path = `M ${format(tailStart.point)} L ${start} C ${controls} L ${format(tailEnd.point)}`;
-      leadingLength = tailStart.length;
-      trailingLength = tailEnd.length;
     }
     if (curve.getAttribute('d') !== path) curve.setAttribute('d', path);
-    return [leadingLength, trailingLength];
+    return [tailStart, tailEnd];
+  }
+
+  function sampleRibbon(points) {
+    const samples = [points[0]];
+    const steps = ribbonLook.twist.samplesPerCurve;
+    for (let i = 0; i + 3 < points.length; i += 3) {
+      const [a, b, c, d] = points.slice(i, i + 4);
+      for (let step = 1; step <= steps; step++) {
+        const t = step / steps, u = 1 - t;
+        const weights = [u ** 3, 3 * t * u * u, 3 * t * t * u, t ** 3];
+        samples.push([
+          a[0]*weights[0] + b[0]*weights[1] + c[0]*weights[2] + d[0]*weights[3],
+          a[1]*weights[0] + b[1]*weights[1] + c[1]*weights[2] + d[1]*weights[3],
+        ]);
+      }
+    }
+    return samples;
+  }
+
+  function drawRibbonTwist(points, tailStart, tailEnd, width, phase, speed, blend) {
+    const active = blend > 0;
+    if (twisting !== active) {
+      twisting = active;
+      for (const layer of [ribbonStrokes, frontStrokes]) {
+        if (active) layer.setAttribute('clip-path', 'url(#ribbon-contour)');
+        else layer.removeAttribute('clip-path');
+      }
+    }
+    face.setAttribute('opacity', blend * ribbonLook.twist.faceOpacity);
+    if (!active) return;
+
+    const {turns, amount, speedAmount, endFade, clipPadding, faceWidth} = ribbonLook.twist;
+    const samples = sampleRibbon(points);
+    const distances = [0];
+    for (let i = 1; i < samples.length; i++) {
+      distances.push(distances[i - 1] + Math.hypot(
+        samples[i][0] - samples[i - 1][0], samples[i][1] - samples[i - 1][1]));
+    }
+    const length = distances.at(-1) || 1;
+    const left = [], right = [], faceOuter = [], faceInner = [];
+    const outerRadius = (width + ribbonLook.edge.outset) / 2 + clipPadding;
+    const amplitude = (amount + speedAmount * speed) * blend;
+    const edgePoint = ({x, y, nx, ny}, offset) => format([x + nx * offset, y + ny * offset]);
+    const addEdges = (sample, radius) => {
+      left.push(edgePoint(sample, radius));
+      right.push(edgePoint(sample, -radius));
+    };
+    for (let i = 0; i < samples.length; i++) {
+      const [x, y] = samples[i];
+      const [ax, ay] = samples[Math.max(0, i - 1)];
+      const [bx, by] = samples[Math.min(samples.length - 1, i + 1)];
+      const dx = bx - ax, dy = by - ay;
+      const tangent = Math.hypot(dx, dy) || 1;
+      const nx = -dy / tangent, ny = dx / tangent;
+      const progress = distances[i] / length;
+      const angle = 2 * Math.PI * (turns * progress - phase);
+      const endWeight = ease(clamp(Math.min(progress, 1 - progress) / endFade));
+      const fold = ((1 + Math.cos(angle)) / 2) ** 2 * endWeight;
+      const radius = mix(outerRadius, width / 2, blend * fold) - width * .5 * amplitude * fold;
+      if (i === 0) {
+        addEdges({x: tailStart.point[0] - ny * outerRadius,
+          y: tailStart.point[1] + nx * outerRadius, nx, ny}, outerRadius);
+      }
+      addEdges({x, y, nx, ny}, radius);
+      const glint = width * faceWidth * fold * (.65 + .35 * Math.sin(angle));
+      const brightEdge = Math.min(radius, width / 2);
+      faceOuter.push(edgePoint({x, y, nx, ny}, brightEdge));
+      faceInner.push(edgePoint({x, y, nx, ny}, brightEdge - glint));
+      if (i === samples.length - 1) {
+        addEdges({x: tailEnd.point[0] + ny * outerRadius,
+          y: tailEnd.point[1] - nx * outerRadius, nx, ny}, outerRadius);
+      }
+    }
+    const polygon = (a, b) => `M ${a.join(' L ')} L ${b.reverse().join(' L ')} Z`;
+    contour.setAttribute('d', polygon(left, right));
+    face.setAttribute('d', polygon(faceOuter, faceInner));
+  }
+
+  function drawRibbonCrossing(box, travel, width, height, opacity) {
+    const look = ribbonLook.crossing;
+    const split = look.switchTravel;
+    const left = travel >= split;
+    const intersect = box ? Math.min(box.bottom, height) - Math.max(box.top, 0) : 0;
+    const strength = opacity * ease(clamp(intersect / (height * look.fadeHeight))) *
+      ease(clamp(Math.abs(travel - split) / look.edgeBlend));
+    frontRibbon.toggleAttribute('hidden', strength === 0);
+    if (!strength) return;
+    const span = Math.min(box.width * look.width, look.maxWidth);
+    crossing.setAttribute('x', left ? box.left : box.right - span);
+    crossing.setAttribute('y', box.top);
+    crossing.setAttribute('width', span);
+    crossing.setAttribute('height', box.height);
+    if (left) crossingFade.removeAttribute('gradientTransform');
+    else crossingFade.setAttribute('gradientTransform', 'translate(1 0) scale(-1 1)');
+    frontSurface.setAttribute('stroke-width', width);
+    frontRibbon.style.opacity = strength;
   }
 
   function drawRibbonStroke(dock, leadingLength, trailingLength, reveal) {
@@ -389,7 +557,10 @@ function initializeRibbon() {
     }
 
     // The ribbon supplies the button's silhouette as the label appears on it.
-    const labelOpacity = ease(clamp((dock - .88) / .10)) * ease(clamp((reveal - .8) / .2));
+    const {labelStart, labelFade} = ribbonLook.dock;
+    const {shortReveal} = ribbonLook.intro;
+    const labelOpacity = ease(clamp((dock - labelStart) / labelFade)) *
+      ease(clamp((reveal - shortReveal) / (1 - shortReveal)));
     const usesRibbonButton = !reducedMotion.matches;
     finalButton.classList.toggle('is-ribbon-button', usesRibbonButton);
     finalButton.style.setProperty('--ribbon-label-opacity', labelOpacity);
@@ -401,39 +572,59 @@ function initializeRibbon() {
     const scroll = scrollY;
     const staticMotion = reducedMotion.matches;
     const compact = narrowRibbon.matches;
+    const w = ribbon.clientWidth, h = ribbon.clientHeight;
+    if (!w || !h) return;
+    const box = finalButton.getBoundingClientRect();
+    const introLook = ribbonLook.intro;
     if (introStart === undefined) {
       introStart = now;
-      shortIntro = scroll > 40;
-      scrollSmooth = scroll;
+      shortIntro = scroll > introLook.reloadAt;
     }
-    const scrollDelta = scroll - scrollSmooth;
-    const catchingUp = !staticMotion && !compact && Math.abs(scrollDelta) >= .5;
-    scrollSmooth = catchingUp ? scrollSmooth + scrollDelta * .14 : scroll;
-    const intro = introDone || staticMotion ? 1 : clamp((now - introStart) / (shortIntro ? 900 : 2200));
+    const moving = updateScroll(scroll, now, h, staticMotion, compact);
+    const duration = shortIntro ? introLook.shortDuration : introLook.duration;
+    const intro = introDone || staticMotion ? 1 : clamp((now - introStart) / duration);
     introDone = intro === 1;
+    const demoBox = !compact && !staticMotion && introDone && demoWindow.classList.contains('is-in')
+      ? demoWindow.getBoundingClientRect() : null;
     const easeOut = 1 - (1 - intro) ** 3;
-    const reveal = shortIntro ? .8 + .2 * easeOut : easeInOut(intro);
-    const w = ribbon.clientWidth, h = ribbon.clientHeight;
-    const box = finalButton.getBoundingClientRect();
+    const reveal = shortIntro ? mix(introLook.shortReveal, 1, easeOut) : easeInOut(intro);
     const soft = v => .5*v + .5*ease(v);
-    const dockStart = Math.max(1, box.top + scroll - h*.95);
-    const travel = staticMotion ? 0 : soft(clamp(scrollSmooth / dockStart));
-    const dock = staticMotion ? 0 : soft(clamp((h*.95 - box.top) / (h*.5)));
-    const baseWidth = Math.min(w * ribbonLook.width.viewportWidth, h * ribbonLook.width.viewportHeight) * RIBBON_SCALE;
-    const width = mix(baseWidth*(1-.42*travel),box.height,dock);
+    const dockLook = ribbonLook.dock;
+    const dockStart = Math.max(1, box.top + scroll - h * dockLook.start);
+    const dock = staticMotion ? 0 : soft(clamp((h * dockLook.start - box.top) / (h * dockLook.length)));
+    const settle = ease(clamp(dock / dockLook.settle));
+    const travelFor = position => staticMotion ? 0 : soft(clamp(mix(position, scroll, settle) / dockStart,
+      -physics.overshoot, 1 + physics.overshoot));
+    const travel = travelFor(head.position);
+    const tailTravel = travelFor(tail.position);
+    const speed = staticMotion ? 0 : Math.abs(scrollVelocity) * (1 - settle);
+    const widthLook = ribbonLook.width;
+    const baseWidth = Math.min(w * widthLook.viewportWidth, h * widthLook.viewportHeight) * widthLook.scale;
+    const width = mix(baseWidth * (1 - widthLook.travelTaper * travel), box.height, dock);
     const y = box.top + box.height/2;
     const left = box.left + box.height/2, right = box.right - box.height/2;
     const verticalDock = dock + dock * dock * (1 - dock);
-    // Ascending sweep, folded bend, and outgoing tail.
-    const hero = [[.12,1.26],[.24,.70],[.40,.15],[.64,.20],[.83,.23],[.84,.83],[1.04,.68],[1.12,.64],[1.15,.54],[1.20,.44]];
-    const side = [[-.14,.03],[.05,.03],[.01,.69],[.22,.79],[.44,.91],[.68,.07],[.89,.15],[1.02,.20],[.96,.76],[1.12,.99]];
-    const points = hero.map(([hx,hy], i) => {
-      const x = mix(hx,side[i][0],travel)*w;
-      const cy = mix(hy,side[i][1],travel)*h;
-      return [mix(x,mix(left,right,i/9),dock), mix(cy,y,verticalDock)];
+    const {hero, side} = ribbonLook;
+    const points = hero.map(([hx, hy], i) => {
+      const progress = i / (hero.length - 1);
+      const pointTravel = mix(tailTravel, travel, progress);
+      const x = mix(hx, side[i][0], pointTravel) * w;
+      const cy = mix(hy, side[i][1], pointTravel) * h;
+      return [mix(x, mix(left, right, progress), dock), mix(cy, y, verticalDock)];
     });
-    const [leadingLength, trailingLength] = drawRibbonPath(points, w, h, width, dock, compact);
-    drawRibbonStroke(dock, leadingLength, trailingLength, reveal);
+    const dx = points[0][0] - points[1][0], dy = points[0][1] - points[1][1];
+    const stretch = width * physics.tailStretch * speed / (Math.hypot(dx, dy) || 1);
+    for (let i = 0; i < 3; i++) {
+      const weight = stretch * ((3 - i) / 3) ** 2;
+      points[i][0] += dx * weight;
+      points[i][1] += dy * weight;
+    }
+    const [tailStart, tailEnd] = drawRibbonPath(points, w, h, width, dock, compact);
+    drawRibbonStroke(dock, tailStart?.length ?? 0, tailEnd?.length ?? 0, reveal);
+    const phase = scroll / h * ribbonLook.twist.scrollPhase + scrollVelocity * ribbonLook.twist.velocityPhase;
+    const twistBlend = compact || staticMotion ? 0 : (1 - settle) * ease(clamp((reveal - introLook.shortReveal) / (1 - introLook.shortReveal)));
+    drawRibbonTwist(points, tailStart, tailEnd, width, phase, speed, twistBlend);
+    drawRibbonCrossing(demoBox, travel, width, h, 1 - settle);
     const undocked = 1 - dock;
     edge.setAttribute('stroke-width', width + mix(ribbonLook.edge.outset, 0, dock));
     rim.setAttribute('stroke-width', width + ribbonLook.rim.outset);
@@ -456,11 +647,12 @@ function initializeRibbon() {
         shine.setAttribute('cx', pointer.x);
         shine.setAttribute('cy', pointer.y);
       }
-      shine.setAttribute('r', Math.max(64, baseWidth * .85));
-      light.style.opacity = pointer && !staticMotion ? ribbonLook.pointerOpacity * undocked : 0;
+      const {minRadius, radiusScale, opacity} = ribbonLook.pointer;
+      shine.setAttribute('r', Math.max(minRadius, baseWidth * radiusScale));
+      light.style.opacity = pointer && !staticMotion ? opacity * undocked : 0;
     }
-    ribbon.style.opacity = staticMotion ? clamp(1-scroll/h) : shortIntro ? easeOut : ease(clamp(intro * 4));
-    if (!introDone || catchingUp) scheduleRibbon();
+    ribbon.style.opacity = staticMotion ? clamp(1-scroll/h) : shortIntro ? easeOut : ease(clamp(intro / introLook.opacityRange));
+    if (!introDone || moving || demoRevealing) scheduleRibbon();
   }
   function scheduleRibbon() {
     if (!frame) frame = requestAnimationFrame(drawRibbon);
@@ -471,6 +663,13 @@ function initializeRibbon() {
   window.addEventListener('resize',scheduleRibbon);
   new ResizeObserver(scheduleRibbon).observe(document.body);
   reducedMotion.addEventListener('change',scheduleRibbon);
+  for (const name of ['transitionrun', 'transitionend', 'transitioncancel']) {
+    demoWindow.addEventListener(name, event => {
+      if (event.target !== demoWindow || event.propertyName !== 'transform') return;
+      demoRevealing = event.type === 'transitionrun';
+      scheduleRibbon();
+    });
+  }
   document.addEventListener('pointermove',event => {
     if (narrowRibbon.matches || event.pointerType === 'touch') return;
     pointer = {x:event.clientX,y:event.clientY};

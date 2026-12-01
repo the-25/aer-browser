@@ -24,8 +24,8 @@
     if (!window.__landingReady) document.documentElement.classList.remove('js');
   }, 4000);
 </script>
-<link rel="stylesheet" href="landing.css?v=11">
-<script defer src="landing.js?v=17" onerror="document.documentElement.classList.remove('js')"></script>
+<link rel="stylesheet" href="landing.css?v=12">
+<script defer src="landing.js?v=18" onerror="document.documentElement.classList.remove('js')"></script>
 </head>
 <body>
 <svg id="ribbon" aria-hidden="true" focusable="false">
@@ -33,6 +33,7 @@
     <linearGradient id="sage" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="1" y2="0"><stop/><stop/><stop/><stop/></linearGradient>
     <radialGradient id="shine" gradientUnits="userSpaceOnUse"><stop stop-color="white" stop-opacity=".95"/><stop offset=".38" stop-color="#f5fff7" stop-opacity=".6"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
     <path id="curve" pathLength="1"/>
+    <clipPath id="ribbon-contour"><path/></clipPath>
     <mask id="shapeMask" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
       <use id="maskShape" href="#curve" fill="none" stroke="#fff" stroke-linecap="round"/>
     </mask>
@@ -44,7 +45,7 @@
     </pattern>
   </defs>
   <path id="curve-body" fill="none" visibility="hidden"/>
-  <g fill="none" stroke-linecap="round" stroke-dasharray="1 2" stroke-dashoffset="1">
+  <g id="ribbon-strokes" fill="none" stroke-linecap="round" stroke-dasharray="1 2" stroke-dashoffset="1">
     <use id="edge" href="#curve"/>
     <use id="rim" href="#curve"/>
     <use id="surface" href="#curve" stroke="url(#sage)"/>
@@ -59,9 +60,27 @@
         <use id="core" href="#curve"/>
       </g>
     </g>
+    <path id="ribbon-face" fill="#f3f8f1" opacity="0"/>
     <use id="grain" href="#curve" stroke="url(#noise)"/>
     <use id="ink" href="#curve" stroke="#2a312d"/>
     <use id="light" href="#curve" stroke="url(#shine)"/>
+  </g>
+</svg>
+<svg id="ribbon-front" aria-hidden="true" focusable="false" hidden>
+  <defs>
+    <linearGradient id="ribbon-crossing-fade">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="ribbon-crossing-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
+      <rect id="ribbon-crossing" fill="url(#ribbon-crossing-fade)"/>
+    </mask>
+  </defs>
+  <g mask="url(#ribbon-crossing-mask)">
+    <g id="ribbon-front-strokes" fill="none" stroke-linecap="round">
+      <use id="ribbon-front-surface" href="#curve" stroke="url(#sage)"/>
+      <use href="#ribbon-face"/>
+    </g>
   </g>
 </svg>
 <main>
@@ -89,7 +108,7 @@
   <p class="lead" data-reveal style="--i:1">Search a page, then make the window yours.</p>
   <div class="demo-clip-window" data-reveal style="--i:2">
     <video id="demo-clip" aria-label="Search in aer." width="1440" height="900" muted playsinline preload="none"
-      poster="media/search.jpg?v=2"></video>
+      poster="media/search.jpg?v=3"></video>
   </div>
   <div class="demo-clips" role="group" aria-label="Demo clips" data-reveal style="--i:3">
     <button type="button" data-clip="search" aria-pressed="true" aria-controls="demo-clip">Search</button>

@@ -5,7 +5,9 @@ button,input {font:inherit;color:inherit}
 button {cursor:pointer}
 [hidden] {display:none!important}
 :focus-visible {outline:3px solid #57785f;outline-offset:4px}
-#ribbon {position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;filter:drop-shadow(0 2px 3px #1f2c2440)}
+#ribbon,#ribbon-front {position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#ribbon {z-index:-1;filter:drop-shadow(0 2px 3px #1f2c2440)}
+#ribbon-front {z-index:1}
 .js #ribbon {opacity:0}
 #soft.is-blurred {filter:url(#softBlur)}
 .ribbon-lighting-viewport {display:block;width:100vw;height:100vh;overflow:visible}
