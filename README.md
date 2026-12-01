@@ -41,7 +41,7 @@ Download the DMG from [Releases](https://github.com/the-25/aer-browser/releases/
 
 ## Screenshots
 
-![The aer. new tab page with its centered address bar](docs/aer-start-page.png)
+![The aer. new tab page with a forest wallpaper](docs/aer-forest-wallpaper.png)
 
 ## Architecture
 
