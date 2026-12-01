@@ -81,6 +81,8 @@ enum SettingsSearchIndex {
         .init(section: .general, titleKey: "Save downloads to", anchor: "download-directory", keywords: "folder папка загрузки скачивание", regularOnly: true),
         .init(section: .general, titleKey: "Ask where to save each file", anchor: "ask-download-location", keywords: "downloads загрузки скачивание", regularOnly: true),
         .init(section: .general, titleKey: "Downloads", anchor: "downloads", keywords: "скачивание", regularOnly: true),
+        .init(section: .general, titleKey: "Import from another browser…", anchor: "import",
+              keywords: "import transfer bookmarks history passwords перенос импорт закладки история пароли", regularOnly: true),
         .init(section: .general, titleKey: "Open downloads in", anchor: "downloads-presentation",
               keywords: "download history separate tab compact panel история загрузок отдельная вкладка компактная панель", regularOnly: true),
         .init(section: .general, titleKey: "Downloads button", anchor: "download-button-visibility", keywords: "hide visibility скрыть видимость", regularOnly: true),

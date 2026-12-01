@@ -237,6 +237,7 @@ import WebKit
     @Published var panel: BrowserPanel?
     @Published var pageIcons: [String: NSImage] = [:]
     @Published var welcomePresented = false
+    var welcomeStartsAtImport = false
     @Published var welcomeCanDismiss = false
     @Published private(set) var setupGuidePresented = false
     @Published var setupSaving = false
@@ -691,6 +692,7 @@ import WebKit
             if automaticallyShowWelcome && snapshot.setupCompleted == false {
                 panel = nil
                 welcomeCanDismiss = false
+                welcomeStartsAtImport = false
                 welcomePresented = true
             }
             preparingWelcome = false
@@ -706,8 +708,9 @@ import WebKit
         }
     }
 
-    func showWelcome() {
+    func showWelcome(startsAtImport: Bool = false) {
         guard !isPrivate, !isShutDown, !dataImportBusy, !setupSaving else { return }
+        welcomeStartsAtImport = startsAtImport
         dismissTabs(restoreSearch: false)
         dismissSearch()
         panel = nil
@@ -717,9 +720,12 @@ import WebKit
         welcomePresented = true
     }
 
+    func showImport() { showWelcome(startsAtImport: true) }
+
     func dismissWelcome() {
         guard welcomeCanDismiss, !setupSaving, !dataImportBusy else { return }
         welcomePresented = false
+        welcomeStartsAtImport = false
         searchFocusToken += 1
         drainExternalURLs()
     }
@@ -747,6 +753,7 @@ import WebKit
             }
             if finishingWelcome { setupGuidePresented = true }
             welcomePresented = false
+            welcomeStartsAtImport = false
             searchFocusToken += 1
         } catch { setupFailure = error; setupError = storageMessage(error) }
     }

@@ -358,6 +358,7 @@ struct BrowserRootView: View {
                         finishing: model.setupSaving, completionError: model.setupError,
                         busy: importSession.busy,
                         importCompleted: importSession.imported,
+                        startsAtImport: model.welcomeStartsAtImport,
                         finish: { Task { await model.completeSetup() } },
                         dismiss: model.welcomeCanDismiss ? { model.dismissWelcome() } : nil
                     )

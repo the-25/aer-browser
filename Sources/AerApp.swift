@@ -286,6 +286,13 @@ import WebKit
                 context.window.makeKeyAndOrderFront(nil)
                 model.openDownloads()
             },
+            showImport: { [weak context, weak model] in
+                guard let context, let model, !model.isPrivate, !model.dataImportBusy else { return }
+                if embedded { model.closeTab(BrowserModel.UtilityTab.settings.rawValue) }
+                else { context.settingsWindow?.performClose(nil) }
+                context.window.makeKeyAndOrderFront(nil)
+                model.showImport()
+            },
             createSpace: { [weak context] in
                 guard let context, context.model.canOpenSpaceCreator else { return }
                 if embedded { context.model.closeTab(BrowserModel.UtilityTab.settings.rawValue) }

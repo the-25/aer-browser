@@ -101,6 +101,7 @@ struct SettingsRootView: View {
     @ObservedObject var navigation: SettingsNavigationState
     var embedded = false
     let showDownloads: () -> Void
+    let showImport: () -> Void
     let createSpace: () -> Void
     @State private var homeImageError: String?
     @State private var glassStrengthDraft: Double?
@@ -616,6 +617,22 @@ struct SettingsRootView: View {
                     .accessibilityLabel(AerL10n.string("Open Downloads"))
                     .accessibilityHint(AerL10n.string("See recent downloads and show files in Finder."))
                     .accessibilityIdentifier("aer-settings-downloads")
+                    rule
+                    Button(action: showImport) {
+                        settingRow(AerL10n.string("Import from another browser…"), symbol: "square.and.arrow.down",
+                                   detail: AerL10n.string("Bring bookmarks, history and passwords from another browser."),
+                                   anchor: "import") {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.accent)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AerL10n.string("Import from another browser…"))
+                    .accessibilityHint(AerL10n.string("Bring bookmarks, history and passwords from another browser."))
+                    .accessibilityIdentifier("aer-settings-import")
                 }
             }
         }

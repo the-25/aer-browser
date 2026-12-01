@@ -233,6 +233,8 @@ enum AerL10n {
         "This clears cookies, cache and other data, including subdomains. You may be signed out.": "Будут удалены cookie, кэш и другие данные сайта и его поддоменов. Может потребоваться повторный вход.",
         "Remove cookies, cache and stored data for %@ and its subdomains? You may be signed out. Open pages may need to be reloaded.": "Удалить файлы cookie, кэш и другие данные %@ и его поддоменов? Потребуется повторный вход в аккаунт. Открытые страницы может понадобиться обновить.",
         "Import history and saved sites from another browser.": "Импортируйте историю и сохранённые сайты из другого браузера.",
+        "Import from another browser…": "Импорт из другого браузера…",
+        "Bring bookmarks, history and passwords from another browser.": "Перенесите закладки, историю и пароли из другого браузера.",
         "Appearance": "Оформление", "Light": "Светлая", "Dark": "Тёмная", "Search engine": "Поисковая система",
         "Palette": "Палитра", "Milk": "Молочная", "Graphite": "Графитовая", "Sage": "Шалфейная",
         "Copy link": "Копировать ссылку", "Copied": "Скопировано",

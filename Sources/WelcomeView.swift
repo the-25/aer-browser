@@ -121,15 +121,17 @@ struct WelcomeView<ImportContent: View>: View {
     let dismiss: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var step = WelcomeStep.welcome
+    @State private var step: WelcomeStep
     @State private var direction: CGFloat = 1
     @FocusState private var keyboardFocused: Bool
 
     init(preferences: Binding<Preferences>, palette: AerPalette,
          importContent: ImportContent, finishing: Bool, completionError: String?,
-         busy: Bool = false, importCompleted: Bool = false, finish: @escaping () -> Void,
+         busy: Bool = false, importCompleted: Bool = false, startsAtImport: Bool = false,
+         finish: @escaping () -> Void,
          dismiss: (() -> Void)? = nil) {
         _preferences = preferences
+        _step = State(initialValue: startsAtImport ? .importData : .welcome)
         self.palette = palette
         self.importContent = importContent
         self.finishing = finishing
