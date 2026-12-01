@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/aer-new-tab.png" alt="The aer. new tab page with its centered address bar" width="1000">
+  <img src="docs/aer-start-page.png" alt="The aer. new tab page with its centered address bar" width="1000">
 </p>
 
 <p align="center"><a href="https://aer-browser.pages.dev/#demo">Watch the demo</a></p>
