@@ -229,3 +229,17 @@ h2 {font-size:clamp(48px,6.8vw,100px)}
 .info-page p,.info-page li + li {margin-top:.65em}
 .info-page ul,.info-page ol {padding-inline-start:1.4em}
 .info-page pre {padding:12px 16px;border:1px solid #b8c2ba;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.install-top {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.lang-switch {display:grid;grid-template-columns:44px 12px 44px;align-items:center;text-align:center;position:relative;isolation:isolate;color:var(--muted);font-size:.875rem}
+.lang-switch::before {content:"";position:absolute;z-index:-1;inset:5px 56px 5px 0;border-radius:999px;background:var(--ink)}
+.lang-switch:has([data-lang="ru"][aria-pressed="true"])::before {left:56px;right:0}
+.lang-switch button {min-height:44px;background:transparent;border:0;color:var(--muted);font:inherit;cursor:pointer}
+.lang-switch button[aria-pressed="true"] {color:white}
+@media (prefers-reduced-motion:no-preference) {
+  .lang-switch::before {transition:left .49s cubic-bezier(.15,.82,.22,1),right .49s cubic-bezier(.49,.12,.3,1)}
+  .lang-switch:has([data-lang="ru"][aria-pressed="true"])::before {transition-timing-function:cubic-bezier(.49,.12,.3,1),cubic-bezier(.15,.82,.22,1)}
+  .lang-switch button {transition:color .18s ease}
+}
+.info-page [data-lang-block] > p:first-child {margin-top:.65em}
+.info-page [data-lang-block] code {overflow-wrap:anywhere}

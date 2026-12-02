@@ -8,41 +8,113 @@
 <title>Install the beta — aer.</title>
 <link rel="canonical" href="https://aer-browser.pages.dev/install">
 <link rel="icon" type="image/svg+xml" href="media/aer.svg">
-<link rel="stylesheet" href="landing.css?v=10">
+<link rel="stylesheet" href="landing.css?v=11">
 </head>
 <body>
 <main class="info-page">
-  <a href="./">Back to aer.</a>
+  <header class="install-top">
+    <a href="./">Back to aer.</a>
+    <nav class="lang-switch" aria-label="Language" hidden>
+      <button type="button" data-lang="en" aria-pressed="true" lang="en">EN</button>
+      <span aria-hidden="true">·</span>
+      <button type="button" data-lang="ru" aria-pressed="false" lang="ru">RU</button>
+    </nav>
+  </header>
   <h1>Install the beta</h1>
   <p>Beta 0.1.0 · Apple Silicon · macOS 14+ · 39.1 MB</p>
-  <p>This beta is not notarized by Apple, so macOS may block the first launch.</p>
-  <h2>Before you download</h2>
-  <p>Open the <strong>Apple menu → About This Mac</strong>. The <strong>Chip</strong> field should show an Apple M-series chip, such as Apple M1 or M2. Check that the macOS version is 14 or later.</p>
-  <ol>
-    <li>Download the <a href="/download/aer-0.1.0.dmg" download>DMG</a>.</li>
-    <li>Open the DMG in Finder and drag <strong>aer.app</strong> into <strong>Applications</strong>.</li>
-  </ol>
+  <div data-lang-block="en" lang="en">
+    <p>This beta is not notarized by Apple, so macOS may block the first launch.</p>
+    <h2>Before you download</h2>
+    <p>Open the <strong>Apple menu → About This Mac</strong>. The <strong>Chip</strong> field should show an Apple M-series chip, such as Apple M1 or M2. Check that the macOS version is 14 or later.</p>
+    <ol>
+      <li>Download the <a href="/download/aer-0.1.0.dmg" download>DMG</a>.</li>
+      <li>Open the DMG in Finder and drag <strong>aer.app</strong> into <strong>Applications</strong>.</li>
+    </ol>
 
-  <h2>First launch</h2>
-  <ul>
-    <li><strong>macOS 14 (Sonoma).</strong> In Applications, right-click <strong>aer.app</strong> and choose <strong>Open</strong>. If that does not work, follow the System Settings steps below.</li>
-    <li><strong>macOS 15 (Sequoia) and later.</strong> Right-clicking and choosing <strong>Open</strong> no longer overrides Gatekeeper. Try opening <strong>aer.app</strong> from Applications. If macOS blocks it, click <strong>Done</strong> in the alert and follow the steps below.</li>
-  </ul>
-  <ol>
-    <li>After trying to open aer., go to <strong>System Settings → Privacy &amp; Security</strong>. Scroll to <strong>Security</strong> and choose <strong>Open Anyway</strong>. The option is available for about an hour after the attempt.</li>
-    <li>Confirm only if you trust the download. Enter your Mac login password when prompted. If the dialog asks for administrator credentials, use an administrator account.</li>
-    <li>Confirm opening <strong>aer.app</strong> and follow the welcome screens. Importing browsing data is optional.</li>
-  </ol>
-  <p>Before trying the fallback in <strong>Advanced (optional)</strong>, verify that the DMG's SHA-256 is <code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code>. If it still won't open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
-  <p lang="ru"><strong>На русской macOS:</strong> Системные настройки → Конфиденциальность и безопасность → Всё равно открыть.</p>
-  <p>You may need to approve aer. again after each update while the beta is not notarized.</p>
-  <p><a href="https://support.apple.com/en-gb/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Build from source</a></p>
+    <h2>First launch</h2>
+    <ul>
+      <li><strong>macOS 14 (Sonoma).</strong> In Applications, right-click <strong>aer.app</strong> and choose <strong>Open</strong>. If that does not work, follow the System Settings steps below.</li>
+      <li><strong>macOS 15 (Sequoia) and later.</strong> Right-clicking and choosing <strong>Open</strong> no longer overrides Gatekeeper. Try opening <strong>aer.app</strong> from Applications. If macOS blocks it, click <strong>Done</strong> in the alert and follow the steps below.</li>
+    </ul>
+    <ol>
+      <li>After trying to open aer., go to <strong>System Settings → Privacy &amp; Security</strong>. Scroll to <strong>Security</strong> and choose <strong>Open Anyway</strong>. The option is available for about an hour after the attempt.</li>
+      <li>Confirm only if you trust the download. Enter your Mac login password when prompted. If the dialog asks for administrator credentials, use an administrator account.</li>
+      <li>Confirm opening <strong>aer.app</strong> and follow the welcome screens. Importing browsing data is optional.</li>
+    </ol>
+    <p>Before trying the fallback in <strong>Advanced (optional)</strong>, verify that the DMG's SHA-256 is <code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code>. If it still won't open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
+    <p lang="ru"><strong>На русской macOS:</strong> Системные настройки → Конфиденциальность и безопасность → Всё равно открыть.</p>
+    <p>You may need to approve aer. again after each update while the beta is not notarized.</p>
+    <p><a href="https://support.apple.com/en-gb/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Build from source</a></p>
 
-  <details>
-    <summary>Advanced (optional)</summary>
-    <p>Use this only if the checksum above matches.</p>
-    <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
-  </details>
+    <details>
+      <summary>Advanced (optional)</summary>
+      <p>Use this only if the checksum above matches.</p>
+      <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
+    </details>
+  </div>
+  <div data-lang-block="ru" lang="ru" hidden>
+    <p>Бета-версия не прошла нотариальную проверку Apple, поэтому macOS может заблокировать первый запуск.</p>
+    <h2>Перед скачиванием</h2>
+    <p>Откройте меню Apple → <strong>Об этом Mac</strong>. В поле <strong>«Чип»</strong> должен быть указан чип Apple серии M, например M1 или M2. Проверьте также версию macOS: нужна 14 или новее.</p>
+    <ol>
+      <li>Скачайте <a href="/download/aer-0.1.0.dmg" download>образ DMG</a>.</li>
+      <li>Откройте образ в Finder и перетащите <strong>aer.app</strong> в папку <strong>«Программы»</strong>.</li>
+    </ol>
+
+    <h2>Первый запуск</h2>
+    <ul>
+      <li><strong>macOS 14 (Sonoma).</strong> В папке «Программы» нажмите на <strong>aer.app</strong> правой кнопкой мыши и выберите <strong>«Открыть»</strong>. Если приложение не запустилось, выполните шаги ниже.</li>
+      <li><strong>macOS 15 (Sequoia) и новее.</strong> Команда «Открыть» в контекстном меню больше не снимает ограничение Gatekeeper. Попробуйте открыть <strong>aer.app</strong> из папки «Программы». Если macOS заблокирует запуск, нажмите <strong>«Готово»</strong> и выполните шаги ниже.</li>
+    </ul>
+    <ol>
+      <li>После попытки запуска откройте <strong>Системные настройки → Конфиденциальность и безопасность</strong>. Прокрутите до раздела <strong>«Безопасность»</strong> и нажмите <strong>«Всё равно открыть»</strong>. Кнопка доступна примерно час после попытки запуска.</li>
+      <li>Подтвердите действие, только если доверяете скачанному файлу. Если появится запрос, введите пароль для входа на Mac. Если система запросит данные администратора, используйте учётную запись администратора.</li>
+      <li>Подтвердите открытие <strong>aer.app</strong> и следуйте подсказкам на экране. Импорт данных из другого браузера можно пропустить.</li>
+    </ol>
+    <p>Перед тем как использовать способ из раздела <strong>«Дополнительно»</strong>, проверьте контрольную сумму SHA-256 образа DMG. Она должна совпадать с <code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code>. Если приложение по-прежнему не открывается, напишите на <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
+    <p>Пока бета-версия не прошла нотариальную проверку Apple, после каждого обновления macOS может снова попросить разрешение на запуск aer.</p>
+    <p><a href="https://support.apple.com/ru-ru/guide/mac-help/mh40617/mac">Инструкция Apple по открытию заблокированного приложения</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Сборка из исходного кода</a></p>
+
+    <details>
+      <summary>Дополнительно (необязательно)</summary>
+      <p>Только если контрольная сумма совпала, откройте приложение «Терминал» и выполните команду:</p>
+      <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
+    </details>
+  </div>
 </main>
+<script>
+  const picker = document.querySelector('.lang-switch');
+  const valid = value => value === 'en' || value === 'ru';
+  const query = new URLSearchParams(location.search).get('lang');
+  let saved;
+  try { saved = localStorage.getItem('aer-lang'); } catch {}
+
+  function selectLanguage(lang, remember) {
+    for (const block of document.querySelectorAll('[data-lang-block]')) {
+      block.hidden = block.dataset.langBlock !== lang;
+    }
+    for (const button of picker.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.lang === lang));
+    }
+    const russian = lang === 'ru';
+    const title = russian ? 'Установка беты' : 'Install the beta';
+    document.documentElement.lang = lang;
+    document.title = title + ' — aer.';
+    document.querySelector('h1').textContent = title;
+    document.querySelector('.install-top a').textContent = russian ? 'Назад к aer.' : 'Back to aer.';
+    picker.setAttribute('aria-label', russian ? 'Язык' : 'Language');
+    if (remember) {
+      try { localStorage.setItem('aer-lang', lang); } catch {}
+    }
+  }
+
+  const preferred = navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  selectLanguage(valid(query) ? query : valid(saved) ? saved : preferred, valid(query));
+  picker.hidden = false;
+  picker.addEventListener('click', event => {
+    const button = event.target.closest('button[data-lang]');
+    if (button) selectLanguage(button.dataset.lang, true);
+  });
+</script>
 </body>
 </html>
