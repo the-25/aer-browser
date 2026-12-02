@@ -75,6 +75,21 @@ h2 {font-size:clamp(48px,6.8vw,100px)}
 }
 .demo-clips button:hover {background:#e2e9df}
 .demo-clips button[aria-pressed="true"] {background:var(--ink);border-color:var(--ink);color:white}
+.demo-clips {position:relative;isolation:isolate}
+.clip-pill {position:absolute;z-index:-1;border-radius:999px;background:var(--ink);pointer-events:none}
+.demo-clips.has-pill button {position:relative;background:transparent}
+.demo-clips.has-pill button[aria-pressed="true"] {border-color:transparent}
+.demo-clips.has-pill button::before {
+  content:"";position:absolute;inset:0;z-index:-2;border-radius:inherit;background:#f2f5eff0;
+}
+.demo-clips.has-pill button:hover::before {background:#e2e9df}
+@media (prefers-reduced-motion:no-preference) {
+  .demo-clips.has-pill button {transition:color .18s ease}
+}
+@media (forced-colors:active) {
+  .demo-clips.has-pill button[aria-pressed="true"] {outline:2px solid Highlight}
+  .demo-clips.has-pill button span {color:ButtonText}
+}
 .demo-features {
   display:grid;
   grid-template-columns:repeat(3,minmax(0,1fr));

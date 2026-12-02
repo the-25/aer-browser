@@ -66,6 +66,47 @@ function playDemoClips() {
   let inView = false;
   let failed = false;
 
+  // Motion inspired by Lucian UX/UI Prompt #039 · MIT (c) 2026 Seokwoooo.
+  const pill = document.createElement('span');
+  pill.className = 'clip-pill';
+  pill.setAttribute('aria-hidden', 'true');
+  controls.prepend(pill);
+  for (const button of buttons) {
+    const label = document.createElement('span');
+    label.textContent = button.textContent;
+    button.replaceChildren(label);
+  }
+
+  function positionPill(animate = false) {
+    const button = buttons[current];
+    const start = pill.getBoundingClientRect();
+    const parent = controls.getBoundingClientRect();
+    const x = button.offsetLeft;
+    const y = button.offsetTop;
+    const width = button.offsetWidth;
+    pill.getAnimations().forEach(animation => animation.cancel());
+    Object.assign(pill.style, {
+      left: x + 'px', top: y + 'px', width: width + 'px', height: button.offsetHeight + 'px',
+    });
+    controls.classList.add('has-pill');
+    if (!animate || reducedMotion.matches || !start.width) return;
+    const left = start.left - parent.left;
+    const top = start.top - parent.top;
+    const middle = (left + x) / 2;
+    const stretch = Math.min(28, Math.abs(x - left) * .22);
+    const midWidth = (start.width + width) / 2 + stretch;
+    pill.animate([
+      {left: left + 'px', top: top + 'px', width: start.width + 'px'},
+      {left: (middle - stretch / 2) + 'px', top: (top + y) / 2 + 'px', width: midWidth + 'px', offset: .48},
+      {left: x + 'px', top: y + 'px', width: width + 'px'},
+    ], {duration: 490, easing: 'cubic-bezier(.22,.82,.22,1)'});
+  }
+
+  positionPill();
+  const pillLayout = new ResizeObserver(() => positionPill());
+  for (const element of [controls, ...buttons]) pillLayout.observe(element);
+  reducedMotion.addEventListener('change', () => positionPill());
+
   function showPoster() {
     if (!video.hasAttribute('src')) return;
     video.pause();
@@ -94,7 +135,9 @@ function playDemoClips() {
     const button = buttons[index];
     buttons[current].setAttribute('aria-pressed', 'false');
     button.setAttribute('aria-pressed', 'true');
+    const moved = current !== index;
     current = index;
+    if (moved) positionPill(true);
     failed = false;
     video.poster = 'media/' + button.dataset.clip + '.jpg' + mediaVersion;
     video.setAttribute('aria-label', button.textContent + ' in aer.');
