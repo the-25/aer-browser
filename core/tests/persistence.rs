@@ -232,6 +232,60 @@ fn appearance_options_survive_reopen_and_reject_unknown_layouts() {
 }
 
 #[test]
+fn profile_ignores_unknown_appearance_fields_and_drops_them_on_save() {
+    let fixture = DatabaseFixture::new();
+    drop(fixture.open());
+    let appearance = json!({
+        "tabLayout": "right", "tabSidebarWidth": 244, "navigationOnLeft": false,
+        "showSiteIcons": false, "showReadingProgress": true, "tabPressEffect": true,
+        "showBookmarksBar": true, "savePower": true, "alwaysShowTabs": true
+    });
+    let mut stored_appearance = appearance.clone();
+    stored_appearance["spaceAppearance"] = json!({"x": 1});
+    let connection = Connection::open(&fixture.path).unwrap();
+    connection.execute("UPDATE preferences SET appearance=?1", [stored_appearance.to_string()]).unwrap();
+    drop(connection);
+
+    let core = fixture.open();
+    let preferences = core.snapshot()["preferences"].clone();
+    assert_eq!(preferences["appearance"], appearance);
+    let saved = core.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert_eq!(saved["preferences"]["appearance"], appearance);
+    drop(core);
+
+    let connection = Connection::open(&fixture.path).unwrap();
+    let saved_appearance: String = connection
+        .query_row("SELECT appearance FROM preferences WHERE singleton=1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved_appearance).unwrap(), appearance);
+}
+
+#[test]
+fn profile_rejects_invalid_values_for_known_appearance_fields() {
+    let fixture = DatabaseFixture::new();
+    drop(fixture.open());
+    let appearance = json!({
+        "tabLayout": "right", "tabSidebarWidth": 244, "navigationOnLeft": false,
+        "showSiteIcons": false, "showReadingProgress": true, "tabPressEffect": true,
+        "showBookmarksBar": true, "savePower": true, "alwaysShowTabs": true
+    });
+    for (field, invalid_value, expected_error) in [
+        ("tabLayout", json!("diagonal"), "unknown variant `diagonal`"),
+        ("tabSidebarWidth", json!(155), "Tab sidebar width must be between 156 and 320"),
+    ] {
+        let mut stored_appearance = appearance.clone();
+        stored_appearance[field] = invalid_value;
+        let connection = Connection::open(&fixture.path).unwrap();
+        connection.execute("UPDATE preferences SET appearance=?1", [stored_appearance.to_string()]).unwrap();
+        drop(connection);
+
+        let response = fixture.open().call(json!({"op":"snapshot"}));
+        assert_error(&response);
+        assert!(response["error"].as_str().unwrap().contains(expected_error), "{response}");
+    }
+}
+
+#[test]
 fn legacy_page_card_is_ignored_without_losing_other_appearance_options() {
     let fixture = DatabaseFixture::new();
     drop(fixture.open());

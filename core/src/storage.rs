@@ -177,7 +177,7 @@ pub(crate) struct Preferences {
 enum TabLayout { Top, Left, Right, Icons }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct AppearanceOptions {
     tab_layout: TabLayout,
     #[serde(default, skip_serializing_if = "Option::is_none")]
