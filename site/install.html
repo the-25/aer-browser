@@ -21,13 +21,13 @@
     </nav>
   </header>
   <h1>Install the beta</h1>
-  <p>Beta 0.1.0 · Apple Silicon · macOS 14+ · 39.1 MB</p>
+  <p>Beta 0.1.1 · Apple Silicon · macOS 14+ · 39.2 MB</p>
   <div data-lang-block="en" lang="en">
     <p>This beta is not notarized by Apple, so macOS may block the first launch.</p>
     <h2>Before you download</h2>
     <p>Open the <strong>Apple menu → About This Mac</strong>. The <strong>Chip</strong> field should show an Apple M-series chip, such as Apple M1 or M2. Check that the macOS version is 14 or later.</p>
     <ol>
-      <li>Download the <a href="/download/aer-0.1.0.dmg" download>DMG</a>.</li>
+      <li>Download the <a href="/download/aer-0.1.1.dmg" download>DMG</a>.</li>
       <li>Open the DMG in Finder and drag <strong>aer.app</strong> into <strong>Applications</strong>.</li>
     </ol>
 
@@ -41,14 +41,14 @@
       <li>Confirm only if you trust the download. Enter your Mac login password when prompted. If the dialog asks for administrator credentials, use an administrator account.</li>
       <li>Confirm opening <strong>aer.app</strong> and follow the welcome screens. Importing browsing data is optional.</li>
     </ol>
-    <p>Before trying the fallback in <strong>Advanced (optional)</strong>, verify that the DMG's SHA-256 is <code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code>. If it still won't open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
+    <p>Before trying the fallback in <strong>Advanced (optional)</strong>, verify the DMG’s SHA-256. If aer. still won’t open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
     <p lang="ru"><strong>На русской macOS:</strong> Системные настройки → Конфиденциальность и безопасность → Всё равно открыть.</p>
     <p>You may need to approve aer. again after each update while the beta is not notarized.</p>
     <p><a href="https://support.apple.com/en-gb/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Build from source</a></p>
 
     <details>
       <summary>Advanced (optional)</summary>
-      <p>Use this only if the checksum above matches.</p>
+      <p>Use this only if the DMG’s SHA-256 matches <code>ea3886275cca59b1e3aa743dc215bd4b7279ba635ce30aedaa5b0b537a128832</code>.</p>
       <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
     </details>
   </div>
@@ -57,7 +57,7 @@
     <h2>Перед скачиванием</h2>
     <p>Откройте меню Apple → <strong>Об этом Mac</strong>. В поле <strong>«Чип»</strong> должен быть указан чип Apple серии M, например M1 или M2. Проверьте также версию macOS: нужна 14 или новее.</p>
     <ol>
-      <li>Скачайте <a href="/download/aer-0.1.0.dmg" download>образ DMG</a>.</li>
+      <li>Скачайте <a href="/download/aer-0.1.1.dmg" download>образ DMG</a>.</li>
       <li>Откройте образ в Finder и перетащите <strong>aer.app</strong> в папку <strong>«Программы»</strong>.</li>
     </ol>
 
@@ -71,13 +71,13 @@
       <li>Подтвердите действие, только если доверяете скачанному файлу. Если появится запрос, введите пароль для входа на Mac. Если система запросит данные администратора, используйте учётную запись администратора.</li>
       <li>Подтвердите открытие <strong>aer.app</strong> и следуйте подсказкам на экране. Импорт данных из другого браузера можно пропустить.</li>
     </ol>
-    <p>Перед тем как использовать способ из раздела <strong>«Дополнительно»</strong>, проверьте контрольную сумму SHA-256 образа DMG. Она должна совпадать с <code>f93b244b898937cc3fc1fc40e2f5a89432a6db374648e263ca4c5fa7161ae48f</code>. Если приложение по-прежнему не открывается, напишите на <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
+    <p>Перед тем как использовать способ из раздела <strong>«Дополнительно»</strong>, проверьте контрольную сумму SHA-256 образа DMG. Если приложение по-прежнему не открывается, напишите на <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
     <p>Пока бета-версия не прошла нотариальную проверку Apple, после каждого обновления macOS может снова попросить разрешение на запуск aer.</p>
     <p><a href="https://support.apple.com/ru-ru/guide/mac-help/mh40617/mac">Инструкция Apple по открытию заблокированного приложения</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Сборка из исходного кода</a></p>
 
     <details>
       <summary>Дополнительно (необязательно)</summary>
-      <p>Только если контрольная сумма совпала, откройте приложение «Терминал» и выполните команду:</p>
+      <p>Сверьте SHA-256 образа DMG с <code>ea3886275cca59b1e3aa743dc215bd4b7279ba635ce30aedaa5b0b537a128832</code>. Если сумма совпала, откройте «Терминал» и выполните команду:</p>
       <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
     </details>
   </div>
