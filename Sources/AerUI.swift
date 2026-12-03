@@ -27,8 +27,40 @@ private struct BrowserImportTabView: View {
 struct BrowserRootView: View {
     private enum SiteInformationLocation { case menu, address }
 
+    struct UpdateControl {
+        enum Phase: Equatable {
+            case ready, downloading(Int), verifying, installing, restarting
+
+            var step: Int {
+                switch self {
+                case .ready: return 0
+                case .downloading: return 1
+                case .verifying: return 2
+                case .installing: return 3
+                case .restarting: return 4
+                }
+            }
+
+            var isCancellable: Bool {
+                switch self {
+                case .downloading, .verifying: return true
+                case .ready, .installing, .restarting: return false
+                }
+            }
+        }
+
+        @MainActor final class Status: ObservableObject {
+            @Published var phase: Phase?
+        }
+
+        let status: Status
+        let action: () -> Void
+        let cancel: () -> Void
+    }
+
     @ObservedObject var model: BrowserModel
     var settings: SettingsRootView? = nil
+    var updateControl: UpdateControl? = nil
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -834,6 +866,9 @@ struct BrowserRootView: View {
                 if model.canZoomPage && model.hasPageZoomOverride {
                     PageZoomControl(model: model, palette: palette)
                 }
+                if let updateControl {
+                    ToolbarUpdateButton(control: updateControl, palette: palette, reduceMotion: reduceMotion)
+                }
                 if showsToolbarActions { toolbarActions(palette) }
             }
             .padding(.leading, 112)
@@ -1624,6 +1659,117 @@ struct ToolbarGlassSurface: ViewModifier {
                     .opacity(strength)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
+        }
+    }
+}
+
+@MainActor private struct ToolbarUpdateButton: View {
+    @ObservedObject var status: BrowserRootView.UpdateControl.Status
+    let palette: AerPalette
+    let reduceMotion: Bool
+    private let action: () -> Void
+    private let cancel: () -> Void
+
+    init(control: BrowserRootView.UpdateControl, palette: AerPalette, reduceMotion: Bool) {
+        status = control.status
+        self.palette = palette
+        self.reduceMotion = reduceMotion
+        action = control.action
+        cancel = control.cancel
+    }
+
+    var body: some View {
+        Group {
+            if let phase = status.phase {
+                Group {
+                    if phase == .ready {
+                        Button(action: action) {
+                            Text(AerL10n.string("Update"))
+                                .padding(.horizontal, 11)
+                                .frame(height: 26)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 13,
+                                                           pressScale: reduceMotion ? 1 : 0.96, hitCornerRadius: 13))
+                        .accessibilityIdentifier("aer-toolbar-update")
+                        .inspectTabsLayout("toolbar-update")
+                        .transition(phaseTransition)
+                    } else {
+                        HStack(spacing: 5) {
+                            activity(phase)
+                                .id(phase.step)
+                                .transition(phaseTransition)
+                            if phase.isCancellable {
+                                Button(action: cancel) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .frame(width: 20, height: 24)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 10,
+                                                                   pressScale: 1, hitCornerRadius: 10))
+                                .accessibilityLabel(AerL10n.string("Cancel"))
+                                .accessibilityIdentifier("aer-toolbar-update-cancel")
+                                .inspectTabsLayout("toolbar-update-cancel")
+                            }
+                        }
+                        .padding(.leading, 9)
+                        .padding(.trailing, phase.isCancellable ? 2 : 10)
+                        .frame(height: 26)
+                        .transition(phaseTransition)
+                    }
+                }
+                .background(palette.ink.opacity(0.10), in: Capsule())
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(palette.ink)
+        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.79), value: status.phase?.step)
+    }
+
+    private var phaseTransition: AnyTransition {
+        reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4))
+    }
+
+    private func activity(_ phase: BrowserRootView.UpdateControl.Phase) -> some View {
+        HStack(spacing: 5) {
+            activityIcon(phase)
+                .frame(width: 12, height: 12)
+                .accessibilityHidden(true)
+            switch phase {
+            case .downloading(let percent):
+                Text(AerL10n.format("%d%%", percent))
+                    .monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .accessibilityLabel(AerL10n.string("Update download progress"))
+                    .accessibilityValue(AerL10n.format("%d%%", percent))
+            case .verifying: Text(AerL10n.string("Verifying…"))
+            case .installing: Text(AerL10n.string("Installing…"))
+            case .restarting: Text(AerL10n.string("Restarting…"))
+            case .ready: EmptyView()
+            }
+        }
+        .accessibilityIdentifier("aer-toolbar-update-progress")
+        .inspectTabsLayout("toolbar-update-progress")
+    }
+
+    @ViewBuilder private func activityIcon(_ phase: BrowserRootView.UpdateControl.Phase) -> some View {
+        if case let .downloading(percent) = phase {
+            Circle()
+                .strokeBorder(palette.ink.opacity(0.20), lineWidth: 1.5)
+                .overlay {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(percent) / 100)
+                        .stroke(palette.ink, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: percent)
+                }
+        } else if phase == .restarting {
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+        } else if reduceMotion {
+            Circle().strokeBorder(palette.ink.opacity(0.5), lineWidth: 1.5)
+        } else {
+            ProgressView().controlSize(.mini).scaleEffect(0.65)
         }
     }
 }

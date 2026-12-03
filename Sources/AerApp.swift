@@ -107,8 +107,10 @@ import WebKit
     private var pendingWindowClose = Set<ObjectIdentifier>()
     private var didLaunch = false
     private var terminating = false
+    private var readyToTerminate = false
     private var quitConfirmationPresented = false
     private var lastRegularQuitPreference = false
+    private let updater = AppUpdater()
 
     init(store: CoreStore? = nil, websiteDataStore: WKWebsiteDataStore? = nil,
          automaticallyShowWelcome: Bool = true, passwordStore: (any PasswordStore)? = nil,
@@ -138,10 +140,45 @@ import WebKit
     private var browsingModel: BrowserModel? { focusedSettingsContext == nil ? activeModel : nil }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let restart = UpdateInstaller.Restart(arguments: CommandLine.arguments) {
+            Task { [weak self] in
+                // Let the previous process persist the session before the new one opens the profile.
+                while let previous = NSRunningApplication(processIdentifier: restart.previousPID), !previous.isTerminated {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard let self, !self.terminating else { return }
+                self.finishLaunch()
+                await UpdateInstaller.removeBackup(for: Bundle.main.bundleURL.resolvingSymlinksInPath(), restart: restart)
+            }
+        } else {
+            finishLaunch()
+        }
+    }
+
+    private func finishLaunch() {
         didLaunch = true
         let context = regularContext()
         context.model.openExternalURLs(pendingLaunchURLs)
         pendingLaunchURLs.removeAll()
+        #if !AER_EXTERNAL_LINK_TESTING
+        checkForUpdates(.automatic, in: context.window)
+        #endif
+    }
+
+    @objc private func checkForUpdatesFromMenu() {
+        guard let window = NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow ?? activeContext?.window else { return }
+        checkForUpdates(.manual, in: window)
+    }
+
+    private func checkForUpdates(_ request: AppUpdater.Request, in window: NSWindow) {
+        guard !terminating else { return }
+        updater.check(request, window: window, confirmRestart: { [weak self] in
+            guard let self else { return false }
+            if request == .available { return !self.hasActivePrivateDownloads }
+            return self.confirmPrivateDownloadsForQuit()
+        }, restart: { [weak self] in
+            self?.restartAfterUpdate()
+        })
     }
 
     private func regularContext() -> WindowContext {
@@ -193,7 +230,14 @@ import WebKit
         if !model.isPrivate { window.setFrameAutosaveName("AerMainWindow") }
         let context = WindowContext(window: window, model: model, store: store)
         let embeddedSettings = usesSettingsTab && !model.isPrivate ? makeSettingsView(for: context, embedded: true) : nil
-        window.contentView = NSHostingView(rootView: BrowserRootView(model: model, settings: embeddedSettings))
+        let updateControl = BrowserRootView.UpdateControl(status: updater.updateStatus, action: { [weak self, weak window] in
+            guard let window else { return }
+            self?.checkForUpdates(.available, in: window)
+        }, cancel: { [weak self] in
+            self?.updater.cancelInstallation()
+        })
+        window.contentView = NSHostingView(rootView: BrowserRootView(model: model, settings: embeddedSettings,
+                                                                    updateControl: updateControl))
         if model.isPrivate || !window.setFrameUsingName("AerMainWindow") { window.center() }
         window.delegate = self
         contexts[ObjectIdentifier(window)] = context
@@ -377,6 +421,16 @@ import WebKit
         contexts.values.contains { $0.model.isPrivate && $0.model.downloads.activeCount > 0 }
     }
 
+    private func confirmPrivateDownloadsForQuit() -> Bool {
+        guard hasActivePrivateDownloads else { return true }
+        let alert = NSAlert()
+        alert.messageText = AerL10n.string("Downloads are still running.")
+        alert.informativeText = AerL10n.string("Private downloads will be cancelled. Other downloads will be paused.")
+        alert.addButton(withTitle: AerL10n.string("Keep Browsing"))
+        alert.addButton(withTitle: AerL10n.string("Quit"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     @objc private func quitFromMenu() {
         guard !terminating, !quitConfirmationPresented else { return }
         let requiresConfirmation = model?.preferences.confirmBeforeQuitting ?? lastRegularQuitPreference
@@ -395,17 +449,25 @@ import WebKit
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if terminating { return .terminateLater }
-        let open = Array(contexts.values)
-        if hasActivePrivateDownloads {
-            let alert = NSAlert()
-            alert.messageText = AerL10n.string("Downloads are still running.")
-            alert.informativeText = AerL10n.string("Private downloads will be cancelled. Other downloads will be paused.")
-            alert.addButton(withTitle: AerL10n.string("Keep Browsing"))
-            alert.addButton(withTitle: AerL10n.string("Quit"))
-            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        if readyToTerminate { return .terminateNow }
+        if terminating { return updater.didLaunchReplacement ? .terminateCancel : .terminateLater }
+        guard !updater.isReplacing, confirmPrivateDownloadsForQuit() else { return .terminateCancel }
+        prepareToTerminate { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    private func restartAfterUpdate() {
+        // AppKit runs a modal loop for .terminateLater. Complete asynchronous cleanup first.
+        prepareToTerminate { [self] in
+            readyToTerminate = true
+            NSApp.terminate(nil)
         }
+    }
+
+    private func prepareToTerminate(completion: @escaping @MainActor () -> Void) {
+        let open = Array(contexts.values)
         terminating = true
+        let finishingUpdate = updater.cancelForQuit()
         let cancellation = DispatchGroup()
         for context in open {
             cancellation.enter()
@@ -413,6 +475,7 @@ import WebKit
             else { context.model.downloads.pauseAll { cancellation.leave() } }
         }
         cancellation.notify(queue: .main) { [self] in Task { @MainActor in
+            await finishingUpdate?.value
             await withTaskGroup(of: Void.self) { group in
                 for context in open { group.addTask { await context.model.prepareSessionForClosing() } }
             }
@@ -427,11 +490,11 @@ import WebKit
             for store in uniqueStores.values {
                 flushing.enter(); store.flush { flushing.leave() }
             }
-            flushing.notify(queue: .main) { sender.reply(toApplicationShouldTerminate: true) }
+            flushing.notify(queue: .main) { completion() }
         } }
-        return .terminateLater
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard didLaunch else { return true }
         (activeContext ?? regularContext()).window.makeKeyAndOrderFront(nil)
         return true
     }
@@ -454,6 +517,7 @@ import WebKit
         }
         let appMenu = section("aer.")
         item(appMenu, "About aer.", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+        item(appMenu, "Check for Updates…", #selector(checkForUpdatesFromMenu))
         item(appMenu, "Settings…", #selector(settings), shortcutID: "settings")
         appMenu.addItem(.separator())
         item(appMenu, "Hide aer.", #selector(NSApplication.hide(_:)), "h", target: NSApp)
@@ -534,6 +598,7 @@ import WebKit
         else { context.model.closeTab(context.model.activeTabID) }
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(checkForUpdatesFromMenu) { return didLaunch && !terminating && !updater.isBusy }
         if menuItem.action == #selector(createSpace) { return browsingModel?.canOpenSpaceCreator ?? false }
         let browserActions = [#selector(newPage), #selector(search), #selector(tabs), #selector(back),
                               #selector(forward), #selector(reload), #selector(history), #selector(downloads),

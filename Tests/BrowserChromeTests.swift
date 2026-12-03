@@ -18,6 +18,33 @@ import WebKit
         app.run()
     }
 
+    @MainActor private static func checkUpdateButton(in host: ChromeHost, window: NSWindow, layout: TabLayout) async throws {
+        guard let update = probe("toolbar-update", in: host), let menu = probe("toolbar-menu", in: host) else {
+            throw TestFailure(description: "The \(layout) layout must show the update button and the toolbar menu")
+        }
+        let updateFrame = update.convert(update.bounds, to: host)
+        let menuFrame = menu.convert(menu.bounds, to: host)
+        try require(abs(updateFrame.midY - menuFrame.midY) < 1 &&
+                    updateFrame.maxX < menuFrame.minX &&
+                    host.bounds.maxX - updateFrame.maxX < 220 &&
+                    updateFrame.height == 26,
+                    "The compact update pill must sit with the toolbar actions at the top right in the \(layout) layout")
+        try await click(NSPoint(x: updateFrame.midX, y: updateFrame.midY), in: host, window: window)
+        await settle(260)
+        host.layoutSubtreeIfNeeded()
+        guard let progress = probe("toolbar-update-progress", in: host), let cancel = probe("toolbar-update-cancel", in: host) else {
+            throw TestFailure(description: "The \(layout) layout must show progress and cancellation in the toolbar")
+        }
+        try require(abs(progress.convert(progress.bounds, to: host).midY - menuFrame.midY) < 1 &&
+                    probe("toolbar-update", in: host) == nil,
+                    "Inline progress must replace the ready update pill in the \(layout) layout")
+        try await click(cancel, host: host, window: window)
+        await settle(450)
+        host.layoutSubtreeIfNeeded()
+        try require(probe("toolbar-update", in: host) != nil && probe("toolbar-update-cancel", in: host) == nil,
+                    "Cancelling must restore the ready pill in the \(layout) layout")
+    }
+
     private static func verifyTabLabels() throws {
         var page = PageRecord(id: "mail", title: "(42) Inbox", url: "https://mail.example.test/inbox", pinned: true)
         try require(page.tabStripTitle(showDomain: true, paneCount: 1) == "mail.example.test" &&
@@ -51,7 +78,17 @@ import WebKit
         model.activeID = "home"
         try await model.addHomeSite(address: "example.test", title: "Alpha")
         guard let siteID = model.homeSites.first?.id else { throw TestFailure(description: "Home site was not saved") }
-        let host = ChromeHost(rootView: BrowserRootView(model: model))
+        var updateChecks = 0
+        var updateCancellations = 0
+        let updateStatus = BrowserRootView.UpdateControl.Status()
+        let updateControl = BrowserRootView.UpdateControl(status: updateStatus, action: {
+            updateChecks += 1
+            updateStatus.phase = .downloading(42)
+        }, cancel: {
+            updateCancellations += 1
+            updateStatus.phase = .ready
+        })
+        let host = ChromeHost(rootView: BrowserRootView(model: model, updateControl: updateControl))
         let window = NSWindow(contentRect: NSRect(x: -1800, y: 40, width: 1160, height: 780),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -72,6 +109,12 @@ import WebKit
         try require(probe("pinned-alpha", in: host) != nil, "Pinned tabs must remain visible in the top bar on the home page")
         try require(probe("tab-unread-alpha", in: host) == nil, "Unread badges must be opt-in")
         try verifyTabLabels()
+        try require(probe("toolbar-update", in: host) == nil, "The update pill must be hidden until an update is available")
+        updateStatus.phase = .ready
+        await settle(260)
+        host.layoutSubtreeIfNeeded()
+        try await checkUpdateButton(in: host, window: window, layout: .top)
+        try require(updateChecks == 1, "The top toolbar update button must request a check")
         for size in [NSSize(width: 1160, height: 780), NSSize(width: 700, height: 500)] {
             window.setContentSize(size)
             await settle(420)
@@ -239,7 +282,10 @@ import WebKit
                         "The \(layout) sidebar must keep an inset card on imported wallpaper")
             try require(probe("tab-slot-alpha", in: host)?.bounds.height == TabDensity.compact.rowHeight,
                         "Compact density must also size the tab hit targets in the \(layout) sidebar")
+            try await checkUpdateButton(in: host, window: window, layout: layout)
         }
+        try require(updateChecks == 4 && updateCancellations == 4, "Each tab layout must support starting and cancelling in the toolbar")
+        print("PASS: Update pill, inline progress and cancellation with top, left, right and icon tabs")
         try require(!appearance.appearance.homePhotoSidebarLiquidGlass && probe("photo-sidebar-liquid-glass", in: host) == nil,
                     "Custom wallpapers must initially use the transparent sidebar")
         var glassOptions = appearance
