@@ -27,8 +27,14 @@ import Foundation
             throw TestFailure(description: "A pinch in progress must report its progress")
         }
         try require(half > 0.45 && half < 0.65, "Progress must follow the fingers: \(half)")
-        try require(pinchIn.action(magnification: -travel, phase: .changed, overviewShown: true, overTile: false) == .update(1),
-                    "Progress must stop at the tile")
+        guard case .update(let past) = pinchIn.action(magnification: -travel, phase: .changed, overviewShown: true, overTile: false) else {
+            throw TestFailure(description: "Pinching past the grid must keep reporting")
+        }
+        try require(past > 1 && past < 1 + Pinch.overshootLimit, "Past the grid it shrinks a little, with resistance: \(past)")
+        guard case .update(let further) = pinchIn.action(magnification: -travel * 4, phase: .changed, overviewShown: true, overTile: false) else {
+            throw TestFailure(description: "Pinching further must keep reporting")
+        }
+        try require(further > past && further < 1 + Pinch.overshootLimit, "Resistance grows and never passes its limit")
         try require(pinchIn.action(magnification: 0, phase: .ended, overviewShown: true, overTile: false) == .finish(.enter, commit: true),
                     "Releasing after the midpoint must complete the overview")
 

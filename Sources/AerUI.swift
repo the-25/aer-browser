@@ -398,18 +398,13 @@ struct BrowserRootView: View {
                 }
                 .allowsHitTesting(false)
             }
-            .overlay {
-                if model.tabOverviewPresented {
-                    TabOverview(model: model, motion: tabOverviewMotion, palette: palette,
-                                reduceMotion: reduceMotion, glassStrength: glassStrength)
-                        .transition(.identity)
-                }
+            .overlay(alignment: .top) {
+                // Below the toolbar, which stays visible and glass.
+                TabOverviewLayer(host: model, motion: tabOverviewMotion, reduceMotion: reduceMotion)
+                    .padding(.top, headerHeight)
             }
-            .background { TabOverviewGestureBridge(model: model, motion: tabOverviewMotion) }
-            .onChange(of: model.tabOverviewPresented) { _, shown in
-                if !shown { tabOverviewMotion.reset() }
-            }
-            .onChange(of: reduceMotion, initial: true) { _, value in tabOverviewMotion.reduceMotion = value }
+            .onChange(of: model.tabOverviewToggleToken) { _, _ in tabOverviewMotion.toggle(host: model) }
+            .onChange(of: model.tabOverviewNewTabToken) { _, _ in tabOverviewMotion.openAfterInsert(host: model) }
             .opacity(model.welcomePresented || model.preparingWelcome ? 0 : 1)
             .allowsHitTesting(!model.welcomePresented && !model.preparingWelcome)
             .accessibilityElement(children: .contain)

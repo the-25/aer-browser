@@ -643,7 +643,7 @@ import WebKit
     @objc private func selectNumberedPage(_ sender: NSMenuItem) { browsingModel?.selectNumberedPage(sender.tag) }
     @objc private func downloads() { browsingModel?.openDownloads() }
     @objc private func search() { browsingModel?.openSearch() }
-    @objc private func tabs() { browsingModel?.toggleTabs() }
+    @objc private func tabs() { browsingModel?.toggleTabOverview() }
     @objc private func back() { browsingModel?.goBack() }
     @objc private func forward() { browsingModel?.goForward() }
     @objc private func reload() { browsingModel?.reloadOrStop() }

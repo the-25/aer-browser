@@ -202,6 +202,12 @@ import WebKit
     @Published private(set) var tabOverviewPresented = false
     /// Memory only, never saved: the last look of tabs that were loaded.
     @Published private(set) var tabSnapshots: [String: NSImage] = [:]
+    private var tabSnapshotOrder: [String] = []
+    private static let tabSnapshotLimit = 48
+    /// Command-T while the overview shows: the overview opens the new card.
+    @Published private(set) var tabOverviewNewTabToken = 0
+    /// Shift-Command-\ asks the overview to come in or go out.
+    @Published private(set) var tabOverviewToggleToken = 0
     enum UtilityTab: String, CaseIterable {
         case settings = "aer-settings-tab"
         case downloads = "aer-downloads-tab"
@@ -977,7 +983,12 @@ import WebKit
     }
 
     func newPage() {
-        dismissTabOverview()
+        // In the overview, the new card takes the "+" cell and then opens.
+        if tabOverviewPresented {
+            addNewPage()
+            tabOverviewNewTabToken += 1
+            return
+        }
         addNewPage()
     }
 
@@ -1511,6 +1522,12 @@ import WebKit
 
     var canShowTabOverview: Bool { !browsingBlocked && !setupGuidePresented }
 
+    /// Shift-Command-\: the window's overview runs the motion.
+    func toggleTabOverview() {
+        guard tabOverviewPresented || canShowTabOverview else { return }
+        tabOverviewToggleToken += 1
+    }
+
     func showTabOverview() {
         guard canShowTabOverview, !tabOverviewPresented else { return }
         dismissPageFind()
@@ -1549,16 +1566,40 @@ import WebKit
         let existing = Set(pages.map(\.id))
         if tabSnapshots.keys.contains(where: { !existing.contains($0) }) {
             tabSnapshots = tabSnapshots.filter { existing.contains($0.key) }
+            tabSnapshotOrder.removeAll { !existing.contains($0) }
         }
-        for id in visiblePageIDs {
-            guard let webView = livePages[id]?.webView, webView.window != nil,
-                  webView.bounds.width > 1, webView.bounds.height > 1 else { continue }
-            let configuration = WKSnapshotConfiguration()
-            configuration.snapshotWidth = NSNumber(value: Double(min(640, webView.bounds.width)))
-            webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-                guard let self, let image, self.pages.contains(where: { $0.id == id }) else { return }
-                self.tabSnapshots[id] = image
-            }
+        for id in visiblePageIDs { captureTabSnapshot(id) }
+    }
+
+    /// A cached raster of the page; the overview never scales a live page.
+    private func captureTabSnapshot(_ id: String) {
+        guard let webView = livePages[id]?.webView, webView.window != nil,
+              webView.bounds.width > 1, webView.bounds.height > 1 else { return }
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = NSNumber(value: Double(min(800, webView.bounds.width)))
+        webView.takeSnapshot(with: configuration) { [weak self] image, _ in
+            guard let self, let image, self.pages.contains(where: { $0.id == id }) else { return }
+            self.storeTabSnapshot(image, for: id)
+        }
+    }
+
+    private func storeTabSnapshot(_ image: NSImage, for id: String) {
+        tabSnapshotOrder.removeAll { $0 == id }
+        tabSnapshotOrder.append(id)
+        var snapshots = tabSnapshots
+        snapshots[id] = image
+        // Least recently drawn pictures go first, so memory stays bounded.
+        while tabSnapshotOrder.count > Self.tabSnapshotLimit {
+            snapshots.removeValue(forKey: tabSnapshotOrder.removeFirst())
+        }
+        tabSnapshots = snapshots
+    }
+
+    /// A page that finished loading in view gets a fresh picture once it has drawn.
+    private func refreshTabSnapshotSoon(_ id: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, !self.isShutDown, !self.tabOverviewPresented, self.visiblePageIDs.contains(id) else { return }
+            self.captureTabSnapshot(id)
         }
     }
 
@@ -2460,6 +2501,7 @@ import WebKit
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
         errors.removeValue(forKey: id)
         webStateChanged(id)
+        refreshTabSnapshotSoon(id)
         if !isPrivate, url.absoluteString.utf8.count <= 8192 {
             let title = String((view.title ?? url.host ?? "Page").unicodeScalars.prefix(512))
             send(["op": "visit", "url": url.absoluteString, "title": title])

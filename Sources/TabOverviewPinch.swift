@@ -19,7 +19,9 @@ struct TabOverviewPinch {
     static let slop: CGFloat = 0.02
     /// Magnification after the slop that moves the page all the way.
     static let travel: CGFloat = 0.45
-    static let commitProgress: CGFloat = 0.4
+    static let commitProgress: CGFloat = 0.35
+    /// How far past the grid a continued pinch in may shrink it, at most.
+    static let overshootLimit: CGFloat = 0.12
     /// A last step at least this large toward the end completes a short pinch.
     static let flick: CGFloat = 0.012
 
@@ -29,10 +31,26 @@ struct TabOverviewPinch {
     private(set) var mode: Mode?
 
     /// 0 where the gesture started, 1 where it completes.
-    var progress: CGFloat {
+    var progress: CGFloat { min(1, rawProgress) }
+
+    /// Progress as shown: past the grid a pinch in keeps shrinking it with
+    /// growing resistance, and the release springs it back.
+    var displayedProgress: CGFloat {
+        let raw = rawProgress
+        guard mode == .enter, raw > 1 else { return min(1, raw) }
+        return 1 + Self.rubberBand(raw - 1)
+    }
+
+    private var rawProgress: CGFloat {
         guard let mode else { return 0 }
         let travelled = (mode == .enter ? -total : total) - Self.slop
-        return min(1, max(0, travelled / Self.travel))
+        return max(0, travelled / Self.travel)
+    }
+
+    /// Approaches `overshootLimit` and never passes it.
+    static func rubberBand(_ excess: CGFloat) -> CGFloat {
+        let limit = overshootLimit
+        return limit * (1 - 1 / (excess * 1.6 / limit + 1))
     }
 
     mutating func reset() {
@@ -76,7 +94,7 @@ struct TabOverviewPinch {
             reset()
             return .finish(mode, commit: commit)
         }
-        return .update(progress)
+        return .update(displayedProgress)
     }
 
     private func decides() -> Bool {

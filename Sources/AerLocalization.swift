@@ -181,7 +181,7 @@ enum AerL10n {
         "Closing this window cancels its unfinished downloads.": "При закрытии этого окна незавершённые загрузки будут отменены.",
         "Private downloads will be cancelled. Other downloads will be paused.": "Приватные загрузки будут отменены. Остальные загрузки будут приостановлены.",
         "Close Window": "Закрыть окно",
-        "All tabs": "Все вкладки", "Close tab overview": "Закрыть обзор вкладок",
+        "All tabs": "Все вкладки", "Start Page": "Начальная страница", "Search Tabs": "Поиск вкладок", "Close tab overview": "Закрыть обзор вкладок",
         "Close tabs": "Закрыть список вкладок", "Blank page": "Пустая страница",
         "Pin Tab": "Закрепить вкладку", "Unpin Tab": "Открепить вкладку", "Menu": "Меню",
         "Return to Original Address": "Вернуться к исходному адресу",
