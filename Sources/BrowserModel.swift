@@ -200,6 +200,8 @@ import WebKit
     @Published var tabsPinned = false
     /// Safari-style grid of every tab, shown by a trackpad pinch.
     @Published private(set) var tabOverviewPresented = false
+    /// True for the one update in which the overview goes away.
+    @Published private(set) var tabOverviewClosing = false
     /// Memory only, never saved: the last look of tabs that were loaded.
     @Published private(set) var tabSnapshots: [String: NSImage] = [:]
     private var tabSnapshotOrder: [String] = []
@@ -1550,7 +1552,9 @@ import WebKit
 
     func dismissTabOverview() {
         guard tabOverviewPresented else { return }
+        tabOverviewClosing = true
         tabOverviewPresented = false
+        DispatchQueue.main.async { [weak self] in self?.tabOverviewClosing = false }
         if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
     }
 

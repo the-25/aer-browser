@@ -47,6 +47,9 @@ import SwiftUI
     private var titleCache: [String: CGImage] = [:]
     private var backdropCache: (key: String, image: CGImage?)?
     private var plusCache: (key: String, image: NSImage?)?
+    private var blankCache: (key: String, image: NSImage?)?
+    /// Set while a grown card waits for its page to draw.
+    private var revealPending = false
 
     var isBusy: Bool { session != nil || settling }
 
@@ -99,11 +102,18 @@ import SwiftUI
                           center: center, paneCenter: paneCamera.apply(center))
         startSamples()
         host.overviewPresent()
-        // The page itself shows through its card until a fresh picture of it is ready.
+        // The focused card starts with the page's last picture (a start page:
+        // its own artwork), so the page shrinks from the first frame. Only a
+        // tab never drawn before has none; then the live page shows through
+        // until a fresh picture is ready.
+        let focusCard = list.indices.contains(index) ? list[index] : nil
+        let focusPicture = focusCard.flatMap { picture(for: $0, size: pane.size) }
         stage.load(stageCards(list, grid: grid, offset: offset, size: size), backdrop: backdrop(size: size),
-                   focusID: focusID, focusPending: true)
+                   focusID: focusID, focusPending: focusPicture == nil)
+        if let focusPicture { stage.setPicture(focusPicture, for: focusID) }
         stage.apply(camera: paneCamera, reveal: 0)
         stageActive = true
+        guard focusCard?.isBlank != true else { return }
         let token = generation
         host.overviewLivePicture { [weak self, weak stage] image in
             guard let self, token == self.generation else { return }
@@ -133,7 +143,9 @@ import SwiftUI
                           center: center, paneCenter: paneCamera.apply(center))
         startSamples()
         stage.load(stageCards(list, grid: grid, offset: scrollOffset, size: size), backdrop: backdrop(size: size),
-                   focusID: cardID, focusPending: false)
+                   focusID: cardID, focusPending: false, holdsBackdrop: true)
+        // The "+" grows into a start page, so it wears one.
+        if cardID == Self.plusID { stage.setPicture(blankPicture(size: pane.size), for: cardID) }
         stage.apply(camera: .identity, reveal: 1)
         stageActive = true
     }
@@ -166,8 +178,12 @@ import SwiftUI
                 self?.rest()
             }
         case (.exit, true):
+            // Select the tab now, beneath the opaque stage: by the time the
+            // card fills the pane its page has had the whole spring to draw,
+            // and the old page can never show through.
+            activate(host: host, id: session.focusID)
             settle(stage, to: session.paneCamera, reveal: 0, velocity: speed) { [weak self] in
-                self?.finishOpen(host: host, id: session.focusID)
+                self?.reveal(host: host)
             }
         case (.exit, false):
             settle(stage, to: .identity, reveal: 1, velocity: speed) { [weak self] in self?.rest() }
@@ -217,6 +233,7 @@ import SwiftUI
     /// The overview went away without this motion (another window action).
     func abandon() {
         generation += 1
+        revealPending = false
         session = nil
         settling = false
         stage?.clear()
@@ -261,19 +278,47 @@ import SwiftUI
         return image
     }
 
+    /// A start page's picture: its background artwork, as the window shows it.
+    private func blankPicture(size: CGSize) -> NSImage? {
+        let key = "\(Int(size.width))x\(Int(size.height))|\(renderer.dark)|\(renderer.scale)|\(renderer.blankKey)"
+        if let cached = blankCache, cached.key == key { return cached.image }
+        let image = renderer.blank(size: size).map { NSImage(cgImage: $0, size: size) }
+        blankCache = (key, image)
+        return image
+    }
+
+    /// What a card shows, at `size`: a start page its artwork, a page its last picture.
+    private func picture(for card: TabCardData, size: CGSize) -> NSImage? {
+        card.isBlank ? blankPicture(size: size) : card.snapshot
+    }
+
     private func finishOpen<Host: TabOverviewHost>(host: Host, id: String) {
+        activate(host: host, id: id)
+        reveal(host: host)
+    }
+
+    private func activate<Host: TabOverviewHost>(host: Host, id: String) {
         if id == Self.plusID { host.overviewNewTab() } else { host.overviewOpen(id) }
+    }
+
+    /// The card fills the pane: step aside once the page beneath has drawn,
+    /// or after a short limit should WebKit be slow (a page still loading).
+    private func reveal<Host: TabOverviewHost>(host: Host) {
         settling = true
+        revealPending = true
         let token = generation
-        // The picture covers the pane until WebKit has drawn the page.
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.09)) { [weak self] in
-            guard let self, token == self.generation else { return }
+        let step = { [weak self] in
+            guard let self, self.revealPending, token == self.generation else { return }
+            self.revealPending = false
             host.overviewDismiss()
             self.rest()
         }
+        host.overviewWhenDrawn(step)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.5), execute: step)
     }
 
     private func rest() {
+        revealPending = false
         session = nil
         settling = false
         stageActive = false
@@ -327,8 +372,10 @@ import SwiftUI
         for (index, card) in list.enumerated() {
             let frame = grid.cardFrame(index).offsetBy(dx: 0, dy: -offset)
             guard frame.intersects(visible) else { continue }
+            let pictureSize = CGSize(width: grid.cardWidth, height: grid.pictureHeight)
             result.append(.init(id: card.id, frame: frame, title: title(for: card, width: grid.cardWidth),
-                                picture: card.snapshot, pictureColor: renderer.blankColor, isPlus: false))
+                                picture: picture(for: card, size: pictureSize), pictureColor: renderer.blankColor,
+                                isPlus: false))
         }
         let plus = grid.cardFrame(list.count).offsetBy(dx: 0, dy: -offset)
         if plus.intersects(visible) {
@@ -353,6 +400,10 @@ import SwiftUI
 @MainActor struct TabOverviewRenderer {
     var dark = true
     var scale: CGFloat = 2
+    /// The start page's background, drawn into blank cards; nil draws them flat.
+    var blankArtwork: AnyView?
+    /// Changes whenever the artwork does, for the picture caches.
+    var blankKey = ""
 
     var blankColor: CGColor { NSColor(TabOverviewStyle.blank(dark: dark)).cgColor }
 
@@ -367,6 +418,11 @@ import SwiftUI
 
     func backdrop(size: CGSize) -> CGImage? {
         render(TabOverviewBackground(dark: dark).frame(width: size.width, height: size.height))
+    }
+
+    func blank(size: CGSize) -> CGImage? {
+        guard let blankArtwork else { return nil }
+        return render(blankArtwork.frame(width: size.width, height: size.height))
     }
 
     private func render<V: View>(_ view: V) -> CGImage? {
@@ -622,6 +678,7 @@ struct TabOverview<Host: TabOverviewHost & ObservableObject>: View {
     @ObservedObject var motion: TabOverviewMotion
     let dark: Bool
     let reduceMotion: Bool
+    var blankArtwork: AnyView?
     @FocusState private var searchFocused: Bool
     @FocusState private var gridFocused: Bool
 
@@ -645,6 +702,7 @@ struct TabOverview<Host: TabOverviewHost & ObservableObject>: View {
                             ForEach(Array(list.enumerated()), id: \.element.id) { index, card in
                                 let frame = grid.cardFrame(index)
                                 TabOverviewCard(card: card, dark: dark, reduceMotion: reduceMotion,
+                                                blankArtwork: blankArtwork,
                                                 open: { motion.open(card.id, host: host) },
                                                 close: { host.overviewClose(card.id) })
                                     .frame(width: frame.width, height: frame.height)
@@ -738,6 +796,7 @@ private struct TabOverviewCard: View {
     let card: TabCardData
     let dark: Bool
     let reduceMotion: Bool
+    let blankArtwork: AnyView?
     let open: () -> Void
     let close: () -> Void
     @State private var hovered = false
@@ -766,7 +825,10 @@ private struct TabOverviewCard: View {
     @ViewBuilder private var picture: some View {
         ZStack {
             TabOverviewStyle.blank(dark: dark)
-            if let snapshot = card.snapshot, !card.isBlank {
+            if card.isBlank, let blankArtwork {
+                // A start page looks like itself, not like an empty rectangle.
+                blankArtwork
+            } else if let snapshot = card.snapshot, !card.isBlank {
                 Image(nsImage: snapshot)
                     .resizable()
                     .interpolation(.medium)
@@ -814,16 +876,22 @@ struct TabOverviewLayer<Host: TabOverviewHost & ObservableObject>: View {
     @ObservedObject var host: Host
     @ObservedObject var motion: TabOverviewMotion
     let reduceMotion: Bool
+    /// The start page's background, for blank cards.
+    var blankArtwork: AnyView? = nil
+    /// Changes whenever `blankArtwork` does.
+    var blankKey = ""
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let dark = scheme == .dark
         ZStack {
             TabOverviewBridge(host: host, motion: motion,
-                              renderer: TabOverviewRenderer(dark: dark), reduceMotion: reduceMotion)
+                              renderer: TabOverviewRenderer(dark: dark, blankArtwork: blankArtwork, blankKey: blankKey),
+                              reduceMotion: reduceMotion)
                 .allowsHitTesting(false)
             if host.overviewPresented {
-                TabOverview(host: host, motion: motion, dark: dark, reduceMotion: reduceMotion)
+                TabOverview(host: host, motion: motion, dark: dark, reduceMotion: reduceMotion,
+                            blankArtwork: blankArtwork)
                     .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.identity)
             }
         }

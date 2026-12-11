@@ -165,6 +165,17 @@ struct BrowserRootView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: homeBackground)
             .allowsHitTesting(false)
     }
+    /// What a start page looks like, for its card in the tab overview.
+    private var overviewBlankArtwork: AnyView {
+        let dark = (preferredScheme ?? systemScheme) == .dark
+        if model.isPrivate { return AnyView(palette.canvas) }
+        return AnyView(HomeBackgroundView(background: homeBackground, palette: palette, dark: dark,
+                                          customImage: model.customHomeImage, customColors: appearance.homeColors))
+    }
+    private var overviewBlankKey: String {
+        let image = model.customHomeImage.map { ObjectIdentifier($0).hashValue } ?? 0
+        return "\(homeBackground)|\(String(describing: appearance.homeColors))|\(image)|\(model.isPrivate)|\(systemScheme)"
+    }
     private var showsCustomHomeImage: Bool {
         model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && homeBackground == .custom && model.customHomeImage != nil
     }
@@ -242,6 +253,11 @@ struct BrowserRootView: View {
     private var searchFieldAnimation: Animation? {
         SearchMotion.animation(reduceMotion: !movesSearchField)
     }
+    /// Leaving the overview onto a start page, the page is already in place
+    /// under the grown card: its field must not fly in from the toolbar.
+    private var fieldMorphAnimation: Animation? {
+        model.tabOverviewClosing ? nil : searchFieldAnimation
+    }
     private var results: [SearchResult] {
         let query = model.searchEdited ? model.searchText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         func matches(_ title: String, _ url: String) -> Bool {
@@ -286,7 +302,8 @@ struct BrowserRootView: View {
                 }
                 // Below the toolbar, which stays visible, and below aer's own
                 // search, which keeps working over the overview.
-                TabOverviewLayer(host: model, motion: tabOverviewMotion, reduceMotion: reduceMotion)
+                TabOverviewLayer(host: model, motion: tabOverviewMotion, reduceMotion: reduceMotion,
+                                 blankArtwork: overviewBlankArtwork, blankKey: overviewBlankKey)
                     .padding(.top, headerHeight)
                 if !model.isNewPage {
                     searchShade
@@ -321,7 +338,7 @@ struct BrowserRootView: View {
                     .opacity(showsField ? 1 : 0)
                     .allowsHitTesting(showsField && !model.tabsPinned)
                     .accessibilityHidden(!showsField || model.tabsPinned)
-                    .animation(searchFieldAnimation, value: showsField)
+                    .animation(fieldMorphAnimation, value: showsField)
                     .zIndex(2)
                 SearchMorph(
                     progress: showsField ? 1 : 0,
@@ -348,7 +365,7 @@ struct BrowserRootView: View {
                     content: addressEntry
                 )
                 .environment(\.colorScheme, searchScheme)
-                .animation(searchFieldAnimation, value: showsField)
+                .animation(fieldMorphAnimation, value: showsField)
                 .opacity(model.isUtilityTabSelected ? 0 : 1)
                 .allowsHitTesting(!model.isUtilityTabSelected)
                 .accessibilityHidden(model.isUtilityTabSelected)

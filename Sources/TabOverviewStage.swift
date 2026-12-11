@@ -52,10 +52,14 @@ struct TabOverviewCamera: Equatable {
     }
 
     private let root = CALayer()
+    /// Holds everything; its flip makes y point down whatever the layers
+    /// above do. AppKit manages `root`, never this one.
+    private let content = CALayer()
     private let backdrop = CALayer()
     private let camera = CALayer()
     private var cards: [String: (card: CALayer, title: CALayer, picture: CALayer)] = [:]
     private var focusID: String?
+    private var holdsBackdrop = false
     private(set) var current = TabOverviewCamera.identity
     private(set) var reveal: CGFloat = 1
 
@@ -67,9 +71,12 @@ struct TabOverviewCamera: Equatable {
         layer = root
         wantsLayer = true
         layerContentsRedrawPolicy = .never
+        content.anchorPoint = .zero
+        content.actions = Self.noActions
+        root.addSublayer(content)
         for layer in [backdrop, camera] {
             layer.anchorPoint = .zero
-            root.addSublayer(layer)
+            content.addSublayer(layer)
         }
         backdrop.contentsGravity = .resize
         isHidden = true
@@ -82,10 +89,36 @@ struct TabOverviewCamera: Equatable {
     override func layout() {
         super.layout()
         quietly {
+            content.bounds = bounds
+            content.position = .zero
             backdrop.frame = bounds
             camera.bounds = bounds
             camera.position = .zero
         }
+        matchOrientation()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        matchOrientation()
+    }
+
+    /// Cards are laid out top-down. `isGeometryFlipped` is relative to the
+    /// superlayer, and AppKit already flips the backing layers of flipped
+    /// ancestors (the overview's region is one), so flipping the root
+    /// unconditionally turned the stage upside down: rows swapped, titles
+    /// under the pictures, the grid in the lower half, the zoom off the
+    /// fingers. Count the flips above, the root's included, and let `content`
+    /// add one only when they leave y pointing up.
+    private func matchOrientation() {
+        var flips = 0
+        var layer: CALayer? = root
+        while let current = layer {
+            if current.isGeometryFlipped { flips += 1 }
+            layer = current.superlayer
+        }
+        let wanted = flips % 2 == 0
+        if content.isGeometryFlipped != wanted { quietly { content.isGeometryFlipped = wanted } }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -100,11 +133,19 @@ struct TabOverviewCamera: Equatable {
 
     /// `focusPending`: the focused card's picture stays clear until
     /// `setPicture`, so the live page beneath shows instead of an old picture.
-    func load(_ items: [Card], backdrop image: CGImage?, focusID: String, focusPending: Bool) {
+    /// `holdsBackdrop`: the backdrop stays opaque however far the motion goes.
+    /// Growing a card into a page must never uncover the page that was
+    /// showing before, nor a second, unscaled copy of the new one.
+    func load(_ items: [Card], backdrop image: CGImage?, focusID: String, focusPending: Bool,
+              holdsBackdrop: Bool = false) {
         clear()
+        matchOrientation()
         self.focusID = focusID
+        self.holdsBackdrop = holdsBackdrop
         let scale = window?.backingScaleFactor ?? 2
         quietly {
+            content.bounds = bounds
+            content.position = .zero
             backdrop.frame = bounds
             backdrop.contents = image
             camera.bounds = bounds
@@ -208,6 +249,7 @@ struct TabOverviewCamera: Equatable {
         }
         cards = [:]
         focusID = nil
+        holdsBackdrop = false
         current = .identity
         reveal = 1
         isHidden = true
@@ -223,7 +265,7 @@ struct TabOverviewCamera: Equatable {
     private func setProperties(camera value: TabOverviewCamera, reveal value2: CGFloat) {
         let shown = Float(min(1, max(0, value2)))
         camera.transform = value.transform
-        backdrop.opacity = shown
+        backdrop.opacity = holdsBackdrop ? 1 : shown
         // Neighbours arrive from beyond the edges; they are fully drawn well
         // before they enter the window.
         let neighbours = Float(min(1, max(0, value2 * 2)))

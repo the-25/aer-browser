@@ -39,6 +39,15 @@ struct TabCardData: Identifiable, Equatable {
     func overviewPaneView() -> NSView?
     /// A full-size picture of the active tab, taken now.
     func overviewLivePicture(_ completion: @escaping (NSImage?) -> Void)
+    /// Calls back once the active tab has drawn a frame, so the overview can
+    /// step aside without a blank or white flash in between.
+    func overviewWhenDrawn(_ completion: @escaping () -> Void)
+}
+
+extension TabOverviewHost {
+    func overviewWhenDrawn(_ completion: @escaping () -> Void) {
+        DispatchQueue.main.async(execute: completion)
+    }
 }
 
 extension BrowserModel: TabOverviewHost {
@@ -69,8 +78,21 @@ extension BrowserModel: TabOverviewHost {
     }
 
     func overviewLivePicture(_ completion: @escaping (NSImage?) -> Void) {
-        guard let webView = overviewPaneView() as? WKWebView else { completion(nil); return }
+        // A start page is drawn by aer, not WebKit: its web view, if any, is blank.
+        guard !isNewPage, let webView = overviewPaneView() as? WKWebView else { completion(nil); return }
         webView.takeSnapshot(with: nil) { image, _ in completion(image) }
+    }
+
+    func overviewWhenDrawn(_ completion: @escaping () -> Void) {
+        guard !isNewPage, let webView = overviewPaneView() as? WKWebView else {
+            DispatchQueue.main.async(execute: completion)
+            return
+        }
+        // WebKit answers a snapshot after its next rendering update, i.e. once
+        // the newly shown page has a frame on screen. A tiny one is enough.
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = 1
+        webView.takeSnapshot(with: configuration) { _, _ in completion() }
     }
 
     static func overviewTitle(of page: PageRecord, paneCount: Int) -> String {
