@@ -107,7 +107,7 @@ import SwiftUI
         // tab never drawn before has none; then the live page shows through
         // until a fresh picture is ready.
         let focusCard = list.indices.contains(index) ? list[index] : nil
-        let focusPicture = focusCard.flatMap { picture(for: $0, size: pane.size) }
+        let focusPicture = focusCard.flatMap { self.picture(for: $0, size: pane.size) }
         stage.load(stageCards(list, grid: grid, offset: offset, size: size), backdrop: backdrop(size: size),
                    focusID: focusID, focusPending: focusPicture == nil)
         if let focusPicture { stage.setPicture(focusPicture, for: focusID) }
