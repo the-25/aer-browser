@@ -200,7 +200,6 @@ import WebKit
     @Published var tabsPinned = false
     /// Safari-style grid of every tab, shown by a trackpad pinch.
     @Published private(set) var tabOverviewPresented = false
-    @Published var tabOverviewSelection: String?
     /// Memory only, never saved: the last look of tabs that were loaded.
     @Published private(set) var tabSnapshots: [String: NSImage] = [:]
     enum UtilityTab: String, CaseIterable {
@@ -1520,30 +1519,26 @@ import WebKit
         searchExpanded = false
         searchEdited = false
         captureTabSnapshots()
-        tabOverviewSelection = selectedTabID
         tabOverviewPresented = true
     }
 
     func dismissTabOverview() {
         guard tabOverviewPresented else { return }
         tabOverviewPresented = false
-        tabOverviewSelection = nil
         if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
     }
 
-    /// The overview grows the tile into its page over an already selected tab;
-    /// `dismissTabOverview` removes it once the motion ends.
+    /// Called once the tile has grown into its pane, so page work never
+    /// competes with the motion; `dismissTabOverview` then removes the overview.
     func activateFromOverview(_ id: String) {
         guard tabOverviewPresented else { return }
-        tabOverviewSelection = id
         if id != selectedTabID { activateTab(id) }
     }
 
-    /// The "+" tile grows into a blank tab created underneath it.
+    /// The "+" tile has grown across the window: the blank tab appears beneath.
     func newPageFromOverview() {
         guard tabOverviewPresented else { return }
         addNewPage()
-        tabOverviewSelection = selectedTabID
     }
 
     func tabSnapshot(_ id: String) -> NSImage? { tabSnapshots[tabFocusedPageID(id)] }
