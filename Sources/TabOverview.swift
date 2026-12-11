@@ -25,8 +25,8 @@ import SwiftUI
     weak var stage: TabOverviewStageView?
     var renderer = TabOverviewRenderer()
 
-    private enum Mode { case enter, exit }
-    private struct Session {
+    enum Mode { case enter, exit }
+    struct Session {
         let mode: Mode
         let focusID: String
         /// The camera at which the focused picture fills the pane.
@@ -34,14 +34,19 @@ import SwiftUI
         /// The grid point held under the fingers.
         let world: CGPoint
         var pointer: CGPoint
+        /// The focused picture's centre in the grid, and where it ends in the pane.
+        let center: CGPoint
+        let paneCenter: CGPoint
     }
 
-    private var session: Session?
+    private(set) var session: Session?
     private var settling = false
     private var generation = 0
     private var lastSample: (time: TimeInterval, value: CGFloat)?
     private var velocity: CGFloat = 0
     private var titleCache: [String: CGImage] = [:]
+    private var backdropCache: (key: String, image: CGImage?)?
+    private var plusCache: (key: String, image: NSImage?)?
 
     var isBusy: Bool { session != nil || settling }
 
@@ -88,12 +93,15 @@ import SwiftUI
         let focusID = list.indices.contains(index) ? list[index].id : Self.plusID
         let picture = grid.pictureFrame(index).offsetBy(dx: 0, dy: -offset)
         let paneCamera = TabOverviewCamera.mapping(picture, onto: pane)
+        let center = CGPoint(x: picture.midX, y: picture.midY)
         session = Session(mode: .enter, focusID: focusID, paneCamera: paneCamera,
-                          world: paneCamera.invert(pointer), pointer: pointer)
+                          world: paneCamera.invert(pointer), pointer: pointer,
+                          center: center, paneCenter: paneCamera.apply(center))
         startSamples()
         host.overviewPresent()
-        stage.load(stageCards(list, grid: grid, offset: offset, size: size), backdrop: renderer.backdrop(size: size),
-                   focusID: focusID)
+        // The page itself shows through its card until a fresh picture of it is ready.
+        stage.load(stageCards(list, grid: grid, offset: offset, size: size), backdrop: backdrop(size: size),
+                   focusID: focusID, focusPending: true)
         stage.apply(camera: paneCamera, reveal: 0)
         stageActive = true
         let token = generation
@@ -119,11 +127,13 @@ import SwiftUI
             : grid.pictureFrame(index).offsetBy(dx: 0, dy: -scrollOffset)
         // A new tab's start page spans the whole window.
         let pane = cardID == Self.plusID ? CGRect(origin: .zero, size: size) : paneRect(host)
-        session = Session(mode: .exit, focusID: cardID, paneCamera: .mapping(target, onto: pane),
-                          world: pointer, pointer: pointer)
+        let paneCamera = TabOverviewCamera.mapping(target, onto: pane)
+        let center = CGPoint(x: target.midX, y: target.midY)
+        session = Session(mode: .exit, focusID: cardID, paneCamera: paneCamera, world: pointer, pointer: pointer,
+                          center: center, paneCenter: paneCamera.apply(center))
         startSamples()
-        stage.load(stageCards(list, grid: grid, offset: scrollOffset, size: size), backdrop: renderer.backdrop(size: size),
-                   focusID: cardID)
+        stage.load(stageCards(list, grid: grid, offset: scrollOffset, size: size), backdrop: backdrop(size: size),
+                   focusID: cardID, focusPending: false)
         stage.apply(camera: .identity, reveal: 1)
         stageActive = true
     }
@@ -134,11 +144,7 @@ import SwiftUI
     /// may pass 1 a little, and the grid then shrinks further.
     func track(_ progress: CGFloat, time: TimeInterval) {
         guard let session, !settling, let stage else { return }
-        let start = session.paneCamera.scale
-        // Geometric, so equal finger movement gives equal visual change.
-        let toward: CGFloat = session.mode == .enter ? 1 - progress : progress
-        let scale = pow(start, toward)
-        stage.apply(camera: .pinned(scale: scale, world: session.world, screen: session.pointer),
+        stage.apply(camera: Self.camera(for: session, progress: progress),
                     reveal: session.mode == .enter ? progress : 1 - progress)
         if let last = lastSample, time > last.time {
             let instant = (progress - last.value) / CGFloat(time - last.time)
@@ -220,6 +226,41 @@ import SwiftUI
 
     // MARK: Private
 
+    /// The camera at `progress`. Early on the grid scales around the fingers;
+    /// towards the end it follows the exact path to its resting place, so the
+    /// release continues the same motion instead of swerving to the pane.
+    static func camera(for session: Session, progress: CGFloat) -> TabOverviewCamera {
+        let start = session.paneCamera.scale
+        // Geometric, so equal finger movement gives equal visual change.
+        let scale = pow(start, session.mode == .enter ? 1 - progress : progress)
+        let fraction = min(1, max(0, progress))
+        let pinned = CGPoint(x: session.pointer.x + (session.center.x - session.world.x) * scale,
+                             y: session.pointer.y + (session.center.y - session.world.y) * scale)
+        let from = session.mode == .enter ? session.paneCenter : session.center
+        let to = session.mode == .enter ? session.center : session.paneCenter
+        let path = CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)
+        let weight = fraction * fraction * (3 - 2 * fraction)
+        let screen = CGPoint(x: pinned.x + (path.x - pinned.x) * weight, y: pinned.y + (path.y - pinned.y) * weight)
+        return TabOverviewCamera(scale: scale, translation: CGPoint(x: screen.x - session.center.x * scale,
+                                                                    y: screen.y - session.center.y * scale))
+    }
+
+    private func backdrop(size: CGSize) -> CGImage? {
+        let key = "\(Int(size.width))x\(Int(size.height))|\(renderer.dark)|\(renderer.scale)"
+        if let cached = backdropCache, cached.key == key { return cached.image }
+        let image = renderer.backdrop(size: size)
+        backdropCache = (key, image)
+        return image
+    }
+
+    private func plusPicture(size: CGSize) -> NSImage? {
+        let key = "\(Int(size.width))x\(Int(size.height))|\(renderer.dark)|\(renderer.scale)"
+        if let cached = plusCache, cached.key == key { return cached.image }
+        let image = renderer.plus(size: size).map { NSImage(cgImage: $0, size: size) }
+        plusCache = (key, image)
+        return image
+    }
+
     private func finishOpen<Host: TabOverviewHost>(host: Host, id: String) {
         if id == Self.plusID { host.overviewNewTab() } else { host.overviewOpen(id) }
         settling = true
@@ -292,7 +333,7 @@ import SwiftUI
         let plus = grid.cardFrame(list.count).offsetBy(dx: 0, dy: -offset)
         if plus.intersects(visible) {
             result.append(.init(id: Self.plusID, frame: plus, title: nil,
-                                picture: renderer.plus(size: plus.size).map { NSImage(cgImage: $0, size: plus.size) },
+                                picture: plusPicture(size: plus.size),
                                 pictureColor: CGColor.clear, isPlus: true))
         }
         return result
@@ -629,7 +670,12 @@ struct TabOverview<Host: TabOverviewHost & ObservableObject>: View {
                     .scrollIndicators(.hidden)
                     .onAppear {
                         reader.scrollTo(TabOverviewMotion.scrollAnchorID, anchor: .top)
+                        // Once more after the first layout, so the grid sits where the stage left it.
+                        DispatchQueue.main.async { reader.scrollTo(TabOverviewMotion.scrollAnchorID, anchor: .top) }
                         gridFocused = true
+                    }
+                    .onChange(of: motion.restingOffset) { _, _ in
+                        reader.scrollTo(TabOverviewMotion.scrollAnchorID, anchor: .top)
                     }
                 }
                 searchField(grid: grid, width: size.width)

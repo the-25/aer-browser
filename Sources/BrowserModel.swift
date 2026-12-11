@@ -208,6 +208,8 @@ import WebKit
     @Published private(set) var tabOverviewNewTabToken = 0
     /// Shift-Command-\ asks the overview to come in or go out.
     @Published private(set) var tabOverviewToggleToken = 0
+    /// The address bar opened a page over the overview: the active card grows into it.
+    @Published private(set) var tabOverviewOpenToken = 0
     enum UtilityTab: String, CaseIterable {
         case settings = "aer-settings-tab"
         case downloads = "aer-downloads-tab"
@@ -1495,8 +1497,8 @@ import WebKit
 
     func openSearch() {
         guard !browsingBlocked else { return }
-        dismissTabOverview()
-        backgroundUtilityTab()
+        // The address bar works over the overview; the overview stays beneath.
+        if !tabOverviewPresented { backgroundUtilityTab() }
         dismissPageFind()
         dismissTabs(restoreSearch: false)
         if !isNewPage { searchText = "" }
@@ -1521,6 +1523,13 @@ import WebKit
     }
 
     var canShowTabOverview: Bool { !browsingBlocked && !setupGuidePresented }
+
+    /// A search over the overview chose a tab or a page: show it.
+    func openTabFromOverview() {
+        guard tabOverviewPresented else { return }
+        searchExpanded = false
+        tabOverviewOpenToken += 1
+    }
 
     /// Shift-Command-\: the window's overview runs the motion.
     func toggleTabOverview() {
@@ -1743,6 +1752,7 @@ import WebKit
               let index = pages.firstIndex(where: { $0.id == activeID }) else { return }
         backgroundUtilityTab()
         dismissTabs(restoreSearch: false)
+        openTabFromOverview()
         interactionRevision += 1
         let existing = livePages[activeID]
         setPageDestination(url, at: index)

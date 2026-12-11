@@ -98,7 +98,9 @@ struct TabOverviewCamera: Equatable {
         }
     }
 
-    func load(_ items: [Card], backdrop image: CGImage?, focusID: String) {
+    /// `focusPending`: the focused card's picture stays clear until
+    /// `setPicture`, so the live page beneath shows instead of an old picture.
+    func load(_ items: [Card], backdrop image: CGImage?, focusID: String, focusPending: Bool) {
         clear()
         self.focusID = focusID
         let scale = window?.backingScaleFactor ?? 2
@@ -127,9 +129,10 @@ struct TabOverviewCamera: Equatable {
                     picture.frame = CGRect(x: 0, y: TabOverviewLayout.titleHeight, width: item.frame.width,
                                            height: item.frame.height - TabOverviewLayout.titleHeight)
                 }
-                picture.contents = item.picture
+                let pending = focusPending && item.id == focusID
+                picture.contents = pending ? nil : item.picture
                 picture.contentsGravity = .resizeAspectFill
-                picture.backgroundColor = item.pictureColor
+                picture.backgroundColor = pending ? nil : item.pictureColor
                 picture.masksToBounds = true
                 for layer in [title, picture] {
                     layer.contentsScale = scale
@@ -143,11 +146,25 @@ struct TabOverviewCamera: Equatable {
             }
         }
         isHidden = false
+        if focusPending, let fallback = items.first(where: { $0.id == focusID }) {
+            // Should WebKit not answer quickly, the last picture stands in.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.focusID == focusID, let layers = self.cards[focusID],
+                      layers.picture.contents == nil else { return }
+                self.quietly {
+                    layers.picture.contents = fallback.picture
+                    layers.picture.backgroundColor = fallback.pictureColor
+                }
+            }
+        }
     }
 
     func setPicture(_ image: NSImage?, for id: String) {
         guard let image, let layers = cards[id] else { return }
-        quietly { layers.picture.contents = image }
+        quietly {
+            layers.picture.contents = image
+            layers.picture.backgroundColor = NSColor(white: 0.165, alpha: 1).cgColor
+        }
     }
 
     /// One frame of a pinch: no implicit animation, nothing but properties.
