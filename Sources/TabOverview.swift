@@ -1,50 +1,64 @@
 import AppKit
+import CoreImage
 import SwiftUI
 import WebKit
 
-/// The shared position of the page between its pane and its tile, driven by
-/// the fingers while a pinch lasts and by a spring once they lift.
-@MainActor final class TabOverviewMotion: ObservableObject {
+/// Values that change on every frame of a pinch. Only the camera, the
+/// backdrop's fade and the moving page observe them, so the tiles themselves
+/// are not rebuilt while the fingers move.
+@MainActor final class TabOverviewPace: ObservableObject {
     /// 0: the focused page fills its pane. 1: it rests in its tile.
-    @Published private(set) var progress: CGFloat = 1
+    @Published var progress: CGFloat = 1
+    /// Picture frames of the laid-out tiles, in the overview's coordinates.
+    @Published var tileFrames: [String: CGRect] = [:]
+    /// The pane's frame in the overview's coordinates.
+    @Published var sourceRect: CGRect = .zero
+
+    var reveal: Double { Double(min(1, max(0, progress))) }
+}
+
+/// The page between its pane and its tile: driven by the fingers while a pinch
+/// lasts, then by a spring that keeps the fingers' speed.
+@MainActor final class TabOverviewMotion: ObservableObject {
+    /// The "+" tile, which grows into a new blank tab.
+    static let newTabID = "aer-overview-new-tab"
+
+    let pace = TabOverviewPace()
     /// The tab moving between pane and tile; nil while the overview rests.
     @Published private(set) var focusID: String?
-    /// The pane's frame in the overview's coordinates.
-    @Published private(set) var sourceRect: CGRect = .zero
     /// A full-size picture of the page the overview was opened from.
     @Published private(set) var liveImage: NSImage?
     @Published private(set) var liveImageID: String?
+    /// A small blurred picture behind the tiles, made once per opening.
+    @Published private(set) var backdrop: NSImage?
+    /// Proportions of the page's pane, shared by every tile.
+    @Published private(set) var aspect: CGFloat = 16 / 10
     @Published private(set) var settling = false
-    /// The tile under the pointer: the only one a pinch out can open.
+    /// The tile under the pointer.
     @Published var hoveredID: String?
-    /// Preview frames of the laid-out tiles, in the overview's coordinates.
-    @Published var tileFrames: [String: CGRect] = [:]
     var reduceMotion = false
     var sourceRectProvider: () -> CGRect = { .zero }
+    var boundsProvider: () -> CGRect = { .zero }
     var activeWebView: () -> WKWebView? = { nil }
     private var generation = 0
     private var snapshotGeneration = 0
+    private var lastSample: (time: TimeInterval, value: CGFloat)?
+    /// Progress per second at the last finger movement.
+    private var velocity: CGFloat = 0
 
     var isMoving: Bool { focusID != nil || settling }
 
-    var sourceAspect: CGFloat {
-        let rect = sourceRect.width > 1 ? sourceRect : sourceRectProvider()
-        guard rect.width > 1, rect.height > 1 else { return 16 / 10 }
-        return min(2.4, max(0.8, rect.width / rect.height))
+    func image(for id: String, model: BrowserModel) -> NSImage? {
+        (liveImageID == id ? liveImage : nil) ?? model.tabSnapshot(id)
     }
 
+    /// A tile's frame is its picture; its title bar sits just above it.
     func tile(at point: CGPoint) -> String? {
-        // Tiles scrolled under the header are hidden there.
         guard point.y > TabOverview.headerHeight else { return nil }
-        // A tile's frame is its picture; its title bar sits just above.
-        return tileFrames.first { _, frame in
+        return pace.tileFrames.first { _, frame in
             CGRect(x: frame.minX, y: frame.minY - TabOverviewTile.barHeight,
                    width: frame.width, height: frame.height + TabOverviewTile.barHeight).contains(point)
         }?.key
-    }
-
-    func image(for id: String, model: BrowserModel) -> NSImage? {
-        (liveImageID == id ? liveImage : nil) ?? model.tabSnapshot(id)
     }
 
     // MARK: Pinch in on a page
@@ -53,19 +67,21 @@ import WebKit
         generation += 1
         snapshotGeneration += 1
         let token = snapshotGeneration
-        sourceRect = sourceRectProvider()
-        focusID = model.selectedTabID
+        let id = model.selectedTabID
+        updateSource(pane: true)
+        focusID = id
         liveImage = nil
         liveImageID = nil
+        backdrop = model.tabSnapshot(id).flatMap(Self.blurred)
         settling = false
-        progress = 0
+        startTracking(at: 0)
         model.showTabOverview()
         guard let webView = activeWebView() else { return }
-        let id = model.selectedTabID
         webView.takeSnapshot(with: nil) { [weak self] image, _ in
             guard let self, token == self.snapshotGeneration, let image else { return }
             self.liveImage = image
             self.liveImageID = id
+            self.backdrop = Self.blurred(image) ?? self.backdrop
         }
     }
 
@@ -81,10 +97,10 @@ import WebKit
 
     func beginExit(_ id: String) {
         generation += 1
-        sourceRect = sourceRectProvider()
+        updateSource(pane: id != Self.newTabID)
         focusID = id
         settling = false
-        progress = 1
+        startTracking(at: 1)
     }
 
     func finishExit(commit: Bool, model: BrowserModel) {
@@ -93,30 +109,63 @@ import WebKit
         else { settle(to: 1) { [weak self] in self?.focusID = nil } }
     }
 
-    func track(_ value: CGFloat, mode: TabOverviewPinch.Mode) {
-        progress = mode == .enter ? value : 1 - value
+    func track(_ value: CGFloat, mode: TabOverviewPinch.Mode, time: TimeInterval) {
+        let progress = mode == .enter ? value : 1 - value
+        if let last = lastSample, time > last.time {
+            let instant = (progress - last.value) / CGFloat(time - last.time)
+            velocity = velocity * 0.35 + instant * 0.65
+        }
+        lastSample = (time, progress)
+        pace.progress = progress
     }
 
     /// A click, Return, Escape or a completed pinch out: the tile grows into
     /// its page, which is already selected underneath.
     func open(_ id: String, model: BrowserModel) {
-        if sourceRect.width <= 1 || focusID == nil { sourceRect = sourceRectProvider() }
+        if focusID != id || pace.sourceRect.width <= 1 { updateSource(pane: id != Self.newTabID) }
         focusID = id
-        model.activateFromOverview(id)
+        if id == Self.newTabID { model.newPageFromOverview() } else { model.activateFromOverview(id) }
         settle(to: 0) { model.dismissTabOverview() }
+    }
+
+    /// Tile proportions follow the pane before the overview first lays out.
+    func refreshAspect() {
+        let rect = sourceRectProvider()
+        guard rect.width > 1, rect.height > 1 else { return }
+        let value = min(2.4, max(0.8, rect.width / rect.height))
+        if abs(value - aspect) > 0.001 { aspect = value }
     }
 
     func reset() {
         generation += 1
         snapshotGeneration += 1
-        progress = 1
+        pace.progress = 1
+        pace.tileFrames = [:]
+        pace.sourceRect = .zero
         focusID = nil
         liveImage = nil
         liveImageID = nil
+        backdrop = nil
         settling = false
         hoveredID = nil
-        tileFrames = [:]
-        sourceRect = .zero
+        lastSample = nil
+        velocity = 0
+    }
+
+    private func updateSource(pane: Bool) {
+        // A new tab shows its start page across the whole window.
+        let rect = pane ? sourceRectProvider() : boundsProvider()
+        pace.sourceRect = rect
+        if pane, rect.width > 1, rect.height > 1 {
+            let value = min(2.4, max(0.8, rect.width / rect.height))
+            if abs(value - aspect) > 0.001 { aspect = value }
+        }
+    }
+
+    private func startTracking(at value: CGFloat) {
+        lastSample = nil
+        velocity = 0
+        pace.progress = value
     }
 
     private func settle(to target: CGFloat, completion: @escaping () -> Void) {
@@ -128,16 +177,35 @@ import WebKit
             self.settling = false
             completion()
         }
+        let distance = target - pace.progress
+        // The spring starts at the fingers' speed, so a release never jolts.
+        let initial = abs(distance) > 0.001 ? max(-24, min(24, velocity / distance)) : 0
+        velocity = 0
+        lastSample = nil
         if reduceMotion {
-            progress = target
+            pace.progress = target
             done()
             return
         }
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-            progress = target
+        withAnimation(.interpolatingSpring(mass: 1, stiffness: 210, damping: 27, initialVelocity: initial)) {
+            pace.progress = target
         } completion: {
             done()
         }
+    }
+
+    private static let imageContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// A 240-point blurred copy: cheap to scale and never re-blurred per frame.
+    static func blurred(_ image: NSImage) -> NSImage? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let input = CIImage(cgImage: cgImage)
+        guard input.extent.width > 1 else { return nil }
+        let scale = 240 / input.extent.width
+        let small = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: 9).cropped(to: small.extent)
+        guard let output = imageContext.createCGImage(blurred, from: small.extent) else { return nil }
+        return NSImage(cgImage: output, size: small.extent.size)
     }
 }
 
@@ -182,6 +250,7 @@ struct TabOverviewGestureBridge: NSViewRepresentable {
 
         func attach() {
             motion?.sourceRectProvider = { [weak self] in self?.sourceRect() ?? .zero }
+            motion?.boundsProvider = { [weak self] in self?.bounds() ?? .zero }
             motion?.activeWebView = { [weak self] in self?.activeWebView() }
         }
 
@@ -206,21 +275,25 @@ struct TabOverviewGestureBridge: NSViewRepresentable {
             return webView
         }
 
-        /// The tile under the pointer, even before it has moved over the overview.
-        private func tile(under event: NSEvent) -> String? {
-            guard let view, let motion else { return nil }
-            let point = view.convert(event.locationInWindow, from: nil)
-            let topLeft = view.isFlipped ? point : CGPoint(x: point.x, y: view.bounds.height - point.y)
-            return motion.tile(at: topLeft)
+        private func bounds() -> CGRect {
+            guard let view else { return .zero }
+            return CGRect(origin: .zero, size: view.bounds.size)
         }
 
         /// The focused pane in SwiftUI's top-left coordinates of the overview.
         private func sourceRect() -> CGRect {
             guard let view else { return .zero }
-            guard let webView = activeWebView() else { return CGRect(origin: .zero, size: view.bounds.size) }
+            guard let webView = activeWebView() else { return bounds() }
             let rect = view.convert(webView.bounds, from: webView)
             if view.isFlipped { return rect }
             return CGRect(x: rect.minX, y: view.bounds.height - rect.maxY, width: rect.width, height: rect.height)
+        }
+
+        /// The tile under the pointer, even before it has moved over the overview.
+        private func tile(under event: NSEvent) -> String? {
+            guard let view, let motion else { return nil }
+            let point = view.convert(event.locationInWindow, from: nil)
+            return motion.tile(at: view.isFlipped ? point : CGPoint(x: point.x, y: view.bounds.height - point.y))
         }
 
         private func handle(_ event: NSEvent) -> NSEvent? {
@@ -248,7 +321,7 @@ struct TabOverviewGestureBridge: NSViewRepresentable {
                 if let tileID { motion.beginExit(tileID) } else { pinch.reset() }
                 return nil
             case .update(let value):
-                if let mode = pinch.mode { motion.track(value, mode: mode) }
+                if let mode = pinch.mode { motion.track(value, mode: mode, time: event.timestamp) }
                 return nil
             case .finish(.enter, let commit):
                 motion.finishEnter(commit: commit, model: model)
@@ -290,12 +363,26 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
                 .background { shape.fill(palette.floating) }
                 .overlay { shape.strokeBorder(palette.rule.opacity(0.9), lineWidth: 1).allowsHitTesting(false) }
         } else if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(palette.floating.opacity(0.55 * (1 - strength))).interactive(interactive),
+            content.glassEffect(.regular.tint(palette.floating.opacity(0.5 * (1 - strength))).interactive(interactive),
                                 in: shape)
         } else {
             content
                 .background { shape.fill(.regularMaterial) }
                 .overlay { shape.strokeBorder(palette.rule.opacity(0.75), lineWidth: 1).allowsHitTesting(false) }
+        }
+    }
+}
+
+/// One glass container for every tile: macOS renders them in a single pass.
+private struct TabOverviewGlassGroup<Content: View>: View {
+    let enabled: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if enabled, #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 0) { content }
+        } else {
+            content
         }
     }
 }
@@ -309,40 +396,46 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
     let reduceMotion: Bool
     let glassStrength: Double
     @FocusState private var focused: Bool
+    @State private var keyboardMoved = false
 
     static let space = "aer-tab-overview"
-    static let headerHeight: CGFloat = 76
-    @State private var keyboardMoved = false
+    static let headerHeight: CGFloat = 72
     private static let tileMinimum: CGFloat = 400
     private static let spacing: CGFloat = 24
     private static let inset: CGFloat = 32
 
     private var tabIDs: [String] { model.topLevelPages.map(\.id) + model.openUtilityTabs.map(\.rawValue) }
-    private var reveal: Double { Double(min(1, max(0, motion.progress))) }
+    private var tileMotion: Animation? { reduceMotion ? nil : .smooth(duration: 0.32) }
 
     var body: some View {
         GeometryReader { geometry in
             let count = Self.columnCount(for: geometry.size.width)
             ZStack(alignment: .topLeading) {
-                backdrop(size: geometry.size)
-                    .opacity(min(1, reveal * 1.5))
-                VStack(spacing: 0) {
-                    header
-                    grid(columns: count)
+                TabOverviewBackdrop(pace: motion.pace, image: motion.backdrop, palette: palette, size: geometry.size)
+                TabOverviewCameraStage(pace: motion.pace, focusID: motion.focusID, size: geometry.size) {
+                    VStack(spacing: 0) {
+                        header
+                        grid(columns: count)
+                    }
                 }
-                .modifier(camera(in: geometry.size))
-                // Neighbours stay visible while they slide out with the zoom.
-                .opacity(min(1, reveal * 1.8))
-                morph(in: geometry.size)
+                if let id = motion.focusID {
+                    TabOverviewMorph(pace: motion.pace, id: id, size: geometry.size,
+                                     image: id == TabOverviewMotion.newTabID ? nil : motion.image(for: id, model: model),
+                                     icon: model.tabIcon(id),
+                                     symbol: BrowserModel.UtilityTab(rawValue: id)?.symbol,
+                                     blank: id == TabOverviewMotion.newTabID,
+                                     palette: palette)
+                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(TabOverviewTileFrames.self) { frames in
                 // While the camera moves, tiles keep their resting frames: the
                 // zoom is only drawn, so the page and its tile stay together.
-                let needsFocus = motion.focusID.map { motion.tileFrames[$0] == nil } ?? false
-                guard !motion.isMoving || needsFocus, motion.tileFrames != frames else { return }
-                motion.tileFrames = frames
+                let pace = motion.pace
+                let needsFocus = motion.focusID.map { pace.tileFrames[$0] == nil } ?? false
+                guard !motion.isMoving || needsFocus, pace.tileFrames != frames else { return }
+                pace.tileFrames = frames
             }
             .focusable()
             .focusEffectDisabled()
@@ -364,12 +457,17 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
         }
         .foregroundStyle(palette.ink)
         .allowsHitTesting(!motion.isMoving)
-        .onAppear { focused = true }
+        .onAppear {
+            motion.refreshAspect()
+            focused = true
+        }
         .onChange(of: tabIDs) { _, ids in
             if model.tabOverviewSelection.map({ !ids.contains($0) }) ?? true {
                 model.tabOverviewSelection = model.selectedTabID
             }
-            if let hovered = motion.hoveredID, !ids.contains(hovered) { motion.hoveredID = nil }
+            if let hovered = motion.hoveredID, hovered != TabOverviewMotion.newTabID, !ids.contains(hovered) {
+                motion.hoveredID = nil
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(AerL10n.string("All tabs"))
@@ -379,45 +477,25 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
         max(1, Int((width - inset * 2 + spacing) / (tileMinimum + spacing)))
     }
 
-    // MARK: Layers
-
-    private func backdrop(size: CGSize) -> some View {
-        ZStack {
-            palette.canvas
-            if let image = motion.liveImage ?? model.tabSnapshot(model.selectedTabID) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size.width, height: size.height)
-                    .blur(radius: 56, opaque: true)
-                    .opacity(0.55)
-                    .accessibilityHidden(true)
-            }
-            palette.canvas.opacity(0.3)
-        }
-        .frame(width: size.width, height: size.height)
-        .clipped()
-        .contentShape(Rectangle())
-    }
-
     private var header: some View {
         ZStack {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 Text(AerText.tabs)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                 Text("\(model.selectableTabCount)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(palette.subtle)
+                    .contentTransition(.numericText())
             }
             .padding(.horizontal, 16)
-            .frame(height: 34)
+            .frame(height: 32)
             .modifier(TabOverviewGlass(shape: Capsule(), strength: glassStrength, palette: palette))
             HStack {
                 Spacer()
                 Button { motion.open(model.selectedTabID, model: model) } label: {
                     AerIcon(.close)
-                        .frame(width: 14, height: 14)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 13, height: 13)
+                        .frame(width: 32, height: 32)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -433,20 +511,27 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
     private func grid(columns count: Int) -> some View {
         ScrollViewReader { reader in
             ScrollView(.vertical) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing, alignment: .top),
-                                         count: count),
-                          alignment: .leading, spacing: Self.spacing) {
-                    ForEach(model.topLevelPages) { page in
-                        pageTile(page).id(page.id)
+                TabOverviewGlassGroup(enabled: glassStrength > 0) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing, alignment: .top),
+                                             count: count),
+                              alignment: .leading, spacing: Self.spacing) {
+                        ForEach(model.topLevelPages) { page in
+                            pageTile(page)
+                                .id(page.id)
+                                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        }
+                        ForEach(model.openUtilityTabs, id: \.self) { tab in
+                            utilityTile(tab)
+                                .id(tab.rawValue)
+                                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        }
+                        newTabTile
                     }
-                    ForEach(model.openUtilityTabs, id: \.self) { tab in
-                        utilityTile(tab).id(tab.rawValue)
-                    }
-                    newTabTile
+                    .padding(.horizontal, Self.inset)
+                    .padding(.top, 4)
+                    .padding(.bottom, Self.inset)
+                    .animation(tileMotion, value: tabIDs)
                 }
-                .padding(.horizontal, Self.inset)
-                .padding(.top, 4)
-                .padding(.bottom, Self.inset)
             }
             .scrollIndicators(.hidden)
             .onAppear {
@@ -459,49 +544,8 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
                 // Only the keyboard scrolls; hovering a tile never moves the grid.
                 guard keyboardMoved, let id, !motion.isMoving else { return }
                 keyboardMoved = false
-                withAnimation(AerControlMotion.panel(reduceMotion: reduceMotion)) { reader.scrollTo(id) }
+                withAnimation(tileMotion) { reader.scrollTo(id) }
             }
-        }
-    }
-
-    /// Safari's camera: the whole grid zooms around the moving tile, so the
-    /// tile grows until it is the page and its neighbours leave the window.
-    private func camera(in size: CGSize) -> TabOverviewCamera {
-        guard let id = motion.focusID, let target = motion.tileFrames[id], target.width > 1,
-              size.width > 1, size.height > 1 else { return TabOverviewCamera() }
-        let source = motion.sourceRect.width > 1 ? motion.sourceRect : CGRect(origin: .zero, size: size)
-        let away = 1 - motion.progress
-        let ratio = source.width / target.width
-        return TabOverviewCamera(
-            scale: 1 + (ratio - 1) * away,
-            anchor: UnitPoint(x: target.midX / size.width, y: target.midY / size.height),
-            offset: CGSize(width: (source.midX - target.midX) * away, height: (source.midY - target.midY) * away)
-        )
-    }
-
-    /// The page itself between pane and tile: it follows the fingers, then the spring.
-    @ViewBuilder private func morph(in size: CGSize) -> some View {
-        if let id = motion.focusID, let target = motion.tileFrames[id] {
-            let source = motion.sourceRect.width > 1 ? motion.sourceRect : CGRect(origin: .zero, size: size)
-            let p = motion.progress
-            let rect = CGRect(x: source.minX + (target.minX - source.minX) * p,
-                              y: source.minY + (target.minY - source.minY) * p,
-                              width: max(1, source.width + (target.width - source.width) * p),
-                              height: max(1, source.height + (target.height - source.height) * p))
-            let shape = UnevenRoundedRectangle(bottomLeadingRadius: max(0, TabOverviewTile.radius * p),
-                                               bottomTrailingRadius: max(0, TabOverviewTile.radius * p),
-                                               style: .continuous)
-            let image = motion.image(for: id, model: model)
-            TabOverviewPreview(image: image, icon: model.tabIcon(id), symbol: BrowserModel.UtilityTab(rawValue: id)?.symbol,
-                               palette: palette)
-                .frame(width: rect.width, height: rect.height)
-                .clipShape(shape)
-                // Without a picture yet, the real page underneath shows instead.
-                .opacity(image == nil ? reveal : 1)
-                .shadow(color: palette.shadow.opacity(reveal), radius: 22 * CGFloat(reveal), x: 0, y: 10 * CGFloat(reveal))
-                .offset(x: rect.minX, y: rect.minY)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
         }
     }
 
@@ -517,45 +561,36 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
         tile(id: tab.rawValue, title: tab.title, icon: nil, symbol: tab.symbol, image: nil, paneCount: 1)
     }
 
-    private func tile(id: String, title: String, icon: NSImage?, symbol: String?, image: NSImage?, paneCount: Int) -> some View {
+    private var newTabTile: some View {
+        tile(id: TabOverviewMotion.newTabID, title: AerText.newPage, icon: nil, symbol: "plus",
+             image: nil, paneCount: 1, isNewTab: true)
+    }
+
+    private func tile(id: String, title: String, icon: NSImage?, symbol: String?, image: NSImage?,
+                      paneCount: Int, isNewTab: Bool = false) -> some View {
         TabOverviewTile(
             id: id, title: title, icon: icon, symbol: symbol, image: image, paneCount: paneCount,
-            aspect: motion.sourceAspect,
-            active: id == model.selectedTabID,
+            isNewTab: isNewTab,
+            aspect: motion.aspect,
+            active: !isNewTab && id == model.selectedTabID,
             selected: id == model.tabOverviewSelection,
             hidesPreview: id == motion.focusID,
+            moving: motion.isMoving,
             palette: palette, reduceMotion: reduceMotion, glassStrength: glassStrength,
             hover: { hovering in
                 if hovering {
                     motion.hoveredID = id
-                    model.tabOverviewSelection = id
+                    if !isNewTab { model.tabOverviewSelection = id }
                 } else if motion.hoveredID == id {
                     motion.hoveredID = nil
                 }
             },
             open: { motion.open(id, model: model) },
-            close: {
+            close: isNewTab ? nil : {
                 if motion.hoveredID == id { motion.hoveredID = nil }
                 model.closeTab(id)
             }
         )
-    }
-
-    private var newTabTile: some View {
-        let shape = RoundedRectangle(cornerRadius: TabOverviewTile.radius, style: .continuous)
-        return Button { model.newPage() } label: {
-            VStack(spacing: 0) {
-                Color.clear.frame(height: TabOverviewTile.barHeight)
-                Color.clear.aspectRatio(motion.sourceAspect, contentMode: .fit)
-            }
-            .overlay { AerIcon(.plus).frame(width: 40, height: 40).foregroundStyle(palette.subtle) }
-            .background { shape.fill(palette.ink.opacity(0.06)) }
-            .overlay { shape.strokeBorder(palette.rule.opacity(0.6), lineWidth: 0.5) }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(AerText.newPage)
-        .help(AerText.newPage)
     }
 
     private func moveSelection(_ offset: Int) {
@@ -573,15 +608,101 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
     }
 }
 
-private struct TabOverviewCamera: ViewModifier {
-    var scale: CGFloat = 1
-    var anchor: UnitPoint = .center
-    var offset: CGSize = .zero
+/// Blurred page behind the tiles; only its fade follows the fingers.
+@MainActor private struct TabOverviewBackdrop: View {
+    @ObservedObject var pace: TabOverviewPace
+    let image: NSImage?
+    let palette: AerPalette
+    let size: CGSize
 
-    func body(content: Content) -> some View {
+    var body: some View {
+        ZStack {
+            palette.canvas
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.medium)
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .opacity(0.6)
+                    .accessibilityHidden(true)
+            }
+            palette.canvas.opacity(0.28)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .contentShape(Rectangle())
+        .opacity(min(1, pace.reveal * 1.5))
+    }
+}
+
+/// Safari's camera: the whole grid zooms around the moving tile, so the tile
+/// grows until it is the page and its neighbours leave the window. Only this
+/// wrapper redraws per frame; its content is built once.
+@MainActor private struct TabOverviewCameraStage<Content: View>: View {
+    @ObservedObject var pace: TabOverviewPace
+    let focusID: String?
+    let size: CGSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let camera = self.camera
         content
-            .scaleEffect(max(0.01, scale), anchor: anchor)
-            .offset(offset)
+            .geometryGroup()
+            .scaleEffect(max(0.01, camera.scale), anchor: camera.anchor)
+            .offset(camera.offset)
+            .opacity(min(1, pace.reveal * 1.8))
+    }
+
+    private var camera: (scale: CGFloat, anchor: UnitPoint, offset: CGSize) {
+        guard let focusID, let target = pace.tileFrames[focusID], target.width > 1,
+              size.width > 1, size.height > 1 else { return (1, .center, .zero) }
+        let source = pace.sourceRect.width > 1 ? pace.sourceRect : CGRect(origin: .zero, size: size)
+        let away = 1 - pace.progress
+        return (1 + (source.width / target.width - 1) * away,
+                UnitPoint(x: target.midX / size.width, y: target.midY / size.height),
+                CGSize(width: (source.midX - target.midX) * away, height: (source.midY - target.midY) * away))
+    }
+}
+
+/// The page itself between pane and tile.
+@MainActor private struct TabOverviewMorph: View {
+    @ObservedObject var pace: TabOverviewPace
+    let id: String
+    let size: CGSize
+    let image: NSImage?
+    let icon: NSImage?
+    let symbol: String?
+    let blank: Bool
+    let palette: AerPalette
+
+    var body: some View {
+        if let target = pace.tileFrames[id] {
+            let source = pace.sourceRect.width > 1 ? pace.sourceRect : CGRect(origin: .zero, size: size)
+            let p = pace.progress
+            let reveal = pace.reveal
+            let rect = CGRect(x: source.minX + (target.minX - source.minX) * p,
+                              y: source.minY + (target.minY - source.minY) * p,
+                              width: max(1, source.width + (target.width - source.width) * p),
+                              height: max(1, source.height + (target.height - source.height) * p))
+            let radius = max(0, TabOverviewTile.radius * p)
+            Group {
+                if blank {
+                    palette.canvas
+                } else {
+                    TabOverviewPreview(image: image, icon: icon, symbol: symbol, palette: palette)
+                }
+            }
+            .frame(width: rect.width, height: rect.height)
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius,
+                                              style: .continuous))
+            // Without a picture yet, the real page underneath shows instead.
+            .opacity(image == nil && !blank ? reveal : 1)
+            .shadow(color: palette.shadow.opacity(reveal * 0.8), radius: 20 * CGFloat(reveal), x: 0, y: 8 * CGFloat(reveal))
+            .offset(x: rect.minX, y: rect.minY)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 }
 
@@ -599,7 +720,7 @@ private struct TabOverviewCamera: ViewModifier {
                 if let image {
                     Image(nsImage: image)
                         .resizable()
-                        .interpolation(.high)
+                        .interpolation(.medium)
                         .scaledToFill()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 } else if let icon {
@@ -609,7 +730,7 @@ private struct TabOverviewCamera: ViewModifier {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 32, weight: .light))
+                        .font(.system(size: 34, weight: .light))
                         .foregroundStyle(palette.subtle)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -623,23 +744,37 @@ private struct TabOverviewCamera: ViewModifier {
     }
 }
 
-@MainActor private struct TabOverviewTile: View {
+/// Native press feedback for a tile's picture.
+private struct TabOverviewPressStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .brightness(configuration.isPressed ? -0.03 : 0)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+@MainActor struct TabOverviewTile: View {
     let id: String
     let title: String
     let icon: NSImage?
     let symbol: String?
     let image: NSImage?
     let paneCount: Int
+    let isNewTab: Bool
     let aspect: CGFloat
     let active: Bool
     let selected: Bool
     let hidesPreview: Bool
+    let moving: Bool
     let palette: AerPalette
     let reduceMotion: Bool
     let glassStrength: Double
     let hover: (Bool) -> Void
     let open: () -> Void
-    let close: () -> Void
+    let close: (() -> Void)?
     @State private var hovered = false
     @State private var closeHovered = false
 
@@ -651,7 +786,7 @@ private struct TabOverviewCamera: ViewModifier {
         VStack(spacing: 0) {
             titleBar
             Button(action: open) {
-                TabOverviewPreview(image: image, icon: icon, symbol: symbol, palette: palette)
+                picture
                     .aspectRatio(aspect, contentMode: .fit)
                     .background {
                         GeometryReader { proxy in
@@ -662,27 +797,42 @@ private struct TabOverviewCamera: ViewModifier {
                     .opacity(hidesPreview ? 0 : 1)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(AerL10n.format(active ? "Active tab: %@" : "Tab: %@", title))
+            .buttonStyle(TabOverviewPressStyle(reduceMotion: reduceMotion))
+            .accessibilityLabel(isNewTab ? title : AerL10n.format(active ? "Active tab: %@" : "Tab: %@", title))
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityValue(paneCount > 1 ? AerL10n.format("%d panes", paneCount) : "")
         }
         .clipShape(shape)
         .modifier(TabOverviewGlass(shape: shape, strength: glassStrength, palette: palette, interactive: true))
         .overlay {
-            shape.strokeBorder(active ? palette.accent : (selected ? palette.accent.opacity(0.5) : palette.rule.opacity(0.6)),
+            shape.strokeBorder(active ? palette.accent : (selected ? palette.accent.opacity(0.5) : palette.rule.opacity(0.55)),
                                lineWidth: active ? 2 : (selected ? 1.5 : 0.5))
                 .allowsHitTesting(false)
         }
-        .shadow(color: palette.shadow.opacity(hovered ? 0.9 : 0.5), radius: hovered ? 18 : 10, x: 0, y: hovered ? 9 : 5)
-        .scaleEffect(hovered && !reduceMotion ? 1.012 : 1)
+        // Shadows are costly under a moving camera; tiles rest flat meanwhile.
+        .shadow(color: moving ? .clear : palette.shadow.opacity(hovered ? 0.85 : 0.45),
+                radius: hovered ? 18 : 10, x: 0, y: hovered ? 9 : 5)
+        .scaleEffect(hovered && !moving && !reduceMotion ? 1.012 : 1)
         .animation(AerControlMotion.feedback(reduceMotion: reduceMotion), value: hovered)
         .onHover { value in
             hovered = value
             hover(value)
         }
         .contextMenu {
-            Button(AerText.closePage, action: close)
+            if let close { Button(AerText.closePage, action: close) }
+        }
+    }
+
+    @ViewBuilder private var picture: some View {
+        if isNewTab {
+            ZStack {
+                palette.ink.opacity(hovered ? 0.07 : 0.04)
+                AerIcon(.plus)
+                    .frame(width: 34, height: 34)
+                    .foregroundStyle(hovered ? palette.ink : palette.subtle)
+            }
+        } else {
+            TabOverviewPreview(image: image, icon: icon, symbol: symbol, palette: palette)
         }
     }
 
@@ -691,7 +841,9 @@ private struct TabOverviewCamera: ViewModifier {
         ZStack {
             HStack(spacing: 7) {
                 Group {
-                    if let icon {
+                    if isNewTab {
+                        AerIcon(.plus).foregroundStyle(palette.subtle)
+                    } else if let icon {
                         Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
                     } else if let symbol {
                         Image(systemName: symbol).font(.system(size: 11))
@@ -703,6 +855,7 @@ private struct TabOverviewCamera: ViewModifier {
                 .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: 13, weight: active ? .semibold : .medium))
+                    .foregroundStyle(isNewTab ? palette.subtle : palette.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if paneCount > 1 {
@@ -713,23 +866,25 @@ private struct TabOverviewCamera: ViewModifier {
                 }
             }
             .padding(.horizontal, 40)
-            HStack {
-                Button(action: close) {
-                    AerIcon(.close)
-                        .frame(width: 11, height: 11)
-                        .foregroundStyle(closeHovered ? palette.ink : palette.subtle)
-                        .frame(width: 22, height: 22)
-                        .background(palette.ink.opacity(closeHovered ? 0.12 : 0), in: Circle())
-                        .contentShape(Circle())
+            if let close {
+                HStack {
+                    Button(action: close) {
+                        AerIcon(.close)
+                            .frame(width: 11, height: 11)
+                            .foregroundStyle(closeHovered ? palette.ink : palette.subtle)
+                            .frame(width: 22, height: 22)
+                            .background(palette.ink.opacity(closeHovered ? 0.12 : 0), in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(hovered || active ? 1 : 0)
+                    .onHover { closeHovered = $0 }
+                    .accessibilityLabel(AerL10n.format("Close tab: %@", title))
+                    .help(AerText.closePage)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .opacity(hovered || active ? 1 : 0)
-                .onHover { closeHovered = $0 }
-                .accessibilityLabel(AerL10n.format("Close tab: %@", title))
-                .help(AerText.closePage)
-                Spacer(minLength: 0)
+                .padding(.horizontal, 8)
             }
-            .padding(.horizontal, 8)
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.barHeight)

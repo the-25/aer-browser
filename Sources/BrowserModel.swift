@@ -1539,6 +1539,13 @@ import WebKit
         if id != selectedTabID { activateTab(id) }
     }
 
+    /// The "+" tile grows into a blank tab created underneath it.
+    func newPageFromOverview() {
+        guard tabOverviewPresented else { return }
+        addNewPage()
+        tabOverviewSelection = selectedTabID
+    }
+
     func tabSnapshot(_ id: String) -> NSImage? { tabSnapshots[tabFocusedPageID(id)] }
 
     /// Only pages already shown in the window can be drawn; a sleeping or
