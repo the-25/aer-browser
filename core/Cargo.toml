@@ -18,3 +18,10 @@ lto = "thin"
 codegen-units = 1
 panic = "unwind"
 strip = "debuginfo"
+
+# Proc macros and build scripts are dylibs/binaries rustc loads during the
+# build. Stripped, their LINKEDIT string pool can end up misaligned, and dyld
+# on macOS 27 refuses to load them ("mis-aligned LINKEDIT string pool").
+# They never ship, so leave them unstripped.
+[profile.release.build-override]
+strip = false
