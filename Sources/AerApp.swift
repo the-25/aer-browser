@@ -29,6 +29,49 @@ import WebKit
 
 @MainActor private final class BrowserWindow: NSWindow {
     weak var tabModel: BrowserModel?
+    /// Height of aer's toolbar; the window buttons sit on its centre line.
+    static let toolbarHeight: CGFloat = 56
+    private var buttonObservers: [NSObjectProtocol] = []
+
+    /// Moves the close, minimise and zoom buttons onto the toolbar's centre
+    /// line, as in Safari, with the same inset from the left edge as from
+    /// the top. AppKit puts them back on resize, full screen and key changes,
+    /// so this runs after each of those.
+    func alignWindowButtons() {
+        guard !styleMask.contains(.fullScreen),
+              let close = standardWindowButton(.closeButton),
+              let titlebar = close.superview, let container = titlebar.superview else { return }
+        let height = Self.toolbarHeight
+        let containerFrame = NSRect(x: container.frame.minX, y: frame.height - height,
+                                    width: container.frame.width, height: height)
+        if container.frame != containerFrame { container.frame = containerFrame }
+        if titlebar.frame != container.bounds { titlebar.frame = container.bounds }
+        let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(standardWindowButton)
+        guard buttons.count == 3 else { return }
+        // Keep the system's spacing; only the first button's place changes.
+        let step = buttons[1].frame.minX - buttons[0].frame.minX
+        let inset = ((height - close.frame.height) / 2).rounded()
+        for (index, button) in buttons.enumerated() {
+            let origin = NSPoint(x: inset + CGFloat(index) * step, y: inset)
+            if button.frame.origin != origin { button.setFrameOrigin(origin) }
+        }
+    }
+
+    func watchWindowButtons() {
+        guard buttonObservers.isEmpty else { return }
+        let names: [Notification.Name] = [
+            NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
+            NSWindow.didExitFullScreenNotification, NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification, NSWindow.didChangeScreenNotification
+        ]
+        buttonObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: self, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.alignWindowButtons() }
+            }
+        }
+        alignWindowButtons()
+        DispatchQueue.main.async { [weak self] in self?.alignWindowButtons() }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if switchSpace(for: event) { return true }
@@ -238,6 +281,7 @@ import WebKit
         })
         window.contentView = NSHostingView(rootView: BrowserRootView(model: model, settings: embeddedSettings,
                                                                     updateControl: updateControl))
+        window.watchWindowButtons()
         if model.isPrivate || !window.setFrameUsingName("AerMainWindow") { window.center() }
         window.delegate = self
         contexts[ObjectIdentifier(window)] = context

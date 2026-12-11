@@ -869,7 +869,9 @@ struct BrowserRootView: View {
     private var toolbar: some View {
         Group {
             if usesGlass, #available(macOS 26.0, *) {
-                GlassEffectContainer(spacing: 0) { toolbarControls }
+                // Capsules that come within 16 pt of each other melt
+                // together as they move, instead of overlapping.
+                GlassEffectContainer(spacing: 16) { toolbarControls }
             } else {
                 toolbarControls
             }
@@ -901,8 +903,12 @@ struct BrowserRootView: View {
                 }
                 if showsToolbarActions { toolbarActions(palette) }
             }
-            .padding(.leading, 112)
-            .padding(.trailing, 24)
+            // The window buttons now sit 20 pt from the left edge, centred on
+            // the toolbar (see BrowserWindow.alignWindowButtons) and end at
+            // about 80 pt: 24 pt between them and the first capsule, and the
+            // last capsule 20 pt from the right edge, like the buttons on the left.
+            .padding(.leading, 104)
+            .padding(.trailing, 20)
             .frame(maxHeight: .infinity)
         }
     }
@@ -1047,7 +1053,8 @@ struct BrowserRootView: View {
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
-        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette,
+                                      interactive: !reduceMotion))
     }
 
     private func toolbarMenu(_ palette: AerPalette) -> some View {
@@ -1122,7 +1129,8 @@ struct BrowserRootView: View {
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
-        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette,
+                                      interactive: !reduceMotion))
     }
 
     private func navigationShift(in size: CGSize) -> CGFloat {
@@ -1681,8 +1689,22 @@ struct ToolbarGlassSurface: ViewModifier {
         if !enabled {
             content
         } else if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - strength)))
-                .interactive(interactive), in: Capsule())
+            // The system glass alone reads flat over aer's plain toolbar,
+            // which gives it nothing to bend. A light rim along the top edge,
+            // a faint inner glow and a soft contact shadow give it volume;
+            // `interactive` adds the system's swell on hover and squeeze on press.
+            content
+                .glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - strength)))
+                    .interactive(interactive), in: Capsule())
+                .overlay { GlassVolume(strength: strength).allowsHitTesting(false).accessibilityHidden(true) }
+                .background {
+                    Capsule()
+                        .fill(Color.black.opacity(0.22 * strength))
+                        .blur(radius: 6)
+                        .offset(y: 3)
+                        .padding(.horizontal, 4)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
         } else {
             content.background {
                 Capsule().fill(.regularMaterial)
@@ -1690,6 +1712,29 @@ struct ToolbarGlassSurface: ViewModifier {
                     .opacity(strength)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
+        }
+    }
+}
+
+/// Specular light on a glass capsule: bright along the top edge, fading by
+/// the middle, with a thin shade along the bottom.
+struct GlassVolume: View {
+    let strength: Double
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        ZStack {
+            Capsule()
+                .strokeBorder(LinearGradient(stops: [
+                    .init(color: .white.opacity((dark ? 0.34 : 0.75) * strength), location: 0),
+                    .init(color: .white.opacity(0), location: 0.5),
+                    .init(color: .black.opacity((dark ? 0.28 : 0.08) * strength), location: 1)
+                ], startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+            Capsule()
+                .fill(LinearGradient(colors: [.white.opacity((dark ? 0.07 : 0.18) * strength), .clear],
+                                     startPoint: .top, endPoint: .center))
+                .blendMode(.plusLighter)
         }
     }
 }
