@@ -601,6 +601,8 @@ import WebKit
         }
         item(view, "Zoom Out", #selector(zoomOut), shortcutID: "zoom-out")
         item(view, "Default page zoom", #selector(resetZoom), shortcutID: "zoom-reset")
+        view.addItem(.separator())
+        item(view, "Picture in Picture", #selector(pictureInPicture), "p", modifiers: [.command, .option])
         let navigation = section("Navigate")
         item(navigation, AerText.search, #selector(search), shortcutID: "search")
         item(navigation, AerText.tabs, #selector(tabs), shortcutID: "tabs")
@@ -692,6 +694,7 @@ import WebKit
     @objc private func forward() { browsingModel?.goForward() }
     @objc private func reload() { browsingModel?.reloadOrStop() }
     @objc private func zoomIn() { browsingModel?.zoomIn() }
+    @objc private func pictureInPicture() { browsingModel?.togglePictureInPicture() }
     @objc private func zoomOut() { browsingModel?.zoomOut() }
     @objc private func resetZoom() { browsingModel?.resetZoom() }
     @objc private func findInPage() { browsingModel?.findInPage() }

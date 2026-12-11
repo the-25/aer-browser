@@ -299,6 +299,7 @@ import SwiftUI
 
     private func activate<Host: TabOverviewHost>(host: Host, id: String) {
         if id == Self.plusID { host.overviewNewTab() } else { host.overviewOpen(id) }
+        host.overviewWillReveal()
     }
 
     /// The card fills the pane: step aside once the page beneath has drawn,

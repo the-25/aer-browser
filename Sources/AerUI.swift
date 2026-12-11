@@ -241,8 +241,11 @@ struct BrowserRootView: View {
         Color.black.opacity(searchScheme == .dark ? 0.20 : 0.12)
     }
     /// Over the overview, a start page's field stays in the toolbar until it is used.
+    /// While a card grows into a start page, the field already rides from
+    /// the toolbar to its place, so both arrive together.
     private var showsField: Bool {
-        !model.isUtilityTabSelected && ((model.isNewPage && !model.tabOverviewPresented) || model.searchExpanded)
+        !model.isUtilityTabSelected &&
+            ((model.isNewPage && (!model.tabOverviewPresented || model.tabOverviewLeaving)) || model.searchExpanded)
     }
     private var suppressesTabHover: Bool {
         model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||

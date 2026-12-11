@@ -346,6 +346,10 @@ struct MediaCaptureOrigins {
         // Normalize related website-created configurations as well as new tabs;
         // WebKit owns the fullscreen window and restores this same live view.
         configuration.preferences.isElementFullscreenEnabled = true
+        // Picture in Picture is on in Safari but off in a bare WKWebView on
+        // the Mac, and the switch is not public. Without it the video's own
+        // PiP button and requestPictureInPicture() do nothing.
+        Self.allowPictureInPicture(configuration.preferences)
         // Related popup configurations inherit the opener's controller. Each
         // page needs its own handler while preserving WebKit's related view.
         configuration.userContentController = WKUserContentController()
@@ -1015,4 +1019,37 @@ struct MediaCaptureOrigins {
         handler = nil
         callback?(policy)
     }
+}
+
+
+extension WebPage {
+    /// WKPreferences._setAllowsPictureInPictureMediaPlayback:, the setting
+    /// Safari uses. Skipped quietly should a future WebKit drop it.
+    static func allowPictureInPicture(_ preferences: WKPreferences) {
+        let selector = NSSelectorFromString("_setAllowsPictureInPictureMediaPlayback:")
+        guard preferences.responds(to: selector),
+              let method = class_getInstanceMethod(type(of: preferences), selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Setter.self)(preferences, selector, true)
+    }
+
+    /// Puts the page's playing video (or its largest one) into Picture in
+    /// Picture, or brings it back. Run from a menu command, which counts as
+    /// the user's gesture that PiP requires.
+    static let pictureInPictureScript = """
+    (() => {
+      const all = [...document.querySelectorAll('video')].filter(v => v.readyState > 0);
+      if (document.pictureInPictureElement) { document.exitPictureInPicture(); return 'exit'; }
+      const inPiP = all.find(v => v.webkitPresentationMode === 'picture-in-picture');
+      if (inPiP) { inPiP.webkitSetPresentationMode('inline'); return 'exit'; }
+      if (!all.length) return 'none';
+      const video = all.find(v => !v.paused) ||
+        all.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+      if (video.webkitSupportsPresentationMode && video.webkitSupportsPresentationMode('picture-in-picture')) {
+        video.webkitSetPresentationMode('picture-in-picture'); return 'enter';
+      }
+      if (video.requestPictureInPicture) { video.requestPictureInPicture().catch(() => {}); return 'enter'; }
+      return 'unsupported';
+    })()
+    """
 }

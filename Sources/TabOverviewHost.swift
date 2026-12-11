@@ -42,9 +42,14 @@ struct TabCardData: Identifiable, Equatable {
     /// Calls back once the active tab has drawn a frame, so the overview can
     /// step aside without a blank or white flash in between.
     func overviewWhenDrawn(_ completion: @escaping () -> Void)
+    /// The chosen card has started to grow into its tab: the window may
+    /// begin moving its own chrome (the start page's field) along with it.
+    func overviewWillReveal()
 }
 
 extension TabOverviewHost {
+    func overviewWillReveal() {}
+
     func overviewWhenDrawn(_ completion: @escaping () -> Void) {
         DispatchQueue.main.async(execute: completion)
     }
@@ -82,6 +87,8 @@ extension BrowserModel: TabOverviewHost {
         guard !isNewPage, let webView = overviewPaneView() as? WKWebView else { completion(nil); return }
         webView.takeSnapshot(with: nil) { image, _ in completion(image) }
     }
+
+    func overviewWillReveal() { beginLeavingTabOverview() }
 
     func overviewWhenDrawn(_ completion: @escaping () -> Void) {
         guard !isNewPage, let webView = overviewPaneView() as? WKWebView else {

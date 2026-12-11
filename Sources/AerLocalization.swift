@@ -464,6 +464,7 @@ enum AerL10n {
         "File": "Файл", "Edit": "Правка", "Navigate": "Переход", "Reload Page": "Обновить страницу",
         "View": "Вид", "Page zoom": "Масштаб страницы", "Page zoom: %d%%": "Масштаб страницы: %d%%",
         "Zoom In": "Увеличить масштаб", "Zoom Out": "Уменьшить масштаб", "Actual Size": "Исходный масштаб",
+        "Picture in Picture": "Картинка в картинке",
         "Pages": "Страницы", "Default page zoom": "Масштаб страниц по умолчанию",
         "Applies to sites without a saved zoom level.": "Применяется к сайтам, для которых не задан свой масштаб.",
         "Reset to default zoom": "Вернуть масштаб по умолчанию",

@@ -73,6 +73,8 @@ struct TabOverviewCamera: Equatable {
         layerContentsRedrawPolicy = .never
         content.anchorPoint = .zero
         content.actions = Self.noActions
+        // A grown card's title bar must never spill over the toolbar.
+        content.masksToBounds = true
         root.addSublayer(content)
         for layer in [backdrop, camera] {
             layer.anchorPoint = .zero

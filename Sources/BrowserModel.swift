@@ -202,6 +202,8 @@ import WebKit
     @Published private(set) var tabOverviewPresented = false
     /// True for the one update in which the overview goes away.
     @Published private(set) var tabOverviewClosing = false
+    /// A card is growing into its tab; the overview goes away when it fills the pane.
+    @Published private(set) var tabOverviewLeaving = false
     /// Memory only, never saved: the last look of tabs that were loaded.
     @Published private(set) var tabSnapshots: [String: NSImage] = [:]
     private var tabSnapshotOrder: [String] = []
@@ -1547,12 +1549,20 @@ import WebKit
         searchExpanded = false
         searchEdited = false
         captureTabSnapshots()
+        tabOverviewLeaving = false
         tabOverviewPresented = true
+    }
+
+    /// The overview's card has started growing into the selected tab.
+    func beginLeavingTabOverview() {
+        guard tabOverviewPresented, !tabOverviewLeaving else { return }
+        tabOverviewLeaving = true
     }
 
     func dismissTabOverview() {
         guard tabOverviewPresented else { return }
         tabOverviewClosing = true
+        tabOverviewLeaving = false
         tabOverviewPresented = false
         DispatchQueue.main.async { [weak self] in self?.tabOverviewClosing = false }
         if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
@@ -1569,6 +1579,13 @@ import WebKit
     func newPageFromOverview() {
         guard tabOverviewPresented else { return }
         addNewPage()
+    }
+
+    /// View > Picture in Picture: the active page's video floats above
+    /// every window, or returns to the page.
+    func togglePictureInPicture() {
+        guard !isUtilityTabSelected, !isNewPage, let webView = webView(for: activeID) else { return }
+        webView.evaluateJavaScript(WebPage.pictureInPictureScript, in: nil, in: .page) { _ in }
     }
 
     func tabSnapshot(_ id: String) -> NSImage? { tabSnapshots[tabFocusedPageID(id)] }
