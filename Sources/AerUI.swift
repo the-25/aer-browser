@@ -1688,54 +1688,24 @@ struct ToolbarGlassSurface: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if !enabled {
             content
-        } else if #available(macOS 26.0, *) {
-            // The system glass alone reads flat over aer's plain toolbar,
-            // which gives it nothing to bend. A light rim along the top edge,
-            // a faint inner glow and a soft contact shadow give it volume;
-            // `interactive` adds the system's swell on hover and squeeze on press.
-            content
-                .glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - strength)))
-                    .interactive(interactive), in: Capsule())
-                .overlay { GlassVolume(strength: strength).allowsHitTesting(false).accessibilityHidden(true) }
-                .background {
-                    Capsule()
-                        .fill(Color.black.opacity(0.22 * strength))
-                        .blur(radius: 6)
-                        .offset(y: 3)
-                        .padding(.horizontal, 4)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
         } else {
             content.background {
-                Capsule().fill(.regularMaterial)
-                    .overlay(Capsule().strokeBorder(palette.rule.opacity(0.75), lineWidth: 1))
-                    .opacity(strength)
+                ToolbarMeltedSurface.fill(palette: palette, in: Capsule())
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
 }
 
-/// Specular light on a glass capsule: bright along the top edge, fading by
-/// the middle, with a thin shade along the bottom.
-struct GlassVolume: View {
-    let strength: Double
-    @Environment(\.colorScheme) private var scheme
+/// A toolbar capsule melted into the toolbar, as in Safari: a faintly
+/// lighter (on light chrome, darker) area with no outline and no shadow, so
+/// the group reads as part of the bar rather than a button stacked on it.
+/// Hover and press come from the buttons inside.
+enum ToolbarMeltedSurface {
+    static let opacity = 0.07
 
-    var body: some View {
-        let dark = scheme == .dark
-        ZStack {
-            Capsule()
-                .strokeBorder(LinearGradient(stops: [
-                    .init(color: .white.opacity((dark ? 0.34 : 0.75) * strength), location: 0),
-                    .init(color: .white.opacity(0), location: 0.5),
-                    .init(color: .black.opacity((dark ? 0.28 : 0.08) * strength), location: 1)
-                ], startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
-            Capsule()
-                .fill(LinearGradient(colors: [.white.opacity((dark ? 0.07 : 0.18) * strength), .clear],
-                                     startPoint: .top, endPoint: .center))
-                .blendMode(.plusLighter)
-        }
+    static func fill<S: Shape>(palette: AerPalette, in shape: S) -> some View {
+        shape.fill(palette.ink.opacity(opacity))
     }
 }
 

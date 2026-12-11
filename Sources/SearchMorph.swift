@@ -13,11 +13,14 @@ enum SearchSiteLabel {
 enum SearchMotion {
     static func animation(reduceMotion: Bool) -> Animation? {
         guard !reduceMotion else { return nil }
-        return .timingCurve(0.2, 0.7, 0.25, 1, duration: 0.30)
+        // A spring without bounce: it eases in from rest and settles without
+        // a visible stop, and a change mid-flight keeps its speed instead of
+        // restarting a fixed curve.
+        return .spring(duration: 0.42, bounce: 0)
     }
 
     static func loadingAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .timingCurve(0.2, 0.7, 0.25, 1, duration: 0.22)
+        reduceMotion ? nil : .spring(duration: 0.3, bounce: 0)
     }
 }
 
@@ -80,10 +83,13 @@ struct SearchMorph<Content: View>: View, Animatable {
             let shell = RoundedRectangle(cornerRadius: 18, style: .continuous)
             shellSurface(shell)
                 .overlay {
+                    // In the toolbar the field is melted in: no outline. The
+                    // outline grows in as it rises into a floating field.
                     shell.strokeBorder(outlineColor, lineWidth: focused && expanded && !subtleOutline ? 1.5 : 1)
+                        .opacity(Double(p))
                         .animation(AerControlMotion.feedback(reduceMotion: reduceMotion), value: focused)
                 }
-                .shadow(color: palette.shadow.opacity(subtleOutline || usesNativeGlass ? 0 : (expanded ? 1.5 : 1)),
+                .shadow(color: palette.shadow.opacity(subtleOutline || usesNativeGlass ? 0 : 1.5 * Double(p)),
                         radius: 5 + 13 * p, x: 0, y: 2 + 6 * p)
                 .frame(width: width, height: height)
                 .background {
@@ -184,6 +190,18 @@ struct SearchMorph<Content: View>: View, Animatable {
     }
 
     @ViewBuilder private func shellSurface(_ shape: RoundedRectangle) -> some View {
+        let p = Double(min(1, max(0, progress)))
+        ZStack {
+            // Collapsed: the same melted-in surface as the toolbar's capsules.
+            ToolbarMeltedSurface.fill(palette: palette, in: shape)
+                .opacity(1 - p)
+            floatingSurface(shape)
+                .opacity(p)
+        }
+    }
+
+    /// The expanded field floats over the page: glass or a frosted fill.
+    @ViewBuilder private func floatingSurface(_ shape: RoundedRectangle) -> some View {
         let color = surfaceColor ?? palette.floating
         let solidOpacity = subtleOutline ? 0.50 : 0.76
         if usesGlass, #available(macOS 26.0, *) {
