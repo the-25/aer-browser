@@ -93,6 +93,7 @@ struct BrowserRootView: View {
     @StateObject private var importSession = BrowserImportSession(automaticallyImportProfiles: true)
     @StateObject private var tabDrag = TabDragState()
     @StateObject private var tabHover = TabHoverState()
+    @StateObject private var tabOverviewMotion = TabOverviewMotion()
 
     private var toolbarHeight: CGFloat { 56 }
     private var appearance: BrowserAppearance { model.preferences.appearance }
@@ -164,6 +165,17 @@ struct BrowserRootView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: homeBackground)
             .allowsHitTesting(false)
     }
+    /// What a start page looks like, for its card in the tab overview.
+    private var overviewBlankArtwork: AnyView {
+        let dark = (preferredScheme ?? systemScheme) == .dark
+        if model.isPrivate { return AnyView(palette.canvas) }
+        return AnyView(HomeBackgroundView(background: homeBackground, palette: palette, dark: dark,
+                                          customImage: model.customHomeImage, customColors: appearance.homeColors))
+    }
+    private var overviewBlankKey: String {
+        let image = model.customHomeImage.map { ObjectIdentifier($0).hashValue } ?? 0
+        return "\(homeBackground)|\(String(describing: appearance.homeColors))|\(image)|\(model.isPrivate)|\(systemScheme)"
+    }
     private var showsCustomHomeImage: Bool {
         model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && homeBackground == .custom && model.customHomeImage != nil
     }
@@ -228,7 +240,13 @@ struct BrowserRootView: View {
         // Keep the page visible; the opaque search surfaces provide contrast.
         Color.black.opacity(searchScheme == .dark ? 0.20 : 0.12)
     }
-    private var showsField: Bool { !model.isUtilityTabSelected && (model.isNewPage || model.searchExpanded) }
+    /// Over the overview, a start page's field stays in the toolbar until it is used.
+    /// While a card grows into a start page, the field already rides from
+    /// the toolbar to its place, so both arrive together.
+    private var showsField: Bool {
+        !model.isUtilityTabSelected &&
+            ((model.isNewPage && (!model.tabOverviewPresented || model.tabOverviewLeaving)) || model.searchExpanded)
+    }
     private var suppressesTabHover: Bool {
         model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
         model.preparingWelcome || model.dataImportBusy || siteInformationLocation != nil || showingSpacesMenu ||
@@ -237,6 +255,11 @@ struct BrowserRootView: View {
     private var movesSearchField: Bool { !reduceMotion && appearance.animateSearchField }
     private var searchFieldAnimation: Animation? {
         SearchMotion.animation(reduceMotion: !movesSearchField)
+    }
+    /// Leaving the overview onto a start page, the page is already in place
+    /// under the grown card: its field must not fly in from the toolbar.
+    private var fieldMorphAnimation: Animation? {
+        model.tabOverviewClosing ? nil : searchFieldAnimation
     }
     private var results: [SearchResult] {
         let query = model.searchEdited ? model.searchText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -280,6 +303,11 @@ struct BrowserRootView: View {
                         sideTabs(width: rightTabWidth, maximumWidth: maximumSidebarWidth, onRight: true)
                     }
                 }
+                // Below the toolbar, which stays visible, and below aer's own
+                // search, which keeps working over the overview.
+                TabOverviewLayer(host: model, motion: tabOverviewMotion, reduceMotion: reduceMotion,
+                                 blankArtwork: overviewBlankArtwork, blankKey: overviewBlankKey)
+                    .padding(.top, headerHeight)
                 if !model.isNewPage {
                     searchShade
                         .contentShape(Rectangle())
@@ -313,7 +341,7 @@ struct BrowserRootView: View {
                     .opacity(showsField ? 1 : 0)
                     .allowsHitTesting(showsField && !model.tabsPinned)
                     .accessibilityHidden(!showsField || model.tabsPinned)
-                    .animation(searchFieldAnimation, value: showsField)
+                    .animation(fieldMorphAnimation, value: showsField)
                     .zIndex(2)
                 SearchMorph(
                     progress: showsField ? 1 : 0,
@@ -340,7 +368,7 @@ struct BrowserRootView: View {
                     content: addressEntry
                 )
                 .environment(\.colorScheme, searchScheme)
-                .animation(searchFieldAnimation, value: showsField)
+                .animation(fieldMorphAnimation, value: showsField)
                 .opacity(model.isUtilityTabSelected ? 0 : 1)
                 .allowsHitTesting(!model.isUtilityTabSelected)
                 .accessibilityHidden(model.isUtilityTabSelected)
@@ -373,7 +401,7 @@ struct BrowserRootView: View {
             .background { TabHoverWindowBridge(state: tabHover) }
             .overlay { TabHoverLayer(state: tabHover, model: model, palette: palette) }
             .overlay(alignment: .topTrailing) {
-                if !model.isUtilityTabSelected && !model.searchExpanded && model.panel == nil {
+                if !model.isUtilityTabSelected && !model.searchExpanded && model.panel == nil && !model.tabOverviewPresented {
                     PageAccessoryView(find: model.pageFind, passwords: model.passwords, palette: palette, isPrivate: model.isPrivate)
                         .padding(.top, headerHeight + 10).padding(.trailing, 18)
                 }
@@ -396,6 +424,11 @@ struct BrowserRootView: View {
                     }
                 }
                 .allowsHitTesting(false)
+            }
+            .onChange(of: model.tabOverviewToggleToken) { _, _ in tabOverviewMotion.toggle(host: model) }
+            .onChange(of: model.tabOverviewNewTabToken) { _, _ in tabOverviewMotion.openAfterInsert(host: model) }
+            .onChange(of: model.tabOverviewOpenToken) { _, _ in
+                tabOverviewMotion.open(model.overviewActiveID, host: model)
             }
             .opacity(model.welcomePresented || model.preparingWelcome ? 0 : 1)
             .allowsHitTesting(!model.welcomePresented && !model.preparingWelcome)
@@ -839,7 +872,9 @@ struct BrowserRootView: View {
     private var toolbar: some View {
         Group {
             if usesGlass, #available(macOS 26.0, *) {
-                GlassEffectContainer(spacing: 0) { toolbarControls }
+                // Capsules that come within 16 pt of each other melt
+                // together as they move, instead of overlapping.
+                GlassEffectContainer(spacing: 16) { toolbarControls }
             } else {
                 toolbarControls
             }
@@ -871,8 +906,12 @@ struct BrowserRootView: View {
                 }
                 if showsToolbarActions { toolbarActions(palette) }
             }
-            .padding(.leading, 112)
-            .padding(.trailing, 24)
+            // The window buttons now sit 20 pt from the left edge, centred on
+            // the toolbar (see BrowserWindow.alignWindowButtons) and end at
+            // about 80 pt: 24 pt between them and the first capsule, and the
+            // last capsule 20 pt from the right edge, like the buttons on the left.
+            .padding(.leading, 104)
+            .padding(.trailing, 20)
             .frame(maxHeight: .infinity)
         }
     }
@@ -1017,7 +1056,8 @@ struct BrowserRootView: View {
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
-        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette,
+                                      interactive: !reduceMotion))
     }
 
     private func toolbarMenu(_ palette: AerPalette) -> some View {
@@ -1092,7 +1132,8 @@ struct BrowserRootView: View {
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
-        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette,
+                                      interactive: !reduceMotion))
     }
 
     private func navigationShift(in size: CGSize) -> CGFloat {
@@ -1538,10 +1579,11 @@ struct BrowserRootView: View {
         selectedResult = nil
         if result.kind == .page {
             model.activatePage(result.id)
+            model.openTabFromOverview()
         } else {
             openURL(result.url)
         }
-        if !model.isNewPage { model.dismissSearch() }
+        if !model.isNewPage || model.tabOverviewPresented { model.dismissSearch() }
     }
 
     private func openURL(_ string: String) {
@@ -1649,17 +1691,24 @@ struct ToolbarGlassSurface: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if !enabled {
             content
-        } else if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - strength)))
-                .interactive(interactive), in: Capsule())
         } else {
             content.background {
-                Capsule().fill(.regularMaterial)
-                    .overlay(Capsule().strokeBorder(palette.rule.opacity(0.75), lineWidth: 1))
-                    .opacity(strength)
+                ToolbarMeltedSurface.fill(palette: palette, in: Capsule())
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
+    }
+}
+
+/// A toolbar capsule melted into the toolbar, as in Safari: a faintly
+/// lighter (on light chrome, darker) area with no outline and no shadow, so
+/// the group reads as part of the bar rather than a button stacked on it.
+/// Hover and press come from the buttons inside.
+enum ToolbarMeltedSurface {
+    static let opacity = 0.07
+
+    static func fill<S: Shape>(palette: AerPalette, in shape: S) -> some View {
+        shape.fill(palette.ink.opacity(opacity))
     }
 }
 
