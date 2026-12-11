@@ -36,7 +36,11 @@ import WebKit
     func tile(at point: CGPoint) -> String? {
         // Tiles scrolled under the header are hidden there.
         guard point.y > TabOverview.headerHeight else { return nil }
-        return tileFrames.first { $0.value.insetBy(dx: -8, dy: -40).contains(point) }?.key
+        // A tile's frame is its picture; its title bar sits just above.
+        return tileFrames.first { _, frame in
+            CGRect(x: frame.minX, y: frame.minY - TabOverviewTile.barHeight,
+                   width: frame.width, height: frame.height + TabOverviewTile.barHeight).contains(point)
+        }?.key
     }
 
     func image(for id: String, model: BrowserModel) -> NSImage? {
@@ -309,9 +313,9 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
     static let space = "aer-tab-overview"
     static let headerHeight: CGFloat = 76
     @State private var keyboardMoved = false
-    private static let tileMinimum: CGFloat = 340
-    private static let spacing: CGFloat = 28
-    private static let inset: CGFloat = 40
+    private static let tileMinimum: CGFloat = 400
+    private static let spacing: CGFloat = 24
+    private static let inset: CGFloat = 32
 
     private var tabIDs: [String] { model.topLevelPages.map(\.id) + model.openUtilityTabs.map(\.rawValue) }
     private var reveal: Double { Double(min(1, max(0, motion.progress))) }
@@ -326,13 +330,19 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
                     header
                     grid(columns: count)
                 }
-                .opacity(reveal)
+                .modifier(camera(in: geometry.size))
+                // Neighbours stay visible while they slide out with the zoom.
+                .opacity(min(1, reveal * 1.8))
                 morph(in: geometry.size)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(TabOverviewTileFrames.self) { frames in
-                if motion.tileFrames != frames { motion.tileFrames = frames }
+                // While the camera moves, tiles keep their resting frames: the
+                // zoom is only drawn, so the page and its tile stay together.
+                let needsFocus = motion.focusID.map { motion.tileFrames[$0] == nil } ?? false
+                guard !motion.isMoving || needsFocus, motion.tileFrames != frames else { return }
+                motion.tileFrames = frames
             }
             .focusable()
             .focusEffectDisabled()
@@ -454,6 +464,21 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
         }
     }
 
+    /// Safari's camera: the whole grid zooms around the moving tile, so the
+    /// tile grows until it is the page and its neighbours leave the window.
+    private func camera(in size: CGSize) -> TabOverviewCamera {
+        guard let id = motion.focusID, let target = motion.tileFrames[id], target.width > 1,
+              size.width > 1, size.height > 1 else { return TabOverviewCamera() }
+        let source = motion.sourceRect.width > 1 ? motion.sourceRect : CGRect(origin: .zero, size: size)
+        let away = 1 - motion.progress
+        let ratio = source.width / target.width
+        return TabOverviewCamera(
+            scale: 1 + (ratio - 1) * away,
+            anchor: UnitPoint(x: target.midX / size.width, y: target.midY / size.height),
+            offset: CGSize(width: (source.midX - target.midX) * away, height: (source.midY - target.midY) * away)
+        )
+    }
+
     /// The page itself between pane and tile: it follows the fingers, then the spring.
     @ViewBuilder private func morph(in size: CGSize) -> some View {
         if let id = motion.focusID, let target = motion.tileFrames[id] {
@@ -463,7 +488,9 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
                               y: source.minY + (target.minY - source.minY) * p,
                               width: max(1, source.width + (target.width - source.width) * p),
                               height: max(1, source.height + (target.height - source.height) * p))
-            let shape = RoundedRectangle(cornerRadius: max(0, 14 * p), style: .continuous)
+            let shape = UnevenRoundedRectangle(bottomLeadingRadius: max(0, TabOverviewTile.radius * p),
+                                               bottomTrailingRadius: max(0, TabOverviewTile.radius * p),
+                                               style: .continuous)
             let image = motion.image(for: id, model: model)
             TabOverviewPreview(image: image, icon: model.tabIcon(id), symbol: BrowserModel.UtilityTab(rawValue: id)?.symbol,
                                palette: palette)
@@ -515,25 +542,20 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
     }
 
     private var newTabTile: some View {
-        Button { model.newPage() } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 7) {
-                    AerIcon(.plus).frame(width: 14, height: 14)
-                    Text(AerText.newPage).font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(palette.subtle)
-                .frame(height: 24)
-                .padding(.horizontal, 6)
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(palette.rule, style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
-                    .aspectRatio(motion.sourceAspect, contentMode: .fit)
-                    .overlay { AerIcon(.plus).frame(width: 26, height: 26).foregroundStyle(palette.subtle) }
+        let shape = RoundedRectangle(cornerRadius: TabOverviewTile.radius, style: .continuous)
+        return Button { model.newPage() } label: {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: TabOverviewTile.barHeight)
+                Color.clear.aspectRatio(motion.sourceAspect, contentMode: .fit)
             }
-            .padding(8)
-            .contentShape(Rectangle())
+            .overlay { AerIcon(.plus).frame(width: 40, height: 40).foregroundStyle(palette.subtle) }
+            .background { shape.fill(palette.ink.opacity(0.06)) }
+            .overlay { shape.strokeBorder(palette.rule.opacity(0.6), lineWidth: 0.5) }
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(AerText.newPage)
+        .help(AerText.newPage)
     }
 
     private func moveSelection(_ offset: Int) {
@@ -548,6 +570,18 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
         if paneCount == 1 && page.url.isEmpty { return AerText.newPage }
         let value = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? (page.url.isEmpty ? AerText.newPage : page.url.displayHost) : value
+    }
+}
+
+private struct TabOverviewCamera: ViewModifier {
+    var scale: CGFloat = 1
+    var anchor: UnitPoint = .center
+    var offset: CGSize = .zero
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(max(0.01, scale), anchor: anchor)
+            .offset(offset)
     }
 }
 
@@ -609,20 +643,16 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
     @State private var hovered = false
     @State private var closeHovered = false
 
-    private static let outer: CGFloat = 22
-    private static let inner: CGFloat = 14
+    static let radius: CGFloat = 14
+    static let barHeight: CGFloat = 32
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.radius, style: .continuous) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            titleRow
+        VStack(spacing: 0) {
+            titleBar
             Button(action: open) {
                 TabOverviewPreview(image: image, icon: icon, symbol: symbol, palette: palette)
                     .aspectRatio(aspect, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: Self.inner, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Self.inner, style: .continuous)
-                            .strokeBorder(palette.rule.opacity(0.5), lineWidth: 0.5)
-                    }
                     .background {
                         GeometryReader { proxy in
                             Color.clear.preference(key: TabOverviewTileFrames.self,
@@ -630,24 +660,22 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
                         }
                     }
                     .opacity(hidesPreview ? 0 : 1)
-                    .contentShape(RoundedRectangle(cornerRadius: Self.inner, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AerL10n.format(active ? "Active tab: %@" : "Tab: %@", title))
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityValue(paneCount > 1 ? AerL10n.format("%d panes", paneCount) : "")
         }
-        .padding(8)
-        .modifier(TabOverviewGlass(shape: RoundedRectangle(cornerRadius: Self.outer, style: .continuous),
-                                   strength: glassStrength, palette: palette, interactive: true))
+        .clipShape(shape)
+        .modifier(TabOverviewGlass(shape: shape, strength: glassStrength, palette: palette, interactive: true))
         .overlay {
-            RoundedRectangle(cornerRadius: Self.outer, style: .continuous)
-                .strokeBorder(active ? palette.accent : (selected ? palette.accent.opacity(0.5) : .clear),
-                              lineWidth: active ? 2 : 1.5)
+            shape.strokeBorder(active ? palette.accent : (selected ? palette.accent.opacity(0.5) : palette.rule.opacity(0.6)),
+                               lineWidth: active ? 2 : (selected ? 1.5 : 0.5))
                 .allowsHitTesting(false)
         }
-        .shadow(color: palette.shadow.opacity(hovered ? 0.9 : 0.45), radius: hovered ? 16 : 9, x: 0, y: hovered ? 8 : 4)
-        .scaleEffect(hovered && !reduceMotion ? 1.015 : 1)
+        .shadow(color: palette.shadow.opacity(hovered ? 0.9 : 0.5), radius: hovered ? 18 : 10, x: 0, y: hovered ? 9 : 5)
+        .scaleEffect(hovered && !reduceMotion ? 1.012 : 1)
         .animation(AerControlMotion.feedback(reduceMotion: reduceMotion), value: hovered)
         .onHover { value in
             hovered = value
@@ -658,45 +686,52 @@ private struct TabOverviewGlass<S: InsettableShape>: ViewModifier {
         }
     }
 
-    private var titleRow: some View {
-        HStack(spacing: 7) {
-            Group {
-                if let icon {
-                    Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
-                } else if let symbol {
-                    Image(systemName: symbol).font(.system(size: 11))
-                } else {
-                    AerIcon(.page).foregroundStyle(palette.subtle)
+    /// Safari's tile bar: close on the left, the site centred.
+    private var titleBar: some View {
+        ZStack {
+            HStack(spacing: 7) {
+                Group {
+                    if let icon {
+                        Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
+                    } else if let symbol {
+                        Image(systemName: symbol).font(.system(size: 11))
+                    } else {
+                        AerIcon(.page).foregroundStyle(palette.subtle)
+                    }
+                }
+                .frame(width: 15, height: 15)
+                .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if paneCount > 1 {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.subtle)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(width: 14, height: 14)
-            .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 12, weight: active ? .semibold : .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if paneCount > 1 {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.subtle)
-                    .accessibilityHidden(true)
+            .padding(.horizontal, 40)
+            HStack {
+                Button(action: close) {
+                    AerIcon(.close)
+                        .frame(width: 11, height: 11)
+                        .foregroundStyle(closeHovered ? palette.ink : palette.subtle)
+                        .frame(width: 22, height: 22)
+                        .background(palette.ink.opacity(closeHovered ? 0.12 : 0), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hovered || active ? 1 : 0)
+                .onHover { closeHovered = $0 }
+                .accessibilityLabel(AerL10n.format("Close tab: %@", title))
+                .help(AerText.closePage)
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
-            Button(action: close) {
-                AerIcon(.close)
-                    .frame(width: 11, height: 11)
-                    .foregroundStyle(closeHovered ? palette.ink : palette.subtle)
-                    .frame(width: 22, height: 22)
-                    .background(palette.ink.opacity(closeHovered ? 0.1 : 0), in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .opacity(hovered || active ? 1 : 0)
-            .onHover { closeHovered = $0 }
-            .accessibilityLabel(AerL10n.format("Close tab: %@", title))
-            .help(AerText.closePage)
+            .padding(.horizontal, 8)
         }
-        .frame(height: 24)
-        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.barHeight)
     }
 }
