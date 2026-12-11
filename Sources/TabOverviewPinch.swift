@@ -1,53 +1,89 @@
 import AppKit
 
-/// Trackpad pinch for the tab overview, as in Safari: pinch in (fingers
-/// together) on a page shows every tab as a card; pinch out (fingers apart)
-/// on the overview opens the card under the pointer or the selected card.
+/// Trackpad pinch for the tab overview, as in Safari. Pinching in on a page
+/// shrinks it into its tile while the fingers move; pinching out over a tile
+/// grows that tile into its page. Releasing past the midpoint, or with a flick
+/// toward it, completes the change; otherwise it springs back.
 /// Pure state: no window, event synthesis or model, so it is testable alone.
 struct TabOverviewPinch {
-    enum Action: Equatable { case passThrough, consume, open, close }
+    enum Mode: Equatable { case enter, exit }
+    enum Action: Equatable {
+        case passThrough, consume
+        case begin(Mode)
+        case update(CGFloat)
+        case finish(Mode, commit: Bool)
+    }
 
-    /// Accumulated `NSEvent.magnification` needed to act; about a quarter of
-    /// the page's size, so a casual two-finger touch never changes the view.
-    static let threshold: CGFloat = 0.22
+    /// Magnification ignored before a gesture takes over, so two resting
+    /// fingers never move the page.
+    static let slop: CGFloat = 0.02
+    /// Magnification after the slop that moves the page all the way.
+    static let travel: CGFloat = 0.45
+    static let commitProgress: CGFloat = 0.4
+    /// A last step at least this large toward the end completes a short pinch.
+    static let flick: CGFloat = 0.012
 
     private var total: CGFloat = 0
     private var tracking = false
-    private var fired = false
+    private var lastStep: CGFloat = 0
+    private(set) var mode: Mode?
+
+    /// 0 where the gesture started, 1 where it completes.
+    var progress: CGFloat {
+        guard let mode else { return 0 }
+        let travelled = (mode == .enter ? -total : total) - Self.slop
+        return min(1, max(0, travelled / Self.travel))
+    }
 
     mutating func reset() {
         total = 0
         tracking = false
-        fired = false
+        lastStep = 0
+        mode = nil
     }
 
-    mutating func action(magnification: CGFloat, phase: NSEvent.Phase, overviewShown: Bool) -> Action {
+    /// - Parameter overTile: the pointer rests on a tile of the overview.
+    mutating func action(magnification: CGFloat, phase: NSEvent.Phase,
+                         overviewShown: Bool, overTile: Bool) -> Action {
         if phase.contains(.began) {
-            total = 0
-            fired = false
+            reset()
             tracking = true
         }
-        // A stray event without a beginning belongs to no gesture we own.
-        guard tracking else { return overviewShown ? .consume : .passThrough }
-        let ending = phase.contains(.ended) || phase.contains(.cancelled)
-        // One gesture acts once; its remaining events must not reach the page.
-        if fired {
-            if ending { reset() }
-            return .consume
-        }
-        total += magnification
-        if !overviewShown, total <= -Self.threshold {
-            fired = true
-            if ending { reset() }
-            return .open
-        }
-        if overviewShown, total >= Self.threshold {
-            fired = true
-            if ending { reset() }
-            return .close
-        }
-        if ending { reset() }
         // The overview owns every pinch shown over it; pages keep theirs.
-        return overviewShown ? .consume : .passThrough
+        let idle: Action = overviewShown ? .consume : .passThrough
+        // A stray event without a beginning belongs to no gesture we own.
+        guard tracking else { return idle }
+        let cancelled = phase.contains(.cancelled)
+        let ending = cancelled || phase.contains(.ended)
+        total += magnification
+
+        guard let mode else {
+            if !ending, !overviewShown, total <= -Self.slop {
+                mode = .enter
+                return .begin(.enter)
+            }
+            if !ending, overviewShown, overTile, total >= Self.slop {
+                mode = .exit
+                return .begin(.exit)
+            }
+            if ending { reset() }
+            return idle
+        }
+
+        if magnification != 0 { lastStep = mode == .enter ? -magnification : magnification }
+        if ending {
+            let commit = !cancelled && decides()
+            reset()
+            return .finish(mode, commit: commit)
+        }
+        return .update(progress)
+    }
+
+    private func decides() -> Bool {
+        let value = progress
+        // Fingers moving back at release cancel, unless almost done.
+        if lastStep < -Self.flick / 2 && value < 0.9 { return false }
+        if value >= Self.commitProgress { return true }
+        return lastStep >= Self.flick && value >= 0.1
     }
 }

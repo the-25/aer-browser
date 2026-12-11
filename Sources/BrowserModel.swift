@@ -1531,20 +1531,12 @@ import WebKit
         if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
     }
 
-    /// Pinch out or Return: open the hovered or selected card.
-    func closeTabOverview() {
+    /// The overview grows the tile into its page over an already selected tab;
+    /// `dismissTabOverview` removes it once the motion ends.
+    func activateFromOverview(_ id: String) {
         guard tabOverviewPresented else { return }
-        openFromTabOverview(tabOverviewSelection ?? selectedTabID)
-    }
-
-    func openFromTabOverview(_ id: String) {
-        tabOverviewPresented = false
-        tabOverviewSelection = nil
-        if id == selectedTabID {
-            if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
-            return
-        }
-        activateTab(id)
+        tabOverviewSelection = id
+        if id != selectedTabID { activateTab(id) }
     }
 
     func tabSnapshot(_ id: String) -> NSImage? { tabSnapshots[tabFocusedPageID(id)] }

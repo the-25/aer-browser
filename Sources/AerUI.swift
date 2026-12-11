@@ -93,6 +93,7 @@ struct BrowserRootView: View {
     @StateObject private var importSession = BrowserImportSession(automaticallyImportProfiles: true)
     @StateObject private var tabDrag = TabDragState()
     @StateObject private var tabHover = TabHoverState()
+    @StateObject private var tabOverviewMotion = TabOverviewMotion()
 
     private var toolbarHeight: CGFloat { 56 }
     private var appearance: BrowserAppearance { model.preferences.appearance }
@@ -399,12 +400,16 @@ struct BrowserRootView: View {
             }
             .overlay {
                 if model.tabOverviewPresented {
-                    TabOverview(model: model, palette: palette, reduceMotion: reduceMotion)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 1.06).combined(with: .opacity))
+                    TabOverview(model: model, motion: tabOverviewMotion, palette: palette,
+                                reduceMotion: reduceMotion, glassStrength: glassStrength)
+                        .transition(.identity)
                 }
             }
-            .animation(AerControlMotion.pageLayout(reduceMotion: reduceMotion), value: model.tabOverviewPresented)
-            .background { TabOverviewGestureBridge(model: model) }
+            .background { TabOverviewGestureBridge(model: model, motion: tabOverviewMotion) }
+            .onChange(of: model.tabOverviewPresented) { _, shown in
+                if !shown { tabOverviewMotion.reset() }
+            }
+            .onChange(of: reduceMotion, initial: true) { _, value in tabOverviewMotion.reduceMotion = value }
             .opacity(model.welcomePresented || model.preparingWelcome ? 0 : 1)
             .allowsHitTesting(!model.welcomePresented && !model.preparingWelcome)
             .accessibilityElement(children: .contain)
