@@ -93,6 +93,7 @@ struct BrowserRootView: View {
     @StateObject private var importSession = BrowserImportSession(automaticallyImportProfiles: true)
     @StateObject private var tabDrag = TabDragState()
     @StateObject private var tabHover = TabHoverState()
+    @StateObject private var tabOverviewMotion = TabOverviewMotion()
 
     private var toolbarHeight: CGFloat { 56 }
     private var appearance: BrowserAppearance { model.preferences.appearance }
@@ -228,7 +229,10 @@ struct BrowserRootView: View {
         // Keep the page visible; the opaque search surfaces provide contrast.
         Color.black.opacity(searchScheme == .dark ? 0.20 : 0.12)
     }
-    private var showsField: Bool { !model.isUtilityTabSelected && (model.isNewPage || model.searchExpanded) }
+    /// Over the overview, a start page's field stays in the toolbar until it is used.
+    private var showsField: Bool {
+        !model.isUtilityTabSelected && ((model.isNewPage && !model.tabOverviewPresented) || model.searchExpanded)
+    }
     private var suppressesTabHover: Bool {
         model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
         model.preparingWelcome || model.dataImportBusy || siteInformationLocation != nil || showingSpacesMenu ||
@@ -280,6 +284,10 @@ struct BrowserRootView: View {
                         sideTabs(width: rightTabWidth, maximumWidth: maximumSidebarWidth, onRight: true)
                     }
                 }
+                // Below the toolbar, which stays visible, and below aer's own
+                // search, which keeps working over the overview.
+                TabOverviewLayer(host: model, motion: tabOverviewMotion, reduceMotion: reduceMotion)
+                    .padding(.top, headerHeight)
                 if !model.isNewPage {
                     searchShade
                         .contentShape(Rectangle())
@@ -373,7 +381,7 @@ struct BrowserRootView: View {
             .background { TabHoverWindowBridge(state: tabHover) }
             .overlay { TabHoverLayer(state: tabHover, model: model, palette: palette) }
             .overlay(alignment: .topTrailing) {
-                if !model.isUtilityTabSelected && !model.searchExpanded && model.panel == nil {
+                if !model.isUtilityTabSelected && !model.searchExpanded && model.panel == nil && !model.tabOverviewPresented {
                     PageAccessoryView(find: model.pageFind, passwords: model.passwords, palette: palette, isPrivate: model.isPrivate)
                         .padding(.top, headerHeight + 10).padding(.trailing, 18)
                 }
@@ -396,6 +404,11 @@ struct BrowserRootView: View {
                     }
                 }
                 .allowsHitTesting(false)
+            }
+            .onChange(of: model.tabOverviewToggleToken) { _, _ in tabOverviewMotion.toggle(host: model) }
+            .onChange(of: model.tabOverviewNewTabToken) { _, _ in tabOverviewMotion.openAfterInsert(host: model) }
+            .onChange(of: model.tabOverviewOpenToken) { _, _ in
+                tabOverviewMotion.open(model.overviewActiveID, host: model)
             }
             .opacity(model.welcomePresented || model.preparingWelcome ? 0 : 1)
             .allowsHitTesting(!model.welcomePresented && !model.preparingWelcome)
@@ -1538,10 +1551,11 @@ struct BrowserRootView: View {
         selectedResult = nil
         if result.kind == .page {
             model.activatePage(result.id)
+            model.openTabFromOverview()
         } else {
             openURL(result.url)
         }
-        if !model.isNewPage { model.dismissSearch() }
+        if !model.isNewPage || model.tabOverviewPresented { model.dismissSearch() }
     }
 
     private func openURL(_ string: String) {

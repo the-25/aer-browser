@@ -407,7 +407,7 @@ private struct SplitPageHost: NSViewRepresentable {
                 event.phase.contains(.ended) || event.phase.contains(.cancelled))
             // Ordinary scrolling takes the original AppKit path immediately.
             guard event.modifierFlags.contains(.command) || continuation else { zoomScroll.reset(); return event }
-            guard let model, !model.searchExpanded, !model.tabsPresented,
+            guard let model, !model.searchExpanded, !model.tabsPresented, !model.tabOverviewPresented,
                   !model.welcomePresented, !model.preparingWelcome, !model.dataImportBusy,
                   model.panel == nil, model.canZoomPage(pageID),
                   let webView, let window = webView.window, event.window === window,

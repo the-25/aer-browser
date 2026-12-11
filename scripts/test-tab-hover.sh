@@ -25,7 +25,7 @@ if [[ "$AER_HOVER_MODE" != --run-only ]]; then
         Sources/TabDrag.swift Sources/TabsPopupLayout.swift Sources/PinnedHeaderLayout.swift Sources/KeyboardShortcuts.swift \
         Sources/WelcomeView.swift Sources/BrowserImportSources.swift Sources/BrowserImportView.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift \
         Sources/DownloadsView.swift Sources/DownloadShelf.swift Sources/PageZoomControl.swift Sources/DefaultBrowser.swift \
-        Sources/PasswordViews.swift Sources/PageFindView.swift Sources/AerUI.swift "${AER_HOVER_SOURCES[@]}" \
+        Sources/PasswordViews.swift Sources/PageFindView.swift Sources/TabOverviewPinch.swift Sources/TabOverviewLayout.swift Sources/TabOverviewHost.swift Sources/TabOverviewStage.swift Sources/GlassMaterial.swift Sources/TabOverview.swift Sources/AerUI.swift "${AER_HOVER_SOURCES[@]}" \
         -L core/target/release -laer_core -lsqlite3 -liconv \
         -framework AppKit -framework SwiftUI -framework WebKit -framework Security -o "$AER_HOVER_BINARY"
 fi
