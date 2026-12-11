@@ -198,6 +198,11 @@ import WebKit
     @Published var tabsPresented = false
     @Published var commandKeyDown = false
     @Published var tabsPinned = false
+    /// Safari-style grid of every tab, shown by a trackpad pinch.
+    @Published private(set) var tabOverviewPresented = false
+    @Published var tabOverviewSelection: String?
+    /// Memory only, never saved: the last look of tabs that were loaded.
+    @Published private(set) var tabSnapshots: [String: NSImage] = [:]
     enum UtilityTab: String, CaseIterable {
         case settings = "aer-settings-tab"
         case downloads = "aer-downloads-tab"
@@ -973,6 +978,7 @@ import WebKit
     }
 
     func newPage() {
+        dismissTabOverview()
         addNewPage()
     }
 
@@ -1343,6 +1349,7 @@ import WebKit
         guard pages.contains(where: { $0.id == id }) else { return }
         backgroundUtilityTab()
         if id != activeID, closingPlaceholderID == id { closingPlaceholderID = nil }
+        if id != activeID { captureTabSnapshots() }
         dismissTabs(restoreSearch: false)
         interactionRevision += 1
         activeID = id
@@ -1478,6 +1485,7 @@ import WebKit
 
     func openSearch() {
         guard !browsingBlocked else { return }
+        dismissTabOverview()
         backgroundUtilityTab()
         dismissPageFind()
         dismissTabs(restoreSearch: false)
@@ -1493,12 +1501,71 @@ import WebKit
         guard !browsingBlocked else { return }
         dismissPageFind()
         if tabsPinned { dismissTabs(); return }
+        dismissTabOverview()
         cancelTabsHoverTask()
         tabsSearchPageID = searchExpanded ? activeID : nil
         panel = nil
         searchExpanded = false
         tabsPinned = true
         tabsPresented = true
+    }
+
+    var canShowTabOverview: Bool { !browsingBlocked && !setupGuidePresented }
+
+    func showTabOverview() {
+        guard canShowTabOverview, !tabOverviewPresented else { return }
+        dismissPageFind()
+        dismissTabs(restoreSearch: false)
+        panel = nil
+        searchExpanded = false
+        searchEdited = false
+        captureTabSnapshots()
+        tabOverviewSelection = selectedTabID
+        tabOverviewPresented = true
+    }
+
+    func dismissTabOverview() {
+        guard tabOverviewPresented else { return }
+        tabOverviewPresented = false
+        tabOverviewSelection = nil
+        if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
+    }
+
+    /// Pinch out or Return: open the hovered or selected card.
+    func closeTabOverview() {
+        guard tabOverviewPresented else { return }
+        openFromTabOverview(tabOverviewSelection ?? selectedTabID)
+    }
+
+    func openFromTabOverview(_ id: String) {
+        tabOverviewPresented = false
+        tabOverviewSelection = nil
+        if id == selectedTabID {
+            if isNewPage && !isUtilityTabSelected { searchFocusToken += 1 }
+            return
+        }
+        activateTab(id)
+    }
+
+    func tabSnapshot(_ id: String) -> NSImage? { tabSnapshots[tabFocusedPageID(id)] }
+
+    /// Only pages already shown in the window can be drawn; a sleeping or
+    /// background tab keeps its earlier snapshot and is never woken for one.
+    private func captureTabSnapshots() {
+        let existing = Set(pages.map(\.id))
+        if tabSnapshots.keys.contains(where: { !existing.contains($0) }) {
+            tabSnapshots = tabSnapshots.filter { existing.contains($0.key) }
+        }
+        for id in visiblePageIDs {
+            guard let webView = livePages[id]?.webView, webView.window != nil,
+                  webView.bounds.width > 1, webView.bounds.height > 1 else { continue }
+            let configuration = WKSnapshotConfiguration()
+            configuration.snapshotWidth = NSNumber(value: Double(min(640, webView.bounds.width)))
+            webView.takeSnapshot(with: configuration) { [weak self] image, _ in
+                guard let self, let image, self.pages.contains(where: { $0.id == id }) else { return }
+                self.tabSnapshots[id] = image
+            }
+        }
     }
 
     func dismissTabs(restoreSearch: Bool = true) {

@@ -397,6 +397,14 @@ struct BrowserRootView: View {
                 }
                 .allowsHitTesting(false)
             }
+            .overlay {
+                if model.tabOverviewPresented {
+                    TabOverview(model: model, palette: palette, reduceMotion: reduceMotion)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 1.06).combined(with: .opacity))
+                }
+            }
+            .animation(AerControlMotion.pageLayout(reduceMotion: reduceMotion), value: model.tabOverviewPresented)
+            .background { TabOverviewGestureBridge(model: model) }
             .opacity(model.welcomePresented || model.preparingWelcome ? 0 : 1)
             .allowsHitTesting(!model.welcomePresented && !model.preparingWelcome)
             .accessibilityElement(children: .contain)
