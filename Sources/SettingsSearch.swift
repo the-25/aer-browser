@@ -53,6 +53,7 @@ enum SettingsSearchIndex {
         .appearance: "theme colors тема цвета",
         .glass: "стекло стеклянный прозрачность материал",
         .tabs: "tab вкладка вкладок toolbar тулбар",
+        .spaces: "manage edit rename reorder delete управление изменить переименовать порядок сортировать удалить",
         .passwords: "logins keychain логин вход связка ключей",
         .shortcuts: "keyboard hotkeys горячие клавиши"
     ]
@@ -85,7 +86,7 @@ enum SettingsSearchIndex {
               keywords: "import transfer bookmarks history passwords перенос импорт закладки история пароли", regularOnly: true),
         .init(section: .general, titleKey: "Open downloads in", anchor: "downloads-presentation",
               keywords: "download history separate tab compact panel история загрузок отдельная вкладка компактная панель", regularOnly: true),
-        .init(section: .general, titleKey: "Downloads button", anchor: "download-button-visibility", keywords: "hide visibility скрыть видимость", regularOnly: true),
+        .init(section: .general, titleKey: "Show the downloads button", anchor: "download-button-visibility", keywords: "hide visibility кнопка скрыть видимость", regularOnly: true),
         .init(section: .general, titleKey: "Show the downloads button on new tabs", anchor: "new-tab-download-button",
               keywords: "кнопка", regularOnly: true),
         .init(section: .passwords, titleKey: "Saved logins", anchor: "saved-logins", keywords: "password manager keychain менеджер паролей связка ключей", regularOnly: true),
@@ -103,14 +104,17 @@ enum SettingsSearchIndex {
         .init(section: .appearance, titleKey: "Color and gradient", anchor: "home-colors", keywords: "custom color gradient solid свой цвет градиент однотонный", regularOnly: true),
         .init(section: .appearance, titleKey: "Darken light pages", anchor: "darken-light-pages", keywords: "dark mode тёмная тема"),
         .init(section: .appearance, titleKey: "Default page zoom", anchor: "default-page-zoom", keywords: "scale size масштаб размер страницы"),
+        .init(section: .appearance, titleKey: "Interface animations", anchor: "interface-animations",
+              keywords: "toolbar hover press анимация кнопки панели наведение нажатие"),
         .init(section: .appearance, titleKey: "Save power in Low Power Mode", anchor: "save-power", keywords: "battery energy батарея энергосбережение"),
 
-        .init(section: .tabs, titleKey: "Create Space…", anchor: "create-space",
-              keywords: "add new spaces добавить новое пространства", regularOnly: true),
         .init(section: .tabs, titleKey: "New tab position", anchor: "new-tab-position", keywords: "open новая вкладка открытие"),
+        .init(section: .tabs, titleKey: "Load background tabs on selection", anchor: "load-background-tabs-on-selection",
+              keywords: "lazy load deferred background command click middle фоновые отложенная загрузка средняя кнопка"),
         .init(section: .tabs, titleKey: "After closing the active tab", anchor: "close-tab-selection", keywords: "previous recent закрытие последняя просмотренная"),
         .init(section: .tabs, titleKey: "Open a new tab when closing the last regular tab", anchor: "new-tab-after-last", keywords: "closing pinned закрытие закреплённые"),
         .init(section: .tabs, titleKey: "Tab position", anchor: "tab-layout", keywords: "layout sidebar раскладка слева справа"),
+        .init(section: .tabs, titleKey: "Move toolbar buttons with tabs", anchor: "toolbar-with-tabs", keywords: "dock sidebar left right toolbar панель кнопки перенести слева справа"),
         .init(section: .tabs, titleKey: "Tab density", anchor: "tab-density", keywords: "compact height компактные высота"),
         .init(section: .tabs, titleKey: "Put inactive tabs to sleep", anchor: "tab-sleep-interval", keywords: "memory timeout память интервал сон усыплять"),
         .init(section: .tabs, titleKey: "Dim sleeping tabs", anchor: "dim-sleeping-tabs", keywords: "opacity сон приглушение спящие"),
@@ -125,6 +129,10 @@ enum SettingsSearchIndex {
         .init(section: .tabs, titleKey: "Show reading progress", anchor: "reading-progress", keywords: "scroll прокрутка"),
         .init(section: .tabs, titleKey: "Animate tab presses", anchor: "tab-press-effect"),
 
+        .init(section: .spaces, titleKey: "Ask which space to use for external links", anchor: "ask-external-link-space",
+              keywords: "prompt routing chooser выбор запрос спрашивать ссылки других приложений", regularOnly: true),
+        .init(section: .spaces, titleKey: "Create Space…", anchor: "create-space",
+              keywords: "add new spaces добавить новое пространства", regularOnly: true),
         .init(section: .search, titleKey: "Search engine", anchor: "search-engine", keywords: "Google Yandex гугл яндекс поисковик"),
         .init(section: .search, titleKey: "New tab controls", anchor: "home-controls", keywords: "hide toolbar minimal search field only скрыть панель только строка поиска", regularOnly: true),
         .init(section: .search, titleKey: "Show the aer. logo", anchor: "home-logo", keywords: "логотип", regularOnly: true),
@@ -132,6 +140,8 @@ enum SettingsSearchIndex {
               keywords: "gear шестерёнка шестеренка", regularOnly: true),
         .init(section: .search, titleKey: "Site information button in the address bar", anchor: "address-site-information",
               keywords: "site controls domain permissions домен разрешения сайта", regularOnly: true),
+        .init(section: .search, titleKey: "Always show the address bar", anchor: "always-show-address-bar",
+              keywords: "url hostname omnibox full path permanent адресная строка полный адрес постоянная", regularOnly: true),
         .init(section: .search, titleKey: "Animate search field movement", anchor: "search-field-motion", regularOnly: true),
 
         .init(section: .websites, titleKey: "Block ads and trackers", anchor: "content-blocking", keywords: "adblock реклама трекеры"),
@@ -141,9 +151,11 @@ enum SettingsSearchIndex {
     ]
 
     private static let spaceEntries: [SettingsSearchEntry] = [
-        .init(section: .tabs, titleKey: "Show individual space buttons", anchor: "space-buttons",
+        .init(section: .spaces, titleKey: "Show individual space buttons", anchor: "space-buttons",
               keywords: "spaces switcher quick switch toolbar пространства переключение панель", regularOnly: true),
-        .init(section: .tabs, titleKey: "Open external links in spaces", anchor: "space-link-rules",
+        .init(section: .spaces, titleKey: "Show Spaces on new tabs", anchor: "spaces-on-new-tabs",
+              keywords: "show switcher новая вкладка кнопка пространства", regularOnly: true),
+        .init(section: .spaces, titleKey: "Open external links in spaces", anchor: "space-link-rules",
               keywords: "domain rules пространства правило домена маршрутизация", regularOnly: true)
     ]
 

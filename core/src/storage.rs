@@ -182,10 +182,14 @@ struct AppearanceOptions {
     tab_layout: TabLayout,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab_sidebar_width: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    move_toolbar_buttons_with_tabs: bool,
     navigation_on_left: bool,
     show_site_icons: bool,
     show_reading_progress: bool,
     tab_press_effect: bool,
+    #[serde(default = "enabled_by_default", skip_serializing_if = "enabled")]
+    interface_animations: bool,
     #[serde(default)]
     show_bookmarks_bar: bool,
     save_power: bool,
@@ -215,6 +219,12 @@ struct AppearanceOptions {
     animate_search_field: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     show_site_information_in_address: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    always_show_address_bar: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    load_background_tabs_on_selection: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ask_external_link_space: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab_behavior: Option<TabBehavior>,
     #[serde(default = "actual_size", skip_serializing_if = "is_actual_size")]
@@ -306,12 +316,19 @@ struct HomeBackgroundColors {
     start: u32,
     end: u32,
     direction: HomeGradientDirection,
+    #[serde(default, skip_serializing_if = "is_default")]
+    brightness: i16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    saturation: i16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    contrast: i16,
 }
 
 impl Default for HomeBackgroundColors {
     fn default() -> Self {
         Self { mode: HomeColorMode::Preset, solid: 0xDC_E6_EF, start: 0xDC_E6_EF,
-               end: 0xC8_DC_CE, direction: HomeGradientDirection::Diagonal }
+               end: 0xC8_DC_CE, direction: HomeGradientDirection::Diagonal,
+               brightness: 0, saturation: 0, contrast: 0 }
     }
 }
 
@@ -902,6 +919,9 @@ fn validate_preferences(preferences: &Preferences) -> Result<()> {
         let colors = &appearance.home_colors;
         if [colors.solid, colors.start, colors.end].into_iter().any(|color| color > 0xFF_FF_FF) {
             return Err("Home background colors must be 24-bit RGB colors".into());
+        }
+        if [colors.brightness, colors.saturation, colors.contrast].into_iter().any(|value| !(-100..=100).contains(&value)) {
+            return Err("Home color adjustments must be between -100 and 100".into());
         }
         if appearance.home_wallpaper_id.as_deref().is_some_and(|id| !valid_uuid(id)) {
             return Err("Home wallpaper IDs must be UUIDs".into());

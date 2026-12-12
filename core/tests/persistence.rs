@@ -232,6 +232,31 @@ fn appearance_options_survive_reopen_and_reject_unknown_layouts() {
 }
 
 #[test]
+fn sidebar_toolbar_opt_in_survives_reopen_without_changing_legacy_profiles() {
+    let fixture = DatabaseFixture::new();
+    let core = fixture.open();
+    let mut preferences = core.snapshot()["preferences"].clone();
+    preferences["appearance"] = json!({"tabLayout":"left","navigationOnLeft":true,"showSiteIcons":true,
+        "showReadingProgress":false,"tabPressEffect":false,"showBookmarksBar":false,
+        "savePower":false,"alwaysShowTabs":false});
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert!(core.snapshot()["preferences"]["appearance"].get("moveToolbarButtonsWithTabs").is_none());
+    preferences["appearance"]["moveToolbarButtonsWithTabs"] = json!(true);
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    drop(core);
+    let reopened = fixture.open();
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["moveToolbarButtonsWithTabs"], true);
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["tabLayout"], "left");
+    preferences["appearance"]["tabLayout"] = json!("icons");
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["moveToolbarButtonsWithTabs"], true,
+               "Inapplicable layouts remember the preference");
+    preferences["appearance"]["moveToolbarButtonsWithTabs"] = json!(false);
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert!(reopened.snapshot()["preferences"]["appearance"].get("moveToolbarButtonsWithTabs").is_none());
+}
+
+#[test]
 fn profile_ignores_unknown_appearance_fields_and_drops_them_on_save() {
     let fixture = DatabaseFixture::new();
     drop(fixture.open());
@@ -332,7 +357,7 @@ fn search_field_and_toolbar_options_survive_reopen() {
     let appearance = json!({"tabLayout":"top","navigationOnLeft":true,"showSiteIcons":true,
         "showReadingProgress":false,"tabPressEffect":false,"showBookmarksBar":false,
         "savePower":false,"alwaysShowTabs":false,"showHomeLogo":false,
-        "searchFieldGlass":true,"animateSearchField":false,"toolbarGlass":false});
+        "searchFieldGlass":true,"animateSearchField":false,"toolbarGlass":false,"interfaceAnimations":false});
     preferences["appearance"] = appearance.clone();
     core.success(json!({"op":"preferences_save","preferences":preferences}));
     drop(core);
@@ -2120,6 +2145,38 @@ fn custom_home_colors_survive_reopen_and_validate_rgb() {
     core.success(json!({"op":"preferences_save","preferences":prefs}));
     drop(core);
     assert_eq!(fixture.open().snapshot()["preferences"], prefs);
+}
+
+#[test]
+fn home_color_adjustments_preserve_sources_and_round_trip() {
+    let fixture = DatabaseFixture::new();
+    let core = fixture.open();
+    let mut prefs = core.snapshot()["preferences"].clone();
+    prefs["appearance"] = json!({
+        "tabLayout":"top","navigationOnLeft":true,"showSiteIcons":true,"showReadingProgress":false,
+        "tabPressEffect":false,"showBookmarksBar":false,"savePower":false,"alwaysShowTabs":false,
+        "homeColors":{"mode":"gradient","solid":14608111,"start":3368601,"end":10066329,
+                      "direction":"vertical","brightness":-36,"saturation":59,"contrast":-73}
+    });
+    let response = core.call(json!({"op":"preferences_save","preferences":prefs}));
+    assert_eq!(response["ok"], true, "Signed adjustment offsets must be accepted alongside the color sources: {response}");
+    for (field, value) in [("brightness", 101), ("saturation", -101), ("contrast", 101)] {
+        let mut invalid = prefs.clone();
+        invalid["appearance"]["homeColors"][field] = json!(value);
+        assert_error(&core.call(json!({"op":"preferences_save","preferences":invalid})));
+    }
+    drop(core);
+    let core = fixture.open();
+    assert_eq!(core.snapshot()["preferences"], prefs);
+    for key in ["brightness", "saturation", "contrast"] {
+        prefs["appearance"]["homeColors"][key] = json!(0);
+    }
+    core.success(json!({"op":"preferences_save","preferences":prefs}));
+    for key in ["brightness", "saturation", "contrast"] {
+        prefs["appearance"]["homeColors"].as_object_mut().unwrap().remove(key);
+    }
+    drop(core);
+    assert_eq!(fixture.open().snapshot()["preferences"], prefs, "Reset must preserve legacy RGB/direction and omit neutral offsets");
 }
 
 #[test]

@@ -21,7 +21,7 @@ if [[ "$AER_DOWNLOAD_CONTROLS_MODE" != --run-only ]]; then
             -framework AppKit -framework SwiftUI -framework WebKit -framework Security
     }
     compile_download_controls Tests/DownloadsViewTests.swift -o .build/tests/downloads-view-tests
-    compile_download_controls Sources/DownloadShelf.swift Tests/DownloadArrivalTests.swift \
+    compile_download_controls Sources/AerGlowButtonStyle.swift Sources/DownloadShelf.swift Tests/DownloadArrivalTests.swift \
         -framework QuartzCore -o .build/tests/download-arrival-tests
 fi
 if [[ "$AER_DOWNLOAD_CONTROLS_MODE" != --compile-only ]]; then

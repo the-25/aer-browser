@@ -9,17 +9,26 @@ struct DownloadShelfAnchorKey: PreferenceKey {
     }
 }
 
+extension DownloadButtonVisibility {
+    func showsButton(activeCount: Int, presented: Bool) -> Bool {
+        self == .always || activeCount > 0 || presented
+    }
+}
+
 /// Keep the toolbar anchor mounted while the download list is open.
 @MainActor struct DownloadShelfButton: View {
+    @Environment(\.toolbarDockActionGate) private var canAct
+    @Environment(\.toolbarDockPaintOpacity) private var dockPaint
     @ObservedObject var manager: DownloadManager
     let palette: AerPalette
     @Binding var presented: Bool
     var visibility: DownloadButtonVisibility = .always
     var tabSelected = false
+    var controlWidth: CGFloat = 32
     let open: () -> Void
 
     var body: some View {
-        if visibility == .always || manager.activeCount > 0 || presented {
+        if visibility.showsButton(activeCount: manager.activeCount, presented: presented) {
             #if AER_LAYOUT_TESTING
             downloadButton.inspectTabsLayout("download-button")
             #else
@@ -30,20 +39,21 @@ struct DownloadShelfAnchorKey: PreferenceKey {
 
     private var downloadButton: some View {
         Button {
+            guard canAct?() != false else { return }
             if presented { presented = false }
             else { open() }
         } label: {
             AerIcon(.download).frame(width: 19, height: 19)
-                .frame(width: 32, height: 32)
+                .frame(width: controlWidth, height: 32)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
                     if manager.activeCount > 0 {
-                        Circle().fill(palette.accent).frame(width: 5, height: 5).padding(3)
+                        Circle().fill(palette.accent.opacity(dockPaint)).frame(width: 5, height: 5).padding(3)
                     }
                 }
         }
-        .buttonStyle(AerControlButtonStyle(palette: palette, selected: presented || tabSelected))
-        .foregroundStyle(presented || tabSelected ? palette.accent : palette.subtle)
+        .aerInteractive(selection: presented || tabSelected ? palette.accent : nil)
+        .foregroundStyle((presented || tabSelected ? palette.accent : palette.subtle).opacity(dockPaint))
         .help(AerL10n.string("Downloads"))
         .accessibilityLabel(AerL10n.string("Downloads"))
         .accessibilityIdentifier("aer-downloads")

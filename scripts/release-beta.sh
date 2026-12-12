@@ -9,7 +9,7 @@ fail() {
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist) ||
     fail 'не удалось прочитать версию из Resources/Info.plist.'
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "некорректная версия: $VERSION"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "некорректная версия: $VERSION"
 
 DMG_NAME="aer-$VERSION.dmg"
 mkdir -p .build dist

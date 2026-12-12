@@ -27,8 +27,11 @@ import WebKit
 }
 #endif
 
-@MainActor private final class BrowserWindow: NSWindow {
+@MainActor final class BrowserWindow: NSWindow, AerToolbarDragWindow {
     weak var tabModel: BrowserModel?
+    private let toolbarSurfaces = NSHashTable<AerToolbarPointerView>.weakObjects()
+    private var toolbarPressInProgress = false
+    private var restoresWindowDragging = false
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if switchSpace(for: event) { return true }
@@ -37,6 +40,7 @@ import WebKit
     }
 
     override func sendEvent(_ event: NSEvent) {
+        updateToolbarWindowDragging(for: event)
         if event.type == .flagsChanged { updateTabNumberModifier(event.modifierFlags) }
         if cycleTabs(for: event) { return }
         super.sendEvent(event)
@@ -45,11 +49,54 @@ import WebKit
     override func becomeKey() {
         super.becomeKey()
         updateTabNumberModifier(NSEvent.modifierFlags)
+        refreshToolbarWindowDragging(at: mouseLocationOutsideOfEventStream)
     }
 
     override func resignKey() {
         super.resignKey()
+        toolbarPressInProgress = false
+        setToolbarDragSuppressed(false)
         if tabModel?.commandKeyDown == true { tabModel?.commandKeyDown = false }
+    }
+
+    func addToolbarSurface(_ view: AerToolbarPointerView) {
+        toolbarSurfaces.add(view)
+        acceptsMouseMovedEvents = true
+        if isKeyWindow { refreshToolbarWindowDragging(at: mouseLocationOutsideOfEventStream) }
+    }
+
+    func removeToolbarSurface(_ view: AerToolbarPointerView) {
+        toolbarSurfaces.remove(view)
+        refreshToolbarWindowDragging(at: mouseLocationOutsideOfEventStream)
+    }
+
+    private func updateToolbarWindowDragging(for event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .mouseMoved:
+            toolbarPressInProgress = event.type == .leftMouseDown
+        case .mouseEntered, .mouseExited:
+            guard !toolbarPressInProgress else { return }
+        default:
+            return
+        }
+        // The native title bar can claim a drag before the SwiftUI click.
+        // Set the window's drag permission as soon as the pointer arrives.
+        refreshToolbarWindowDragging(at: event.locationInWindow)
+    }
+
+    private func refreshToolbarWindowDragging(at location: CGPoint) {
+        setToolbarDragSuppressed(toolbarSurfaces.allObjects.contains { $0.containsWindowPoint(location) })
+    }
+
+    private func setToolbarDragSuppressed(_ suppressed: Bool) {
+        if suppressed {
+            guard isMovable else { return }
+            isMovable = false
+            restoresWindowDragging = true
+        } else if restoresWindowDragging {
+            isMovable = true
+            restoresWindowDragging = false
+        }
     }
 
     private func updateTabNumberModifier(_ flags: NSEvent.ModifierFlags) {
@@ -87,6 +134,7 @@ import WebKit
         let store: CoreStore
         var restoreTask: Task<Void, Never>?
         var menuPreferencesObservation: AnyCancellable?
+        var externalLinkSpaceObservation: AnyCancellable?
         var settingsWindow: NSWindow?
         let settingsNavigation = SettingsNavigationState()
         init(window: NSWindow, model: BrowserModel, store: CoreStore) {
@@ -265,6 +313,15 @@ import WebKit
                     self.installMenu()
                 }
             }
+        if !model.isPrivate {
+            context.externalLinkSpaceObservation = model.$externalLinkSpaceRequest
+                .compactMap { $0 }
+                .receive(on: RunLoop.main)
+                .sink { [weak self, weak context] request in
+                    guard let self, let context, context.model.externalLinkSpaceRequest?.id == request.id else { return }
+                    self.presentExternalLinkSpaceRequest(request, in: context)
+                }
+        }
         installMenu()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -280,6 +337,50 @@ import WebKit
         context.model.openExternalURLs(accepted)
         context.window.makeKeyAndOrderFront(nil)
         application.activate(ignoringOtherApps: true)
+    }
+
+    private func presentExternalLinkSpaceRequest(_ request: BrowserModel.ExternalLinkSpaceRequest, in context: WindowContext) {
+        let model = context.model
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = AerL10n.string(request.urls.count == 1
+            ? "Open link in which space?" : "Open links in which space?")
+        // Show hosts only; paths and queries can contain private data.
+        let hosts = request.urls.prefix(3).compactMap { $0.host }.map { String($0.prefix(80)) }
+        let summary = hosts.joined(separator: ", ") + (request.urls.count > 3 ? "…" : "")
+        alert.informativeText = request.urls.count == 1 ? summary :
+            AerL10n.format("%d links from other apps · %@", request.urls.count, summary)
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 25), pullsDown: false)
+        picker.setAccessibilityLabel(AerL10n.string("Destination space"))
+        let spaces = model.previewSpaces
+        let names = spaces.map { $0.id == "default" && $0.name == "Личное" ? AerL10n.string("Personal") : $0.name }
+        for (index, space) in spaces.enumerated() {
+            let name = names[index]
+            let title = names.filter { $0 == name }.count > 1 ? "\(name) (\(index + 1))" : name
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = space.id
+            picker.menu?.addItem(item)
+        }
+        picker.menu?.autoenablesItems = false
+        if let selected = spaces.firstIndex(where: { $0.id == request.fallbackSpaceID }) { picker.selectItem(at: selected) }
+        else if !spaces.isEmpty { picker.selectItem(at: 0) }
+        alert.accessoryView = picker
+        alert.addButton(withTitle: AerL10n.string("Open"))
+        alert.addButton(withTitle: AerL10n.string("Don't Open")).keyEquivalent = "\u{1b}"
+        alert.window.identifier = NSUserInterfaceItemIdentifier("aer-external-link-space-choice")
+        alert.beginSheetModal(for: context.window) { [weak model] response in
+            guard let model else { return }
+            switch response {
+            case .alertFirstButtonReturn:
+                if let spaceID = picker.selectedItem?.representedObject as? String {
+                    model.resolveExternalLinkSpaceRequest(request.id, spaceID: spaceID)
+                }
+            case .alertSecondButtonReturn:
+                model.resolveExternalLinkSpaceRequest(request.id, spaceID: nil)
+            default:
+                break
+            }
+        }
     }
 
     func windowDidBecomeMain(_ notification: Notification) { installMenu() }
@@ -335,13 +436,6 @@ import WebKit
                 if !embedded { context.settingsWindow?.performClose(nil) }
                 context.window.makeKeyAndOrderFront(nil)
                 model.showImport()
-            },
-            createSpace: { [weak context] in
-                guard let context, context.model.canOpenSpaceCreator else { return }
-                if embedded { context.model.closeTab(BrowserModel.UtilityTab.settings.rawValue) }
-                else { context.settingsWindow?.performClose(nil) }
-                context.window.makeKeyAndOrderFront(nil)
-                context.model.openSpaceCreator()
             })
     }
 
@@ -397,6 +491,7 @@ import WebKit
         }
         context.restoreTask?.cancel()
         context.menuPreferencesObservation?.cancel()
+        context.externalLinkSpaceObservation?.cancel()
         context.model.shutdown()
         closing.contentView = nil
         closing.delegate = nil

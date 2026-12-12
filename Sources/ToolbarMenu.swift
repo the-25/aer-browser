@@ -19,6 +19,8 @@ struct AerToolbarMenu: NSViewRepresentable {
     var newPrivateWindow: () -> Void = {}
     var isPrivate = false
     var shortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)]?
+    var animatesFeedback = true
+    var controlWidth: CGFloat = 32
 
     func makeNSView(context: Context) -> AerToolbarMenuButton {
         let button = AerToolbarMenuButton()
@@ -39,18 +41,21 @@ struct AerToolbarMenu: NSViewRepresentable {
         button.newPrivateWindow = newPrivateWindow
         button.isPrivate = isPrivate
         button.shortcuts = shortcuts
-        button.contentTintColor = NSColor(palette.subtle)
-        button.hoverBackgroundColor = NSColor(palette.accent.opacity(0.09))
+        button.isEnabled = context.environment.isEnabled
+        button.toolbarDockActionGate = context.environment.toolbarDockActionGate
+        button.updateInk(NSColor(palette.subtle.opacity(context.environment.toolbarDockPaintOpacity)),
+                         animates: animatesFeedback && !context.environment.accessibilityReduceMotion)
         button.refreshLocalizedLabels()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AerToolbarMenuButton, context: Context) -> CGSize? {
-        CGSize(width: 32, height: 32)
+        CGSize(width: controlWidth, height: 32)
     }
 }
 
 @MainActor
 class AerToolbarMenuButton: NSButton, NSMenuDelegate {
+    var toolbarDockActionGate: (@MainActor () -> Bool)?
     var history: () -> Void = {}
     var settings: () -> Void = {}
     var downloads: () -> Void = {}
@@ -63,11 +68,11 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     var isPrivate = false
     var shortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)]?
 
-    var hoverBackgroundColor: NSColor = .clear { didSet { updateHighlight(animated: false) } }
-    private var hovered = false
-    private var hoverArea: NSTrackingArea?
     private var isPresenting = false
     private var isMenuTracking = false
+    private var hoverArea: NSTrackingArea?
+    private var hovered = false
+    private var animatesFeedback = true
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
@@ -80,7 +85,7 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         title = ""
         image = Self.menuImage()
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 16
         layer?.cornerCurve = .continuous
         setAccessibilityLabel(AerText.menu)
         toolTip = AerText.menu
@@ -126,14 +131,27 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     override var intrinsicContentSize: NSSize { NSSize(width: 32, height: 32) }
     override var isEnabled: Bool { didSet { updateHighlight(animated: false) } }
 
+    func updateInk(_ ink: NSColor, animates: Bool) {
+        animatesFeedback = animates
+        if contentTintColor != ink {
+            contentTintColor = ink
+            updateHighlight(animated: false)
+        }
+    }
+
     override func updateTrackingAreas() {
         if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
                                   owner: self, userInfo: nil)
         hoverArea = area
         addTrackingArea(area)
         super.updateTrackingAreas()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        hovered = false
+        updateHighlight(animated: false)
     }
 
     override func mouseEntered(with event: NSEvent) { hovered = true; updateHighlight() }
@@ -144,36 +162,32 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         updateHighlight(pressed: flag)
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        hovered = false
-        updateHighlight(animated: false)
-    }
-
     private func updateHighlight(animated: Bool = true, pressed: Bool? = nil) {
         guard let layer else { return }
-        let pressing = pressed ?? (cell?.isHighlighted ?? false)
-        let visible = isEnabled && (hovered || pressing || isMenuTracking)
-        let strength = pressing ? min(1, hoverBackgroundColor.alphaComponent * 1.8) : hoverBackgroundColor.alphaComponent
-        let color = hoverBackgroundColor.withAlphaComponent(visible ? strength : 0).cgColor
+        let pressing = pressed ?? (cell?.isHighlighted == true)
+        let opacity: CGFloat = !isEnabled ? 0 : pressing ? 0.16 : hovered ? 0.09 : 0
+        let ink = pressing ? NSColor.white : (contentTintColor ?? .labelColor)
+        let color = ink.withAlphaComponent(opacity).cgColor
+        guard layer.backgroundColor != color else { return }
         let previous = layer.presentation()?.backgroundColor ?? layer.backgroundColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.backgroundColor = color
         CATransaction.commit()
-        layer.removeAnimation(forKey: "aer-control-highlight")
-        guard animated, !pressing, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let previous else { return }
-        let fade = CABasicAnimation(keyPath: "backgroundColor")
-        fade.fromValue = previous
-        fade.toValue = color
-        fade.duration = 0.10
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(fade, forKey: "aer-control-highlight")
+        layer.removeAnimation(forKey: "aer-toolbar-menu-highlight")
+        guard animated, animatesFeedback, window != nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let previous else { return }
+        let spring = CASpringAnimation(keyPath: "backgroundColor")
+        spring.fromValue = previous
+        spring.toValue = color
+        spring.stiffness = 540
+        spring.damping = 35
+        spring.duration = spring.settlingDuration
+        layer.add(spring, forKey: "aer-toolbar-menu-highlight")
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard window != nil, isEnabled, !isMenuTracking, !isPresenting else { return }
+        guard toolbarDockActionGate?() != false, window != nil, isEnabled, !isMenuTracking, !isPresenting else { return }
         // Let the menu own the original press/release sequence. Starting a
         // separate NSButton tracker first would wait for release to open it.
         highlight(true)
@@ -182,7 +196,7 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     }
 
     override func performClick(_ sender: Any?) {
-        guard window != nil, isEnabled, !isMenuTracking, !isPresenting else { return }
+        guard toolbarDockActionGate?() != false, window != nil, isEnabled, !isMenuTracking, !isPresenting else { return }
         isPresenting = true
         defer { isPresenting = false }
         refreshLocalizedLabels()
@@ -199,12 +213,10 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         isMenuTracking = true
-        updateHighlight()
     }
 
     func menuDidClose(_ menu: NSMenu) {
         isMenuTracking = false
-        updateHighlight()
         refreshLocalizedLabels()
     }
 

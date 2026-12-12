@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, appearance, glass, tabs, search, websites, passwords, shortcuts
+    case general, appearance, glass, tabs, spaces, search, websites, passwords, shortcuts
 
     var id: String { rawValue }
     var title: String { AerL10n.string(titleKey) }
@@ -14,6 +14,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: return "Appearance"
         case .glass: return "Liquid Glass"
         case .tabs: return "Tabs and toolbar"
+        case .spaces: return "Spaces"
         case .search: return "New tab and search"
         case .websites: return "Websites"
         case .passwords: return "Passwords"
@@ -25,19 +26,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         isPrivate ? [.general, .search, .websites, .shortcuts] : allCases
     }
 
-    fileprivate var heading: String {
-        switch self {
-        case .shortcuts: return AerText.keyboardShortcuts
-        default: return title
-        }
-    }
-
     fileprivate var symbol: String {
         switch self {
         case .general: return "gearshape"
         case .appearance: return "paintbrush"
         case .glass: return "drop"
         case .tabs: return "rectangle.on.rectangle"
+        case .spaces: return "square.stack.3d.up"
         case .search: return "magnifyingglass"
         case .websites: return "globe"
         case .passwords: return "key"
@@ -102,7 +97,6 @@ struct SettingsRootView: View {
     var embedded = false
     let showDownloads: () -> Void
     let showImport: () -> Void
-    let createSpace: () -> Void
     @State private var homeImageError: String?
     @State private var glassStrengthDraft: Double?
     @State private var sleepSiteDraft = ""
@@ -110,7 +104,6 @@ struct SettingsRootView: View {
     @State private var searchQuery = ""
     @State private var searchDestination: SearchDestination?
     @State private var homeControlsExpanded = false
-    @State private var spaceLinkRulesExpanded = false
     @State private var showsSavedLogins = false
     @Namespace private var sidebarSelection
     @FocusState private var searchFocused: Bool
@@ -151,16 +144,28 @@ struct SettingsRootView: View {
         !model.isPrivate && selectedHomeBackground == .custom && model.customHomeImage != nil
     }
 
-    private var badgeInk: Color {
-        let backgroundScheme = selectedHomeBackground.colorScheme(for: model.preferences.appearance.homeColors, at: 0.25)
-        return sidebarHasPhoto || (backgroundScheme ?? scheme) == .dark ? .white : Color(hex: 0x26282C)
+    private var storedHomeColors: HomeBackgroundColors { model.preferences.appearance.homeColors }
+
+    private func withHomePreview<Content: View>(_ background: HomeBackground,
+                                                @ViewBuilder content: @escaping (HomeBackgroundColors) -> Content) -> some View {
+        Group {
+            if background.colorMode != .preset {
+                HomeColorPreviewLayer(preview: model.homeColorPreview, stored: storedHomeColors, content: content)
+            } else {
+                content(storedHomeColors)
+            }
+        }
     }
 
     private func wallpaper(_ background: HomeBackground, image: NSImage?) -> some View {
+        withHomePreview(background) { wallpaperSurface(background, image: image, colors: $0) }
+    }
+
+    private func wallpaperSurface(_ background: HomeBackground, image: NSImage?,
+                                  colors: HomeBackgroundColors) -> some View {
         HomeBackgroundView(background: background,
                            palette: AerPalette(scheme, neutral: true),
-                           dark: scheme == .dark, customImage: image,
-                           customColors: model.preferences.appearance.homeColors)
+                           dark: scheme == .dark, customImage: image, customColors: colors)
     }
 
     var body: some View {
@@ -169,43 +174,25 @@ struct SettingsRootView: View {
             Rectangle().fill(palette.rule)
                 .frame(width: 1)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                settingsSearchField
-                    .frame(maxWidth: searchIsActive && !reduceMotion ? 460 : 370)
-                    .searchClickTarget()
-                    .inspectTabsLayout("settings-search-field")
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, embedded ? 18 : 30)
-                    .padding(.top, embedded ? 16 : 20)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: searchIsActive)
-                content
-                    .opacity(isSearching ? 0 : 1)
-                    .accessibilityHidden(isSearching)
-                    .allowsHitTesting(!isSearching)
-                    .overlay {
-                        ZStack {
-                            if isSearching {
-                                VStack(spacing: 0) {
-                                    sectionHeading(AerL10n.string("Search settings"), symbol: "magnifyingglass")
-                                        .padding(.horizontal, embedded ? 18 : 30)
-                                    searchResultsPane
-                                }
-                                .transition(.opacity.combined(with: .offset(y: -6)))
+            content
+                .opacity(isSearching ? 0 : 1)
+                .accessibilityHidden(isSearching)
+                .allowsHitTesting(!isSearching)
+                .overlay {
+                    ZStack {
+                        if isSearching {
+                            VStack(spacing: 0) {
+                                sectionHeading(AerL10n.string("Search settings"))
+                                    .padding(.horizontal, embedded ? 18 : 30)
+                                searchResultsPane
                             }
-                        }
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: isSearching)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .mask {
-                        VStack(spacing: 0) {
-                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 14)
-                            Color.black
+                            .transition(.opacity.combined(with: .offset(y: -6)))
                         }
                     }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: isSearching)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
         }
         .dismissSearchOnOutsideClick(when: searchIsActive) { _ in dismissSearch() }
         .background(palette.canvas)
@@ -223,31 +210,33 @@ struct SettingsRootView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 3) {
-            VStack(alignment: .leading, spacing: 3) {
+            withHomePreview(selectedHomeBackground) { colors in
+                let colorScheme = selectedHomeBackground.colorScheme(for: colors, at: 0.25)
                 Text("aer.")
-                    .font(.system(size: 29, weight: .medium))
-                    .tracking(-1.8)
-                Text(AerText.settings)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(badgeInk.opacity(0.82))
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .foregroundStyle(badgeInk)
-            .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
-            .padding(.horizontal, 14)
-            .background {
-                if !model.isPrivate {
-                    wallpaper(selectedHomeBackground, image: model.customHomeImage)
-                    .overlay(alignment: .leading) {
-                        if sidebarHasPhoto {
-                            LinearGradient(colors: [.black.opacity(0.42), .clear],
-                                           startPoint: .leading, endPoint: .trailing)
+                    .font(.system(size: 24, weight: .medium))
+                    .tracking(-1.3)
+                    .foregroundStyle(sidebarHasPhoto || (colorScheme ?? scheme) == .dark ? .white : Color(hex: 0x26282C))
+                    .accessibilityHidden(true)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                    .background {
+                        if !model.isPrivate {
+                            wallpaperSurface(selectedHomeBackground, image: model.customHomeImage, colors: colors)
+                                .overlay(alignment: .leading) {
+                                    if sidebarHasPhoto {
+                                        LinearGradient(colors: [.black.opacity(0.42), .clear],
+                                                       startPoint: .leading, endPoint: .trailing)
+                                    }
+                                }
                         }
                     }
-                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .padding(.bottom, 8)
+            .padding(.bottom, 5)
+            settingsSearchField
+                .searchClickTarget()
+                .inspectTabsLayout("settings-search-field")
+                .padding(.bottom, 5)
             ForEach(sections) { section in
                 let selected = !isSearching && selection == section
                 if section == .websites || section == .shortcuts {
@@ -320,17 +309,10 @@ struct SettingsRootView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(searchIsActive ? palette.accent : palette.subtle)
                 .accessibilityHidden(true)
-            TextField(AerL10n.string("Search settings"), text: $searchQuery, prompt: Text(""))
+            TextField(AerL10n.string("Search settings"), text: $searchQuery,
+                      prompt: Text(AerL10n.string("Search settings")).foregroundStyle(palette.subtle))
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
-                .overlay(alignment: searchIsActive ? .leading : .center) {
-                    if searchQuery.isEmpty {
-                        Text(AerL10n.string("Search settings"))
-                            .foregroundStyle(palette.subtle)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
                 .onSubmit {
                     if let first = searchResults.first { reveal(first) }
                 }
@@ -347,25 +329,18 @@ struct SettingsRootView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(AerL10n.string("Clear settings search"))
-            } else {
-                Color.clear.frame(width: 13, height: 1)
-                    .accessibilityHidden(true)
             }
         }
-        .font(.system(size: 14))
-        .padding(.horizontal, 15)
-        .frame(height: 40)
-        .background {
-            settingsSurface(Capsule(), fill: palette.floating,
-                            tint: palette.floating.opacity(searchIsActive ? 0.36 : 0.20))
-            .shadow(color: .black.opacity(searchIsActive ? 0.10 : 0.05), radius: 6, y: 2)
-        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 8)
+        .frame(height: 30)
+        .background(palette.floating, in: RoundedRectangle(cornerRadius: 7))
         .overlay {
-            Capsule().strokeBorder(palette.accent.opacity(searchIsActive ? 0.62 : 0.20),
-                                   lineWidth: searchIsActive ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(searchIsActive ? palette.accent : palette.rule)
                 .allowsHitTesting(false)
         }
-        .contentShape(Capsule())
+        .contentShape(RoundedRectangle(cornerRadius: 7))
         .onTapGesture { searchFocused = true }
         .disabled(writingImport)
     }
@@ -444,7 +419,6 @@ struct SettingsRootView: View {
     private func reveal(_ entry: SettingsSearchEntry) {
         guard !writingImport, sections.contains(entry.section) else { return }
         selectSection(entry.section)
-        if entry.anchor == "space-link-rules" { spaceLinkRulesExpanded = true }
         if entry.section == .search, let anchor = entry.anchor,
            anchor == "home-controls" || anchor == "home-logo" || anchor == "home-settings-button" ||
             anchor == "address-site-information" ||
@@ -460,6 +434,12 @@ struct SettingsRootView: View {
         case .appearance: contentScroll { appearance }
         case .glass: contentScroll { glassSettings }
         case .tabs: contentScroll { tabsSettings }
+        case .spaces: contentScroll {
+            SettingsSpacesView(model: model, palette: palette,
+                               showSpaceButtons: preferenceBinding(\.appearance.showSpaceButtons),
+                               showOnNewTabs: homeItemVisibility(.spaces),
+                               askExternalLinkSpace: preferenceBinding(\.appearance.askExternalLinkSpace))
+        }
         case .search: contentScroll { search }
         case .websites: contentScroll { SettingsWebsitesView(model: model, palette: palette) }
         case .passwords: contentScroll { passwordSettings }
@@ -475,7 +455,7 @@ struct SettingsRootView: View {
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    sectionHeading(selection.heading, symbol: selection.symbol)
+                    sectionHeading(selection.title)
                         .id("settings-start")
                     pane
                 }
@@ -493,23 +473,15 @@ struct SettingsRootView: View {
         }
     }
 
-    private func sectionHeading(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 13) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(palette.accent)
-                .frame(width: 38, height: 38)
-                .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 30, weight: .semibold))
-                .tracking(-0.8)
-                .accessibilityAddTraits(.isHeader)
-        }
-        .frame(maxWidth: 620, alignment: .leading)
-        .frame(maxWidth: .infinity)
-        .padding(.top, embedded ? 16 : 20)
-        .padding(.bottom, embedded ? 16 : 22)
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 24, weight: .semibold))
+            .tracking(-0.5)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: 620, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.top, embedded ? 16 : 20)
+            .padding(.bottom, 14)
     }
 
     @ViewBuilder private var general: some View {
@@ -528,15 +500,12 @@ struct SettingsRootView: View {
         } else {
             VStack(alignment: .leading, spacing: 24) {
                 SettingsGroup("Your browser", palette: palette) {
-                    HStack(spacing: 12) {
-                        settingIcon("link.badge.plus")
-                        DefaultBrowserRow(palette: palette)
-                    }
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 14)
-                    .id("default-browser")
+                    DefaultBrowserRow(palette: palette)
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 14)
+                        .id("default-browser")
                     rule
-                    settingRow(AerL10n.string("Language"), symbol: "character.bubble", detail: AerL10n.string("Choose the language of the interface."), anchor: "language") {
+                    settingRow(AerL10n.string("Language"), detail: AerL10n.string("Choose the language of the interface."), anchor: "language") {
                         Picker(AerL10n.string("Language"), selection: preferenceBinding(\.language)) {
                             Text("English").tag("en")
                             Text("Русский").tag("ru")
@@ -546,14 +515,14 @@ struct SettingsRootView: View {
                         .accessibilityIdentifier("aer-settings-language")
                     }
                     rule
-                    settingRow(AerL10n.string("Confirm before quitting"), symbol: "power", detail: AerL10n.string("Ask when you quit with ⌘Q or the menu."), anchor: "confirm-quit") {
+                    settingRow(AerL10n.string("Confirm before quitting"), detail: AerL10n.string("Ask when you quit with ⌘Q or the menu."), anchor: "confirm-quit") {
                         Toggle(AerL10n.string("Confirm before quitting"), isOn: preferenceBinding(\.confirmBeforeQuitting))
                             .labelsHidden()
                             .accessibilityIdentifier("aer-settings-confirm-quit")
                     }
                 }
                 SettingsGroup("Downloads", palette: palette) {
-                    settingRow(AerL10n.string("Open downloads in"), symbol: "rectangle.on.rectangle",
+                    settingRow(AerL10n.string("Open downloads in"),
                                detail: AerL10n.string("Applies to the toolbar button, menu, and keyboard shortcut."),
                                anchor: "downloads-presentation") {
                         Picker(AerL10n.string("Open downloads in"), selection: preferenceBinding(\.appearance.downloadsPresentation)) {
@@ -564,26 +533,26 @@ struct SettingsRootView: View {
                         .accessibilityIdentifier("aer-settings-downloads-presentation")
                     }
                     rule
-                    settingRow(AerL10n.string("Downloads button"), symbol: "arrow.down.circle",
-                               detail: AerL10n.format("From the browser window, use File → Downloads or %@ to open the list.", shortcutKeys("downloads")),
+                    settingRow(AerL10n.string("Show the downloads button"),
                                anchor: "download-button-visibility") {
-                        Picker(AerL10n.string("Downloads button"), selection: preferenceBinding(\.appearance.downloadButtonVisibility)) {
-                            Text(AerL10n.string("Always visible")).tag(DownloadButtonVisibility.always)
+                        Picker(AerL10n.string("Show the downloads button"), selection: preferenceBinding(\.appearance.downloadButtonVisibility)) {
+                            Text(AerL10n.string("Always")).tag(DownloadButtonVisibility.always)
                             Text(AerL10n.string("During downloads")).tag(DownloadButtonVisibility.whileDownloading)
                         }
                         .labelsHidden()
                         .accessibilityIdentifier("aer-settings-download-button-visibility")
                     }
                     rule
-                    settingRow(AerL10n.string("Show the downloads button on new tabs"), symbol: "plus.rectangle",
-                               detail: AerL10n.string("Uses the display mode above."), anchor: "new-tab-download-button") {
+                    settingRow(AerL10n.string("Show the downloads button on new tabs"),
+                               detail: AerL10n.string("Follows the button visibility setting above."),
+                               anchor: "new-tab-download-button") {
                         Toggle(AerL10n.string("Show the downloads button on new tabs"), isOn: homeItemVisibility(.downloads))
                             .labelsHidden()
                             .disabled(model.needsStorageRecovery)
                             .accessibilityIdentifier("aer-settings-new-tab-download-button")
                     }
                     rule
-                    settingRow(AerL10n.string("Save downloads to"), symbol: "folder", detail: downloadDirectoryLabel, anchor: "download-directory") {
+                    settingRow(AerL10n.string("Save downloads to"), detail: downloadDirectoryLabel, anchor: "download-directory") {
                         VStack(alignment: .trailing, spacing: 6) {
                             Button(AerL10n.string("Change…"), action: chooseDownloadDirectory)
                                 .accessibilityIdentifier("aer-settings-download-directory")
@@ -597,14 +566,14 @@ struct SettingsRootView: View {
                         }
                     }
                     rule
-                    settingRow(AerL10n.string("Ask where to save each file"), symbol: "questionmark.folder", detail: AerL10n.string("Choose a location before each download."), anchor: "ask-download-location") {
+                    settingRow(AerL10n.string("Ask where to save each file"), detail: AerL10n.string("Choose a location before each download."), anchor: "ask-download-location") {
                         Toggle(AerL10n.string("Ask where to save each file"), isOn: preferenceBinding(\.askDownloadLocation))
                             .labelsHidden()
                             .accessibilityIdentifier("aer-settings-ask-download-location")
                     }
                     rule
                     Button(action: showDownloads) {
-                    settingRow(AerL10n.string("Downloads"), symbol: "arrow.down.to.line",
+                    settingRow(AerL10n.string("Downloads"),
                                detail: AerL10n.string("See recent downloads and show files in Finder."), anchor: "downloads") {
                         Image(systemName: "arrow.right")
                             .font(.system(size: 12, weight: .medium))
@@ -619,7 +588,7 @@ struct SettingsRootView: View {
                     .accessibilityIdentifier("aer-settings-downloads")
                     rule
                     Button(action: showImport) {
-                        settingRow(AerL10n.string("Import from another browser…"), symbol: "square.and.arrow.down",
+                        settingRow(AerL10n.string("Import from another browser…"),
                                    detail: AerL10n.string("Bring bookmarks, history and passwords from another browser."),
                                    anchor: "import") {
                             Image(systemName: "chevron.right")
@@ -685,6 +654,10 @@ struct SettingsRootView: View {
                 }
             }
             SettingsGroup("Motion and power", palette: palette) {
+                appearanceToggle("Interface animations", symbol: "cursorarrow.motionlines",
+                                 detail: "Animate toolbar buttons, the search field, and new tabs.",
+                                 key: \.interfaceAnimations, id: "interface-animations")
+                rule
                 appearanceToggle("Save power in Low Power Mode", symbol: "leaf",
                                  detail: "Simplify motion in Low Power Mode or when the Mac runs hot. Idle tabs sleep sooner in Low Power Mode.",
                                  key: \.savePower, id: "save-power")
@@ -757,7 +730,6 @@ struct SettingsRootView: View {
 
     private var tabsSettings: some View {
         VStack(alignment: .leading, spacing: 24) {
-            spaceSettings
             tabBehaviorSettings
             tabSleepSettings
             windowLayout
@@ -784,51 +756,12 @@ struct SettingsRootView: View {
                                  key: \.showTabNumbers, id: "show-tab-numbers")
                 rule
                 appearanceToggle("Show domain on active tab", symbol: "globe",
-                                 detail: "Hover over the active tab to see its page title.",
+                                 detail: "Shows the site domain. Hover over the tab to see the page title.",
                                  key: \.showActiveTabDomain, id: "active-tab-domain")
                 rule
                 appearanceToggle("Show unread count on pinned tabs", symbol: "number",
                                  detail: "Show a badge when the page title starts with a count such as (3).",
                                  key: \.showPinnedUnreadCount, id: "pinned-unread-count")
-            }
-        }
-    }
-
-    private var spaceSettings: some View {
-        SettingsGroup("Spaces", palette: palette) {
-            HStack(spacing: 12) {
-                settingIcon("square.stack.3d.up")
-                Text(AerL10n.string("Keep separate sets of open and pinned tabs."))
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.subtle)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button(AerL10n.string("Create Space…"), action: createSpace)
-                    .fixedSize()
-                    .disabled(!model.canOpenSpaceCreator)
-                    .accessibilityIdentifier("aer-settings-create-space")
-                    .inspectTabsLayout("settings-create-space")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .id("create-space")
-            if model.hasCustomSpaces {
-                rule
-                appearanceToggle("Show individual space buttons", symbol: "square.grid.2x2",
-                                 detail: "Switch spaces directly from the toolbar when there is room.",
-                                 key: \.showSpaceButtons, id: "space-buttons", disabled: model.needsStorageRecovery)
-                rule
-                settingRow(AerL10n.string("Open external links in spaces"), symbol: "link",
-                           detail: AerL10n.string("Apply a rule only when a link to this exact host opens from another app."),
-                           anchor: "space-link-rules") {
-                    Button(AerL10n.string(spaceLinkRulesExpanded ? "Hide rules" : "Manage rules…")) {
-                        spaceLinkRulesExpanded.toggle()
-                    }
-                    .accessibilityIdentifier("aer-settings-space-link-rules")
-                }
-                if spaceLinkRulesExpanded {
-                    SettingsSpaceLinkRules(model: model, palette: palette)
-                }
             }
         }
     }
@@ -932,6 +865,10 @@ struct SettingsRootView: View {
                 .accessibilityIdentifier("aer-settings-new-tab-position")
             }
             rule
+            appearanceToggle("Load background tabs on selection", symbol: "hourglass",
+                             detail: "Regular links opened with ⌘-click load when you switch to their tab.",
+                             key: \.loadBackgroundTabsOnSelection, id: "load-background-tabs-on-selection")
+            rule
             settingRow(AerL10n.string("After closing the active tab"), symbol: "arrow.uturn.backward",
                        detail: AerL10n.string("Choose which tab to show in the current space."), anchor: "close-tab-selection") {
                 Picker(AerL10n.string("After closing the active tab"), selection: preferenceBinding(\.appearance.tabBehavior.closeSelection)) {
@@ -972,6 +909,10 @@ struct SettingsRootView: View {
             }
             .padding(14)
             .id("tab-layout")
+            rule
+            appearanceToggle("Move toolbar buttons with tabs", symbol: "sidebar.left",
+                             detail: "Used with left or right tabs. Search stays at the top.",
+                             key: \.moveToolbarButtonsWithTabs, id: "toolbar-with-tabs")
             rule
             settingRow(AerL10n.string("Tab density"), symbol: "rectangle.compress.vertical",
                        detail: AerL10n.string("Choose the height of tabs in the top bar and sidebar."), anchor: "tab-density") {
@@ -1074,8 +1015,7 @@ struct SettingsRootView: View {
 
     private var glassStrengthDetail: String {
         if reduceTransparency { return "Reduce Transparency in macOS turns off glass." }
-        if glassStrength == 0 { return "At 0%, glass is off. Increase the intensity to turn it on." }
-        return "Adjust glass on the toolbar and the search field together."
+        return "Adjust glass on the toolbar, top tab row, and search field. At 0%, glass is off."
     }
 
     private var glassSettings: some View {
@@ -1122,9 +1062,12 @@ struct SettingsRootView: View {
     private var glassPreview: some View {
         let image = model.customHomeImage
         let background = selectedHomeBackground == .none || (selectedHomeBackground == .custom && image == nil) ? .coast : selectedHomeBackground
-        return HStack(spacing: 16) {
-            glassPreviewSurface("Toolbar", symbol: "arrow.left")
-            glassPreviewSurface("Search field", symbol: "magnifyingglass")
+        return VStack(spacing: 10) {
+            HStack(spacing: 16) {
+                glassPreviewSurface("Toolbar", symbol: "arrow.left")
+                glassPreviewSurface("Search field", symbol: "magnifyingglass")
+            }
+            TabRowPreview(palette: palette, glassStrength: glassStrength / 100)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 124)
@@ -1169,6 +1112,7 @@ struct SettingsRootView: View {
                             backgroundTile(background, title: background.title, selected: selectedHomeBackground == background) {
                                 selectHomeBackground(background)
                             }
+                            .inspectTabsLayout("home-color-mode-\(background.rawValue)")
                         }
                     }
                     homeColorControls
@@ -1257,6 +1201,7 @@ struct SettingsRootView: View {
     }
 
     private func selectHomeBackground(_ background: HomeBackground) {
+        model.commitHomeColors()
         var preferences = model.preferences
         preferences.appearance.homeColors.mode = background.colorMode
         if background.colorMode == .preset { preferences.homeBackground = background.rawValue }
@@ -1267,16 +1212,18 @@ struct SettingsRootView: View {
                                 selected: Bool, identifier: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 7) {
-                wallpaper(background, image: image)
-                    .frame(height: 70)
-                    .overlay {
-                        VStack(spacing: 5) {
-                            Text("aer.").font(.system(size: 16, weight: .semibold)).tracking(-0.7)
-                            Capsule().strokeBorder(lineWidth: 1).frame(width: 35, height: 6)
+                withHomePreview(background) { colors in
+                    wallpaperSurface(background, image: image, colors: colors)
+                        .frame(height: 70)
+                        .overlay {
+                            VStack(spacing: 5) {
+                                Text("aer.").font(.system(size: 16, weight: .semibold)).tracking(-0.7)
+                                Capsule().strokeBorder(lineWidth: 1).frame(width: 35, height: 6)
+                            }
+                            .foregroundStyle(homeBackgroundPreviewInk(background, colors: colors))
+                            .shadow(color: background == .custom ? Color.black.opacity(0.55) : .clear, radius: 3)
                         }
-                        .foregroundStyle(homeBackgroundPreviewInk(background))
-                        .shadow(color: background == .custom ? Color.black.opacity(0.55) : .clear, radius: 3)
-                    }
+                }
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? palette.accent : palette.rule, lineWidth: selected ? 2 : 1))
                 HStack(spacing: 5) {
@@ -1299,48 +1246,22 @@ struct SettingsRootView: View {
         catch { homeImageError = (error as? CoreStoreError)?.message ?? "Could not remove this wallpaper." }
     }
 
-    private func homeBackgroundPreviewInk(_ background: HomeBackground) -> Color {
+    private func homeBackgroundPreviewInk(_ background: HomeBackground, colors: HomeBackgroundColors) -> Color {
         if background == .custom { return .white }
-        guard let scheme = background.colorScheme(for: model.preferences.appearance.homeColors, at: 0.5) else { return palette.ink }
+        guard let scheme = background.colorScheme(for: colors, at: 0.5) else { return palette.ink }
         return AerPalette(scheme, neutral: true).ink
     }
 
     @ViewBuilder private var homeColorControls: some View {
-        if selectedHomeBackground == .solid {
-            homeColorPicker("Background color", key: \.appearance.homeColors.solid, id: "solid")
-        } else if selectedHomeBackground == .gradient {
-            HStack(spacing: 16) {
-                homeColorPicker("Start color", key: \.appearance.homeColors.start, id: "start")
-                homeColorPicker("End color", key: \.appearance.homeColors.end, id: "end")
-                Spacer(minLength: 0)
+        if selectedHomeBackground.colorMode != .preset {
+            withHomePreview(selectedHomeBackground) { _ in
+                HomeBackgroundColorEditor(colors: Binding(get: { model.displayedHomeColors }, set: { model.previewHomeColors($0) }),
+                                          palette: palette,
+                                          animates: model.preferences.appearance.interfaceAnimations && !reduceMotion,
+                                          commit: model.commitHomeColors)
             }
-            Picker(AerL10n.string("Gradient direction"), selection: preferenceBinding(\.appearance.homeColors.direction)) {
-                Text(AerL10n.string("Diagonal")).tag(HomeBackgroundColors.Direction.diagonal)
-                Text(AerL10n.string("Horizontal")).tag(HomeBackgroundColors.Direction.horizontal)
-                Text(AerL10n.string("Vertical")).tag(HomeBackgroundColors.Direction.vertical)
-            }
-            .fixedSize()
-            .accessibilityIdentifier("aer-home-gradient-direction")
+            .id(selectedHomeBackground)
         }
-    }
-
-    private func homeColorPicker(_ title: String, key: WritableKeyPath<Preferences, UInt32>, id: String) -> some View {
-        let rgb = preferenceBinding(key)
-        let color = Binding(
-            get: { Color(hex: rgb.wrappedValue) },
-            set: { value in
-                guard let converted = NSColor(value).usingColorSpace(.sRGB) else { return }
-                let channels = [converted.redComponent, converted.greenComponent, converted.blueComponent]
-                guard channels.allSatisfy(\.isFinite) else { return }
-                let value = channels.reduce(UInt32.zero) { hex, channel in
-                    hex << 8 | UInt32((min(1, max(0, channel)) * 255).rounded())
-                }
-                if value != rgb.wrappedValue { rgb.wrappedValue = value }
-            }
-        )
-        return ColorPicker(AerL10n.string(title), selection: color, supportsOpacity: false)
-            .fixedSize()
-            .accessibilityIdentifier("aer-home-color-\(id)")
     }
 
     private func chooseHomeImage() {
@@ -1379,6 +1300,10 @@ struct SettingsRootView: View {
             } else {
                 homeControls
                 SettingsGroup("Search field", palette: palette) {
+                    appearanceToggle("Always show the address bar", symbol: "text.cursor",
+                                     detail: "Keep the full address visible and editable on websites.",
+                                     key: \.alwaysShowAddressBar, id: "always-show-address-bar")
+                    rule
                     appearanceToggle("Animate search field movement", symbol: "arrow.up.and.down",
                                      detail: "Move the field smoothly between the page and the toolbar.",
                                      key: \.animateSearchField, id: "search-field-motion")
@@ -1393,9 +1318,16 @@ struct SettingsRootView: View {
             homeControlsHeader
             rule
             HStack(spacing: 10) {
-                Text(AerL10n.format("To open Settings with the browser menu hidden, press %@", shortcutKeys("settings")))
+                Text(AerL10n.string("Open Settings when the browser menu is hidden"))
                     .font(.system(size: 12))
                     .foregroundStyle(palette.subtle)
+                Text(shortcutKeys("settings"))
+                    .font(.system(size: 12, weight: .medium).monospaced())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(palette.shade, in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(palette.rule))
+                    .fixedSize()
                 Spacer(minLength: 0)
                 if navigation.canUndoHomeVisibility {
                     Button(AerL10n.string("Undo visibility change")) {
@@ -1452,7 +1384,7 @@ struct SettingsRootView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
                     HStack(spacing: 7) {
-                        Text(AerL10n.string(homeControlsExpanded ? "Collapse" : "Expand"))
+                        Text(AerL10n.string(homeControlsExpanded ? "Hide options" : "Show options"))
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
                             .rotationEffect(.degrees(homeControlsExpanded ? 180 : 0))
@@ -1473,7 +1405,7 @@ struct SettingsRootView: View {
             .accessibilityValue(AerL10n.string(homeControlsExpanded ? "Expanded" : "Collapsed"))
             .accessibilityIdentifier("aer-settings-home-controls")
 
-            Menu(AerL10n.string("All controls")) {
+            Menu(AerL10n.string("Show or hide all")) {
                 Button(AerL10n.string("Show all controls")) { navigation.setHomeControlsVisible(true, in: model) }
                 Button(AerL10n.string("Hide all controls")) { navigation.setHomeControlsVisible(false, in: model) }
             }
@@ -1532,13 +1464,15 @@ struct SettingsRootView: View {
             .accessibilityHidden(true)
     }
 
-    private func settingRow<Control: View>(_ title: String, symbol: String, detail: String, anchor: String, @ViewBuilder control: () -> Control) -> some View {
+    private func settingRow<Control: View>(_ title: String, symbol: String? = nil, detail: String? = nil, anchor: String, @ViewBuilder control: () -> Control) -> some View {
         HStack(spacing: 12) {
-            settingIcon(symbol)
+            if let symbol { settingIcon(symbol) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 13, weight: .medium))
-                Text(detail).font(.system(size: 12)).foregroundStyle(palette.subtle)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(palette.subtle)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             control()

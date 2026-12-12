@@ -74,6 +74,12 @@ import SwiftUI
                         "Native menu target must accept the entire visible square, including \(point)")
         }
         try require(button.accessibilityLabel() == "Menu", "Native menu needs its accessible label")
+        guard button.image != nil, let cell = button.cell as? NSButtonCell else {
+            throw TestFailure(description: "The toolbar menu needs its native template icon")
+        }
+        let imageFrame = cell.imageRect(forBounds: button.bounds)
+        try require(abs(imageFrame.midY - button.bounds.midY) < 1 && abs(imageFrame.midX - button.bounds.midX) < 1,
+                    "The native menu icon must stay centered")
         let historyItem = try item("openHistory:", in: menu)
         let settingsItem = try item("openSettings:", in: menu)
         let downloadsItem = try item("openDownloads:", in: menu)
@@ -205,9 +211,21 @@ import SwiftUI
         let exited = try hoverEvent(.mouseExited, window: window)
 
         button.mouseEntered(with: entered)
+        try require(abs((button.layer?.backgroundColor?.alpha ?? 0) - 0.09) < 0.01,
+                    "An available toolbar menu must highlight on hover")
+        button.updateInk(.black, animates: false)
+        button.highlight(true)
+        guard let pressedColor = button.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))?.usingColorSpace(.sRGB) else {
+            throw TestFailure(description: "A pressed menu must draw a visible highlight")
+        }
+        try require(abs(pressedColor.alphaComponent - 0.16) < 0.01 &&
+                    min(pressedColor.redComponent, pressedColor.greenComponent, pressedColor.blueComponent) > 0.95,
+                    "A press must illuminate the menu even when its foreground ink is dark")
+        button.highlight(false)
         await settle(milliseconds: 55)
         try require(button.presentations == 0, "Passing over the menu must not open it immediately")
         button.mouseExited(with: exited)
+        try require((button.layer?.backgroundColor?.alpha ?? 0) == 0, "Leaving the menu must clear its local highlight")
         await settle(milliseconds: 170)
         try require(button.presentations == 0, "Passing over the menu must never schedule a later presentation")
 

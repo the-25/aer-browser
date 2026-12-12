@@ -68,6 +68,7 @@ import WebKit
         try require(fresh.pages.count == count + 1 && fresh.activePage?.url == first.absoluteString,
                     "Finishing import must release its pending links")
         try await verifySpaceRules(in: folder)
+        try await verifyExternalSpaceChoice(in: folder)
         print("PASS: queued external URL startup/welcome/import, preserved session, lazy batches, exact URL data and invalid-link isolation")
     }
 
@@ -115,6 +116,82 @@ import WebKit
         reopened.removeSpace(work)
         try require(reopened.spaceLinkRules.isEmpty && reopened.previewSpaceID == "default",
                     "Removing a destination space must remove its routing rules")
+    }
+
+
+    @MainActor private static func verifyExternalSpaceChoice(in folder: URL) async throws {
+        let store = CoreStore(databaseURL: folder.appendingPathComponent("choose-space.sqlite3"))
+        let model = BrowserModel(store: store, websiteDataStore: .nonPersistent(), automaticallyShowWelcome: false)
+        await model.restore()
+        defer { model.shutdown() }
+        model.previewCreateSpace(name: "Work", symbol: "briefcase", color: 2, activate: false)
+        guard let work = model.previewSpaces.first(where: { $0.name == "Work" })?.id,
+              let matched = URL(string: "http://127.0.0.1:9/known"),
+              let first = URL(string: "http://localhost:9/first?q=a%20b#section"),
+              let second = URL(string: "http://localhost:9/second"),
+              let third = URL(string: "http://localhost:9/third") else {
+            throw TestFailure(description: "Missing space-routing test inputs")
+        }
+        try require(model.setSpaceLinkRule("127.0.0.1", spaceID: work), "Fixture host rule is missing")
+        var payload = try json(model.preferences) as? [String: Any] ?? [:]
+        var appearance = payload["appearance"] as? [String: Any] ?? [:]
+        appearance["askExternalLinkSpace"] = true
+        payload["appearance"] = appearance
+        let optedIn = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: payload))
+        model.updatePreferences(optedIn)
+        model.openExternalURLs([first, matched, second])
+        try require(model.previewSpaceID == work && model.activePage?.url == matched.absoluteString &&
+                    !model.pages.contains { [first.absoluteString, second.absoluteString].contains($0.url) },
+                    "The saved rule must open now; links without a rule must not load before a Space choice")
+
+        guard let pending = model.externalLinkSpaceRequest else { throw TestFailure(description: "Missing first chooser") }
+        try require(pending.urls == [first, second] && pending.fallbackSpaceID == "default" &&
+                    model.previewSpaces.count == 2, "The default plus one custom Space must qualify and preserve incoming order")
+
+        guard let laterMatch = URL(string: "http://127.0.0.1:9/later-rule") else {
+            throw TestFailure(description: "Missing queued-rule URL")
+        }
+        model.openExternalURLs([third, laterMatch])
+        try require(model.externalLinkSpaceRequest?.id == pending.id && model.activePage?.url == laterMatch.absoluteString,
+                    "Later host matches must still open immediately instead of replacing a visible chooser")
+        model.resolveExternalLinkSpaceRequest(UUID(), spaceID: work)
+        try require(model.externalLinkSpaceRequest?.id == pending.id, "A stale native response must not dismiss the active chooser")
+        model.resolveExternalLinkSpaceRequest(pending.id, spaceID: "default")
+        try require(model.previewSpaceID == "default" && model.activePage?.url == second.absoluteString &&
+                    model.topLevelPages.filter { !$0.url.isEmpty }.map(\.url) == [first.absoluteString, second.absoluteString],
+                    "Choosing the default explicitly must route to it rather than to the currently active Work Space")
+        guard let next = model.externalLinkSpaceRequest else { throw TestFailure(description: "Missing queued chooser") }
+        try require(next.urls == [third] && next.fallbackSpaceID == work && next.id != pending.id,
+                    "Later unmatched URLs must get the next chooser with their original fallback")
+        model.resolveExternalLinkSpaceRequest(next.id, spaceID: nil)
+        try require(model.externalLinkSpaceRequest == nil && !model.pages.contains(where: { $0.url == third.absoluteString }),
+                    "An explicit Don't Open must cancel only its own batch")
+        let afterChoice = try await store.execute(["op": "snapshot"])
+        try require(afterChoice.preferences.appearance.askExternalLinkSpace &&
+                    afterChoice.spaces?.externalLinkRules == ["127.0.0.1": work],
+                    "The preference must persist, but a one-off selection must never create a rule")
+
+        model.searchText = third.absoluteString
+        model.searchEdited = true
+        model.submitSearch()
+        try require(model.externalLinkSpaceRequest == nil && model.previewSpaceID == "default",
+                    "A typed URL must never open the external chooser")
+        model.showWelcome()
+        model.openExternalURLs([first])
+        try require(model.welcomePresented && model.externalLinkSpaceRequest == nil, "Welcome must queue the chooser")
+        await model.completeSetup()
+        try require(model.setupGuidePresented && model.externalLinkSpaceRequest == nil,
+                    "The setup guide must appear before the external chooser")
+        model.dismissSetupGuide()
+        guard let afterGuide = model.externalLinkSpaceRequest else { throw TestFailure(description: "Guide did not release its queued chooser") }
+        model.removeSpace(work)
+        model.resolveExternalLinkSpaceRequest(afterGuide.id, spaceID: work)
+        try require(model.externalLinkSpaceRequest == nil && model.previewSpaceID == "default" &&
+                    model.activePage?.url == first.absoluteString, "Removing a selected Space must not lose its URL when only the default remains")
+        model.openExternalURLs([second])
+        try require(model.externalLinkSpaceRequest == nil && model.activePage?.url == second.absoluteString,
+                    "With only one Space the app must open directly even when the switch is enabled")
+        print("PASS: external Space prompt, exact rules, ordered multi-batch choice, explicit cancel, setup guide, destination removal and saved opt-in")
     }
 
     private static func json<T: Encodable>(_ value: T) throws -> Any {

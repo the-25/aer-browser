@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+enum TabEntranceMotion {
+    static let animation = Animation.spring(response: 0.30, dampingFraction: 0.92)
+
+    static var reveal: AnyTransition {
+        .opacity.combined(with: .offset(y: 5)).animation(animation)
+    }
+}
+
 /// Pinned icons and ordinary tabs share one row. Rendering it never creates or
 /// snapshots a WebView; crowded tabs compress into a single non-scrolling row.
 @MainActor struct TabStrip: View {
@@ -9,6 +17,7 @@ import SwiftUI
     @ObservedObject var dragState: TabDragState
     let hoverState: TabHoverState
     var translucentBackground = false
+    var glassStrength = 0.0
     var layout: TabLayout = .top
     var sidebarWidth: CGFloat?
     var strongSidebarInk = false
@@ -24,11 +33,13 @@ import SwiftUI
         guard !reduceMotion, dragState.landing == nil else { return nil }
         return .timingCurve(0.2, 0.75, 0.25, 1, duration: dragState.draggingID == nil ? 0.18 : 0.14)
     }
+    private var animatesEntrance: Bool {
+        model.preferences.appearance.interfaceAnimations && !reduceMotion &&
+            dragState.draggingID == nil && dragState.landing == nil
+    }
     private var slotTransition: AnyTransition {
-        guard !reduceMotion, dragState.draggingID == nil, dragState.landing == nil else { return .identity }
-        // Removed controls leave now. Only insertion gets a decorative reveal;
-        // surviving slots may interpolate without a ghost old button.
-        return .asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .identity)
+        // Removed controls leave immediately while surviving slots can interpolate.
+        .asymmetric(insertion: animatesEntrance ? TabEntranceMotion.reveal : .identity, removal: .identity)
     }
 
     var body: some View {
@@ -88,28 +99,18 @@ import SwiftUI
                 }
                 Spacer(minLength: 0)
             }
-            .frame(height: density.stripHeight, alignment: .top)
-            .background(alignment: .top) {
-                if translucentBackground {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(.regularMaterial)
-                        .frame(height: rowHeight)
-                        .allowsHitTesting(false)
-                } else {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(palette.ink.opacity(0.07))
-                        .frame(height: rowHeight)
-                        .allowsHitTesting(false)
-                }
+            .frame(height: rowHeight)
+            .backgroundPreferenceValue(TabSelectionAnchorKey.self) {
+                selectionBackground($0, pinned: pinMembership.contains(model.activeTabID))
             }
+            .modifier(TopTabRowSurface(palette: palette, glassStrength: glassStrength,
+                                       translucentBackground: translucentBackground))
+            .frame(height: density.stripHeight, alignment: .top)
             .background {
                 GeometryReader { viewport in
                     Color.clear.preference(key: TabViewportsKey.self,
                         value: [true: viewport.frame(in: .named("aer-tabs")), false: viewport.frame(in: .named("aer-tabs"))])
                 }
-            }
-            .backgroundPreferenceValue(TabSelectionAnchorKey.self) {
-                selectionBackground($0, pinned: pinMembership.contains(model.activeTabID))
             }
             .animation(animation, value: pins.map(\.id))
             .animation(animation, value: pages.map(\.id))
@@ -245,7 +246,8 @@ import SwiftUI
         if let page = slot.page {
             tab(page, width: width, compact: layout == .icons, shortcut: shortcut)
                 .transition(reduceMotion || dragState.draggingID != nil || dragState.landing != nil
-                            ? .identity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .opacity))
+                            ? .identity : .asymmetric(insertion: animatesEntrance ? TabEntranceMotion.reveal : .identity,
+                                                      removal: .opacity))
         } else if let insertion = dragState.insertion {
             TabInsertionGap(insertion: insertion, palette: palette)
                 .frame(width: width, height: rowHeight)
@@ -419,6 +421,67 @@ import SwiftUI
         .accessibilityHidden(true)
     }
 
+}
+
+struct TabRowPreview: View {
+    let palette: AerPalette
+    let glassStrength: Double
+
+    var body: some View {
+        HStack(spacing: 4) {
+            previewTab("Active tab", active: true)
+            previewTab("Website", active: false)
+        }
+        .modifier(TopTabRowSurface(palette: palette, glassStrength: glassStrength, translucentBackground: false))
+    }
+
+    private func previewTab(_ title: String, active: Bool) -> some View {
+        HStack(spacing: 7) {
+            AerIcon(.globe)
+                .frame(width: 14, height: 14)
+                .foregroundStyle(active ? palette.accent : palette.subtle)
+            Text(AerL10n.string(title))
+                .font(.system(size: 11, weight: active ? .medium : .regular))
+                .foregroundStyle(active ? palette.ink : palette.subtle)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(minWidth: 100, alignment: .leading)
+        .frame(height: TabDensity.standard.rowHeight)
+        .background {
+            if active {
+                GeometryReader { geometry in
+                    TabSelectionHighlight(frame: CGRect(origin: .zero, size: geometry.size), pinned: false, palette: palette)
+                }
+            }
+        }
+    }
+}
+
+private struct TopTabRowSurface: ViewModifier {
+    let palette: AerPalette
+    let glassStrength: Double
+    let translucentBackground: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        if glassStrength > 0, !reduceTransparency, #available(macOS 26.0, *) {
+            content.glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - glassStrength))), in: shape)
+        } else {
+            content.background {
+                Group {
+                    if !reduceTransparency && (glassStrength > 0 || translucentBackground) {
+                        shape.fill(.regularMaterial)
+                    } else {
+                        shape.fill(palette.ink.opacity(0.07))
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
 }
 
 @MainActor private struct TabStripItem: View {

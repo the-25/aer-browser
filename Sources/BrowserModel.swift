@@ -22,7 +22,8 @@ import WebKit
     var splitLayout: SplitLayout? { splitGroup(containing: activeID)?.layout }
     @Published var previewSpaces = [BrowserSpace(id: "default", name: "Личное", symbol: "house.fill", color: 0)]
     var hasCustomSpaces: Bool { previewSpaces.contains { $0.id != "default" } }
-    private var canCreateSpace: Bool { !browsingBlocked && hasRestored && previewSpaces.count < 9 }
+    var canManageSpaces: Bool { !isPrivate && hasRestored && !browsingBlocked }
+    private var canCreateSpace: Bool { canManageSpaces && previewSpaces.count < 9 }
     var canOpenSpaceCreator: Bool { canCreateSpace && panel == nil && !setupGuidePresented }
     @Published var previewSpaceID = "default"
     @Published var previewShortcutRequest: String? = nil
@@ -38,7 +39,7 @@ import WebKit
         panel = .createSpace
     }
 
-    func previewCreateSpace(name: String, symbol: String, color: Int) {
+    func previewCreateSpace(name: String, symbol: String, color: Int, activate: Bool = true) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canCreateSpace, !name.isEmpty, name.utf8.count <= 256, (0..<6).contains(color) else { return }
         if !hasCustomSpaces && preferences.appearance.hiddenHomeItems.contains(.spaces) {
@@ -48,7 +49,7 @@ import WebKit
         }
         let id = UUID().uuidString
         previewSpaces.append(BrowserSpace(id: id, name: name, symbol: symbol, color: color))
-        previewSwitchSpace(id)
+        if activate { previewSwitchSpace(id) } else { saveSession() }
     }
     func previewSwitchSpace(_ id: String) {
         guard !browsingBlocked, hasRestored, previewSpaces.contains(where: { $0.id == id }), id != previewSpaceID else { return }
@@ -60,12 +61,34 @@ import WebKit
     }
     func updateSpace(_ id: String, name: String, symbol: String, color: Int) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !browsingBlocked, hasRestored, !trimmed.isEmpty, trimmed.utf8.count <= 256,
+        guard canManageSpaces, !trimmed.isEmpty, trimmed.utf8.count <= 256,
               (0..<6).contains(color), let index = previewSpaces.firstIndex(where: { $0.id == id }) else { return }
         previewSpaces[index].name = trimmed
         previewSpaces[index].symbol = symbol
         previewSpaces[index].color = color
         saveSession()
+    }
+
+    func moveSpace(_ id: String, by offset: Int) {
+        guard offset == -1 || offset == 1,
+              let index = previewSpaces.firstIndex(where: { $0.id == id }),
+              previewSpaces.indices.contains(index + offset) else { return }
+        moveSpace(id, to: previewSpaces[index + offset].id)
+    }
+
+    @discardableResult
+    func moveSpace(_ id: String, to targetID: String) -> Bool {
+        guard canManageSpaces, id != targetID,
+              let source = previewSpaces.firstIndex(where: { $0.id == id }),
+              let destination = previewSpaces.firstIndex(where: { $0.id == targetID }),
+              !previewSpaces[min(source, destination)...max(source, destination)].contains(where: { $0.id == "default" })
+        else { return false }
+        var spaces = previewSpaces
+        let space = spaces.remove(at: source)
+        spaces.insert(space, at: destination)
+        previewSpaces = spaces
+        saveSession()
+        return true
     }
 
     @discardableResult
@@ -89,7 +112,7 @@ import WebKit
 
     /// Removing a space keeps its tabs and their split groups in the first space.
     func removeSpace(_ id: String) {
-        guard !browsingBlocked, hasRestored, id != "default", previewSpaces.contains(where: { $0.id == id }),
+        guard canManageSpaces, id != "default", previewSpaces.contains(where: { $0.id == id }),
               previewSpaces.contains(where: { $0.id == "default" }) else { return }
         sessionWriteBatchDepth += 1
         defer { sessionWriteBatchDepth -= 1; saveSession() }
@@ -268,8 +291,17 @@ import WebKit
     let contentBlocker: ContentBlocker
     let downloads: DownloadManager
     private var livePages: [String: WebPage] = [:]
+    // Keep only in this session; disk and closed-tab history store the normal URL metadata.
+    private var deferredBackgroundRequests: [String: URLRequest] = [:]
     private var popupOpeners: [String: String] = [:]
     private var pendingExternalURLs: [URL] = []
+    struct ExternalLinkSpaceRequest: Identifiable, Equatable {
+        let id = UUID()
+        let urls: [URL]
+        let fallbackSpaceID: String
+    }
+    @Published private(set) var externalLinkSpaceRequest: ExternalLinkSpaceRequest?
+    private var queuedExternalLinkSpaceRequests: [ExternalLinkSpaceRequest] = []
     private struct SleepingPage {
         let url: String
         let interactionState: Any
@@ -535,6 +567,15 @@ import WebKit
     var needsStorageRecovery: Bool { !hasRestored }
     var pinnedPages: [PageRecord] { topLevelPages.filter(\.pinned) }
     var currentPageLink: String? { pageLink(activeID) }
+    var persistentToolbarAddress: String? {
+        guard preferences.appearance.alwaysShowAddressBar, !isPrivate, !isNewPage, !isUtilityTabSelected,
+              let address = currentPageLink else { return nil }
+        // The full address is useful; HTTP user credentials are not chrome.
+        guard var parts = URLComponents(string: address), parts.user != nil || parts.password != nil else { return address }
+        parts.user = nil
+        parts.password = nil
+        return parts.string
+    }
 
     func isCurrentSiteConnectionSecure(for url: URL) -> Bool {
         guard !isUtilityTabSelected, pageError == nil, let secureSiteOrigin else { return false }
@@ -780,6 +821,7 @@ import WebKit
         guard setupGuidePresented else { return }
         setupGuidePresented = false
         searchFocusToken += 1
+        drainExternalURLs()
     }
 
     func importBrowserData(_ payload: BrowserImportPayload, tabs: [ImportedTab] = []) async throws {
@@ -922,17 +964,84 @@ import WebKit
         drainExternalURLs()
     }
 
+    private typealias ExternalLinkRoute = (url: URL, spaceID: String)
+
+    private var shouldAskExternalLinkSpace: Bool {
+        !isPrivate && preferences.appearance.askExternalLinkSpace && previewSpaces.count > 1
+    }
+
+    private func externalLinkRuleDestination(_ url: URL) -> String? {
+        guard !isPrivate, let host = url.host.flatMap(SiteOrigin.routingHost),
+              let target = spaceLinkRules[host], previewSpaces.contains(where: { $0.id == target }) else { return nil }
+        return target
+    }
+
     private func drainExternalURLs() {
-        guard hasRestored, !browsingBlocked, !setupSaving, !pendingExternalURLs.isEmpty else { return }
-        backgroundUtilityTab()
-        let urls = pendingExternalURLs
-        pendingExternalURLs.removeAll()
-        let originalSpace = previewSpaceID
-        let destinations = urls.map { url in
-            guard !isPrivate, let host = url.host.flatMap(SiteOrigin.routingHost),
-                  let space = spaceLinkRules[host] else { return originalSpace }
-            return space
+        guard hasRestored, !browsingBlocked, !setupSaving else { return }
+        if !pendingExternalURLs.isEmpty {
+            let urls = pendingExternalURLs
+            pendingExternalURLs.removeAll()
+            let fallback = previewSpaceID
+            if shouldAskExternalLinkSpace {
+                let unmatched = openExternalRuleMatches(urls)
+                if !unmatched.isEmpty {
+                    queuedExternalLinkSpaceRequests.append(ExternalLinkSpaceRequest(urls: unmatched, fallbackSpaceID: fallback))
+                }
+            } else {
+                openExternalRoutes(urls.map { ($0, externalLinkRuleDestination($0) ?? fallback) })
+            }
         }
+
+        // Only one chooser at a time. The guide keeps its existing priority.
+        guard externalLinkSpaceRequest == nil, !setupGuidePresented else { return }
+        while !queuedExternalLinkSpaceRequests.isEmpty {
+            let request = queuedExternalLinkSpaceRequests.removeFirst()
+            let fallback = previewSpaces.contains(where: { $0.id == request.fallbackSpaceID })
+                ? request.fallbackSpaceID : previewSpaceID
+            if !shouldAskExternalLinkSpace {
+                openExternalRoutes(request.urls.map { ($0, externalLinkRuleDestination($0) ?? fallback) })
+                continue
+            }
+            let unmatched = openExternalRuleMatches(request.urls)
+            if !unmatched.isEmpty {
+                externalLinkSpaceRequest = ExternalLinkSpaceRequest(urls: unmatched, fallbackSpaceID: fallback)
+                return
+            }
+        }
+    }
+
+    private func openExternalRuleMatches(_ urls: [URL]) -> [URL] {
+        var matched: [ExternalLinkRoute] = []
+        var unmatched: [URL] = []
+        for url in urls {
+            if let target = externalLinkRuleDestination(url) { matched.append((url, target)) }
+            else { unmatched.append(url) }
+        }
+        openExternalRoutes(matched)
+        return unmatched
+    }
+
+    func resolveExternalLinkSpaceRequest(_ id: UUID, spaceID: String?) {
+        guard !isShutDown, let request = externalLinkSpaceRequest, request.id == id else { return }
+        externalLinkSpaceRequest = nil
+        if let spaceID {
+            // The Settings window can change available spaces while the chooser
+            // is up. Keep the URLs pending if the selected space went away.
+            if browsingBlocked || !previewSpaces.contains(where: { $0.id == spaceID }) {
+                queuedExternalLinkSpaceRequests.insert(request, at: 0)
+            } else {
+                openExternalRoutes(request.urls.map { ($0, externalLinkRuleDestination($0) ?? spaceID) })
+            }
+        }
+        drainExternalURLs()
+    }
+
+    private func openExternalRoutes(_ routes: [ExternalLinkRoute]) {
+        guard !routes.isEmpty else { return }
+        backgroundUtilityTab()
+        let originalSpace = previewSpaceID
+        let destinations = routes.map(\.spaceID)
+        let urls = routes.map(\.url)
         // Batch metadata first: only the selected incoming page needs a WebView.
         let reuseBlank = pages.count == 1 && activePage?.url.isEmpty == true &&
             activePage?.pinned == false && !searchEdited && searchText.isEmpty && livePages.isEmpty
@@ -1240,6 +1349,7 @@ import WebKit
         interactionRevision += 1
         livePages[id]?.stop()
         livePages.removeValue(forKey: id)
+        deferredBackgroundRequests.removeValue(forKey: id)
         sleepingPages.removeValue(forKey: id)
         inactiveSince.removeValue(forKey: id)
         updateTabInactivity()
@@ -1481,7 +1591,12 @@ import WebKit
         backgroundUtilityTab()
         dismissPageFind()
         dismissTabs(restoreSearch: false)
-        if !isNewPage { searchText = "" }
+        // A repeated shortcut selects the current draft rather than discarding it.
+        if searchExpanded, persistentToolbarAddress != nil {
+            searchFocusToken += 1
+            return
+        }
+        if !isNewPage { searchText = persistentToolbarAddress ?? "" }
         searchEdited = false
         addressError = nil
         panel = nil
@@ -1559,7 +1674,7 @@ import WebKit
         searchExpanded = false
         searchEdited = false
         addressError = nil
-        if !isNewPage { searchText = activePage?.url ?? "" }
+        if !isNewPage { searchText = persistentToolbarAddress ?? activePage?.url ?? "" }
     }
 
     func submitSearch() {
@@ -1672,13 +1787,15 @@ import WebKit
         let page = WebPage(id: id, model: self, websiteDataStore: websiteDataStore)
         page.applyAppearance(effectiveDark: effectiveSiteDark)
         livePages[id] = page
+        let deferredRequest = deferredBackgroundRequests.removeValue(forKey: id)
         if let sleeping = sleepingPages.removeValue(forKey: id), sleeping.url == record.url {
             applySiteZoom(id, url: url)
             // Public WebKit state autoloads its current item and retains Back/Forward.
             page.webView.interactionState = sleeping.interactionState
             page.restoreScrollPosition(sleeping.scrollPosition)
         } else {
-            page.load(url)
+            if let deferredRequest, deferredRequest.url == url { page.load(deferredRequest) }
+            else { page.load(url) }
             if let position = record.scrollPosition, position.isValid, PageScrollPosition.permits(url), !isPrivate {
                 page.restoreScrollPosition(position.point, for: url)
             }
@@ -1845,6 +1962,7 @@ import WebKit
 
     func shutdown() {
         guard !isShutDown else { return }
+        commitHomeColors()
         // Capture the latest divider position even if the window closes during a drag.
         saveSession()
         if hasRestored, let automaticTabSession {
@@ -1864,6 +1982,7 @@ import WebKit
         tabSleepTimer = nil
         for page in livePages.values { page.stop() }
         livePages.removeAll()
+        deferredBackgroundRequests.removeAll()
         popupOpeners.removeAll()
         sleepingPages.removeAll()
         websitePermissions.removeAll()
@@ -1874,6 +1993,8 @@ import WebKit
         inactiveSince.removeAll()
         closedPages.removeAll()
         pendingExternalURLs.removeAll()
+        queuedExternalLinkSpaceRequests.removeAll()
+        externalLinkSpaceRequest = nil
         pageIcons.removeAll()
         siteZoom.removeAll()
         errors.removeAll()
@@ -2234,6 +2355,40 @@ import WebKit
         return String(origin.dropFirst("https://".count))
     }
 
+    let homeColorPreview = HomeColorPreviewState()
+    private var homeColorsSaveTask: Task<Void, Never>?
+
+    var displayedHomeColors: HomeBackgroundColors {
+        homeColorPreview.colors(stored: preferences.appearance.homeColors)
+    }
+
+    /// Native dragging updates the live New Tab without queueing a SQLite
+    /// write at each mouse position. Keyboard changes use the same draft.
+    func previewHomeColors(_ colors: HomeBackgroundColors) {
+        guard !isPrivate, !isShutDown, !needsStorageRecovery,
+              colors.mode == preferences.appearance.homeColors.mode,
+              colors != displayedHomeColors else { return }
+        homeColorPreview.update(colors)
+        homeColorsSaveTask?.cancel()
+        homeColorsSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            self?.commitHomeColors()
+        }
+    }
+
+    func commitHomeColors() {
+        homeColorsSaveTask?.cancel()
+        homeColorsSaveTask = nil
+        guard let colors = homeColorPreview.draft else { return }
+        var next = preferences
+        if !isPrivate, colors.mode == next.appearance.homeColors.mode, colors != next.appearance.homeColors {
+            next.appearance.homeColors = colors
+            updatePreferences(next)
+        }
+        homeColorPreview.update(nil)
+    }
+
     func updatePreferences(_ value: Preferences) {
         guard !isShutDown else { return }
         let defaultZoomChanged = value.appearance.defaultPageZoom != defaultPageZoom
@@ -2295,6 +2450,7 @@ import WebKit
         guard !isPrivate, !isShutDown, homeWallpapers.contains(where: { $0.id == id }) else {
             throw CoreStoreError(message: "Could not open this wallpaper.")
         }
+        commitHomeColors()
         var next = preferences
         next.homeBackground = HomeBackground.custom.rawValue
         next.appearance.homeColors.mode = .preset
@@ -2409,6 +2565,26 @@ import WebKit
         guard !isShutDown, pages.contains(where: { $0.id == id }) else { return }
         errors[id] = message
         if id == activeID { pageError = AerL10n.string(message); loading = false }
+    }
+
+    func appendDeferredBackgroundLink(_ request: URLRequest, openerID: String) -> Bool {
+        guard preferences.appearance.loadBackgroundTabsOnSelection, !browsingBlocked,
+              previewIncludes(openerID), visiblePageIDs.contains(openerID),
+              let url = request.url, let host = url.host, !host.isEmpty,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              request.httpMethod?.uppercased() == "GET", request.httpBody == nil, request.httpBodyStream == nil else { return false }
+        let record = PageRecord(id: UUID().uuidString, title: host, url: url.absoluteString)
+        let destination = newTabInsertionIndex(openerID: openerID)
+        previewMembership[record.id] = previewSpaceID
+        popupOpeners[record.id] = openerID
+        deferredBackgroundRequests[record.id] = request
+        // Do not contact the destination or touch WebKit until this tab is shown.
+        if let icon = siteIconCache?.image(for: url) { pageIcons[record.id] = icon }
+        pages.insert(record, at: destination)
+        interactionRevision += 1
+        updateTabInactivity()
+        saveSession()
+        return true
     }
 
     func openFromWebsite(configuration: WKWebViewConfiguration, request: URLRequest,

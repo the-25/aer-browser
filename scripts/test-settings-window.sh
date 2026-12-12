@@ -14,9 +14,21 @@ AER_SETTINGS_SOURCES=()
 while IFS= read -r AER_SETTINGS_SOURCE; do AER_SETTINGS_SOURCES+=("$AER_SETTINGS_SOURCE"); done < <(rg --files Sources -g '*.swift' | sort)
 xcrun swiftc -swift-version 5 -D AER_EXTERNAL_LINK_TESTING -D AER_LAYOUT_TESTING -parse-as-library -module-cache-path .build/module-cache \
     -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
-    Tests/TestSupport.swift "${AER_SETTINGS_SOURCES[@]}" Tests/SettingsWindowTests.swift \
+    Tests/TestSupport.swift "${AER_SETTINGS_SOURCES[@]}" Tests/SettingsWindowTests.swift Tests/HomeColorRenderTrace.swift \
     -L core/target/release -laer_core -lsqlite3 -liconv \
     -framework AppKit -framework SwiftUI -framework WebKit -framework Security \
     -o "$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks"
-"$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks"
-"$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --settings-tab
+if [[ "${1:-}" == --home-color-focus-render ]]; then
+    "$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --home-color-only --home-color-focus-render
+    exit 0
+fi
+if [[ "${1:-}" == --home-color-render ]]; then
+    "$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --home-color-only --home-color-render
+    exit 0
+fi
+if [[ "${1:-}" != --home-color-only ]]; then
+    "$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks"
+    "$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --settings-tab
+fi
+"$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --home-color-only
+"$AER_SETTINGS_APP/Contents/MacOS/settings-window-checks" --home-color-only --settings-tab

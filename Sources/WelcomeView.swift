@@ -117,17 +117,21 @@ struct WelcomeView<ImportContent: View>: View {
     let completionError: String?
     let busy: Bool
     let importCompleted: Bool
+    let animatesEntrance: Bool
     let finish: () -> Void
     let dismiss: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step = WelcomeStep.welcome
     @State private var direction: CGFloat = 1
+    @State private var entranceVisible = false
+    @State private var entranceFinished = false
     @FocusState private var keyboardFocused: Bool
 
     init(preferences: Binding<Preferences>, palette: AerPalette,
          importContent: ImportContent, finishing: Bool, completionError: String?,
-         busy: Bool = false, importCompleted: Bool = false, finish: @escaping () -> Void,
+         busy: Bool = false, importCompleted: Bool = false, animatesEntrance: Bool = false,
+         finish: @escaping () -> Void,
          dismiss: (() -> Void)? = nil) {
         _preferences = preferences
         self.palette = palette
@@ -136,11 +140,13 @@ struct WelcomeView<ImportContent: View>: View {
         self.completionError = completionError
         self.busy = busy
         self.importCompleted = importCompleted
+        self.animatesEntrance = animatesEntrance
         self.finish = finish
         self.dismiss = dismiss
     }
 
     private var unavailable: Bool { busy || finishing }
+    private var entranceCanInteract: Bool { !animatesEntrance || entranceFinished }
 
     private var transition: AnyTransition {
         guard !reduceMotion else { return .opacity }
@@ -177,15 +183,18 @@ struct WelcomeView<ImportContent: View>: View {
         .padding(.bottom, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(palette.ink)
+        .opacity(!animatesEntrance || entranceVisible ? 1 : 0)
+        .allowsHitTesting(entranceCanInteract)
+        .accessibilityHidden(!entranceCanInteract)
         .background(palette.canvas)
         .tint(palette.controlAccent)
         .animation(reduceMotion ? nil : .timingCurve(0.2, 0.7, 0.25, 1, duration: 0.24), value: step)
-        .focusable()
+        .focusable(entranceCanInteract)
         .focusEffectDisabled()
         .focused($keyboardFocused)
         .onKeyPress(keys: [.return, .escape], phases: .down) { press in
             guard press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
-            guard !unavailable else { return .handled }
+            guard entranceCanInteract, !unavailable else { return .handled }
             switch press.key {
             case .return: advance()
             case .escape: dismiss?()
@@ -193,11 +202,32 @@ struct WelcomeView<ImportContent: View>: View {
             }
             return .handled
         }
-        .onAppear { keyboardFocused = true }
+        .onAppear { keyboardFocused = entranceCanInteract }
+        .onChange(of: entranceCanInteract) { _, ready in
+            if ready { keyboardFocused = true }
+        }
         .onChange(of: step) { _, _ in keyboardFocused = true }
+        .task(id: animatesEntrance) { await revealEntrance() }
         .onExitCommand {
-            guard !unavailable else { return }
+            guard entranceCanInteract, !unavailable else { return }
             dismiss?()
+        }
+    }
+
+    private func revealEntrance() async {
+        guard animatesEntrance else {
+            entranceVisible = true
+            entranceFinished = true
+            return
+        }
+        guard !entranceVisible else { return }
+        do { try await Task.sleep(for: .milliseconds(180)) }
+        catch { return }
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.38), completionCriteria: .logicallyComplete) {
+            entranceVisible = true
+        } completion: {
+            entranceFinished = true
         }
     }
 

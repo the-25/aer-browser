@@ -279,8 +279,54 @@ struct HomeBackgroundColors: Codable, Equatable {
     var start: UInt32 = 0xDCE6EF
     var end: UInt32 = 0xC8DCCE
     var direction: Direction = .diagonal
+    var brightness = 0
+    var saturation = 0
+    var contrast = 0
 
+    static let adjustmentRange = -100...100
     var hasValidColors: Bool { [solid, start, end].allSatisfy { $0 <= 0xFFFFFF } }
+    var hasAdjustments: Bool { brightness != 0 || saturation != 0 || contrast != 0 }
+
+    private enum CodingKeys: String, CodingKey { case mode, solid, start, end, direction, brightness, saturation, contrast }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try values.decode(Mode.self, forKey: .mode)
+        solid = try values.decode(UInt32.self, forKey: .solid)
+        start = try values.decode(UInt32.self, forKey: .start)
+        end = try values.decode(UInt32.self, forKey: .end)
+        direction = try values.decode(Direction.self, forKey: .direction)
+        func offset(_ key: CodingKeys) throws -> Int {
+            let value = try values.decodeIfPresent(Int.self, forKey: key) ?? 0
+            guard Self.adjustmentRange.contains(value) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: values, debugDescription: "Color adjustment must be between -100 and 100.")
+            }
+            return value
+        }
+        brightness = try offset(.brightness)
+        saturation = try offset(.saturation)
+        contrast = try offset(.contrast)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(mode, forKey: .mode)
+        try values.encode(solid, forKey: .solid)
+        try values.encode(start, forKey: .start)
+        try values.encode(end, forKey: .end)
+        try values.encode(direction, forKey: .direction)
+        if brightness != 0 { try values.encode(brightness, forKey: .brightness) }
+        if saturation != 0 { try values.encode(saturation, forKey: .saturation) }
+        if contrast != 0 { try values.encode(contrast, forKey: .contrast) }
+    }
+
+    mutating func resetAdjustments() {
+        brightness = 0
+        saturation = 0
+        contrast = 0
+    }
 }
 
 struct PasswordOptions: Codable, Equatable {
@@ -317,10 +363,13 @@ enum HomeChromeItem: String, Codable, CaseIterable, Identifiable {
 struct BrowserAppearance: Codable, Equatable {
     var tabLayout: TabLayout = .top
     var tabSidebarWidth: Int?
+    var moveToolbarButtonsWithTabs = false
+    var docksToolbarButtons: Bool { moveToolbarButtonsWithTabs && tabLayout.hasResizableSidebar }
     var navigationOnLeft = true
     var showSiteIcons = true
     var showReadingProgress = false
     var tabPressEffect = false
+    var interfaceAnimations = true
     var showBookmarksBar = false
     var savePower = false
     var alwaysShowTabs = false
@@ -332,6 +381,9 @@ struct BrowserAppearance: Codable, Equatable {
     var settingsBackground: UInt32? = nil
     var animateSearchField = true
     var showSiteInformationInAddress = false
+    var alwaysShowAddressBar = false
+    var loadBackgroundTabsOnSelection = false
+    var askExternalLinkSpace = false
     var tabBehavior = TabBehavior()
     var defaultPageZoom = 1.0
     var tabSleepInterval: TabSleepInterval = .fifteenMinutes
@@ -353,10 +405,10 @@ struct BrowserAppearance: Codable, Equatable {
     var shortcutOverrides: [String: String]?
 
     enum CodingKeys: String, CodingKey {
-        case tabLayout, tabSidebarWidth, navigationOnLeft, showSiteIcons, showReadingProgress, tabPressEffect, showBookmarksBar
-        case savePower, alwaysShowTabs, darkenLightPages
+        case tabLayout, tabSidebarWidth, moveToolbarButtonsWithTabs, navigationOnLeft, showSiteIcons, showReadingProgress, tabPressEffect, showBookmarksBar
+        case interfaceAnimations, savePower, alwaysShowTabs, darkenLightPages
         case showHomeLogo, showHomeSettingsButton, settingsGlass, animateSearchField, tabBehavior
-        case showSiteInformationInAddress
+        case showSiteInformationInAddress, alwaysShowAddressBar, loadBackgroundTabsOnSelection, askExternalLinkSpace
         case glassStrength, settingsBackground
         case defaultPageZoom
         case tabSleepInterval, tabSleepExceptions, dimSleepingTabs, tabAutoCloseInterval
@@ -374,10 +426,12 @@ struct BrowserAppearance: Codable, Equatable {
         if let tabSidebarWidth, !(TabSidebarWidth.minimum...TabSidebarWidth.maximum).contains(tabSidebarWidth) {
             throw DecodingError.dataCorruptedError(forKey: .tabSidebarWidth, in: values, debugDescription: "Invalid sidebar width.")
         }
+        moveToolbarButtonsWithTabs = try values.decodeIfPresent(Bool.self, forKey: .moveToolbarButtonsWithTabs) ?? false
         navigationOnLeft = try values.decode(Bool.self, forKey: .navigationOnLeft)
         showSiteIcons = try values.decode(Bool.self, forKey: .showSiteIcons)
         showReadingProgress = try values.decode(Bool.self, forKey: .showReadingProgress)
         tabPressEffect = try values.decode(Bool.self, forKey: .tabPressEffect)
+        interfaceAnimations = try values.decodeIfPresent(Bool.self, forKey: .interfaceAnimations) ?? true
         showBookmarksBar = try values.decodeIfPresent(Bool.self, forKey: .showBookmarksBar) ?? false
         savePower = try values.decode(Bool.self, forKey: .savePower)
         alwaysShowTabs = try values.decode(Bool.self, forKey: .alwaysShowTabs)
@@ -395,6 +449,9 @@ struct BrowserAppearance: Codable, Equatable {
         }
         animateSearchField = try values.decodeIfPresent(Bool.self, forKey: .animateSearchField) ?? true
         showSiteInformationInAddress = try values.decodeIfPresent(Bool.self, forKey: .showSiteInformationInAddress) ?? false
+        alwaysShowAddressBar = try values.decodeIfPresent(Bool.self, forKey: .alwaysShowAddressBar) ?? false
+        loadBackgroundTabsOnSelection = try values.decodeIfPresent(Bool.self, forKey: .loadBackgroundTabsOnSelection) ?? false
+        askExternalLinkSpace = try values.decodeIfPresent(Bool.self, forKey: .askExternalLinkSpace) ?? false
         tabBehavior = try values.decodeIfPresent(TabBehavior.self, forKey: .tabBehavior) ?? TabBehavior()
         defaultPageZoom = try values.decodeIfPresent(Double.self, forKey: .defaultPageZoom) ?? 1
         tabSleepInterval = try values.decodeIfPresent(TabSleepInterval.self, forKey: .tabSleepInterval) ?? .fifteenMinutes

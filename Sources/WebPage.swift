@@ -413,7 +413,10 @@ struct MediaCaptureOrigins {
         applyContentBlocking()
     }
 
-    func load(_ url: URL) {
+    func load(_ url: URL) { load(URLRequest(url: url)) }
+
+    func load(_ request: URLRequest) {
+        guard let url = request.url else { return }
         cancelContentPolicies()
         dismissPendingDialogs()
         pendingNavigationCanReload = true
@@ -423,7 +426,7 @@ struct MediaCaptureOrigins {
         // A restored view can use its saved zoom before the first paint.
         if committedDocumentURL == nil { model?.applySiteZoom(id, url: url) }
         beginNavigation()
-        activeNavigation = webView.load(URLRequest(url: url))
+        activeNavigation = webView.load(request)
     }
 
     func reload() {
@@ -755,6 +758,10 @@ struct MediaCaptureOrigins {
             decisionHandler(.download)
             return
         }
+        if navigationAction.targetFrame?.isMainFrame == true, appendDeferredBackgroundLink(navigationAction) {
+            decisionHandler(.cancel)
+            return
+        }
         let scheme = url.scheme?.lowercased() ?? ""
         if ["http", "https", "about", "blob"].contains(scheme) {
             // Fragment/history actions can change URL without starting a new
@@ -824,6 +831,20 @@ struct MediaCaptureOrigins {
         endNavigation()
         restoreDocumentContentBlocking()
         model?.webStateChanged(id)
+    }
+
+    private func appendDeferredBackgroundLink(_ action: WKNavigationAction) -> Bool {
+        let flags = action.modifierFlags.intersection([.command, .shift, .option, .control])
+        // WKNavigationAction uses button masks, not NSEvent's button indexes.
+        let primaryButton = 1 << 0
+        let middleButton = 1 << 2
+        let backgroundGesture = (action.buttonNumber == primaryButton && flags == .command) ||
+            (action.buttonNumber == middleButton && flags.isEmpty)
+        // Only a same-frame navigation can become an independent background tab.
+        // Leave real new windows and their opener relationships to WebKit.
+        guard backgroundGesture, action.navigationType == .linkActivated,
+              action.sourceFrame.isMainFrame, !action.shouldPerformDownload else { return false }
+        return model?.appendDeferredBackgroundLink(action.request, openerID: id) == true
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

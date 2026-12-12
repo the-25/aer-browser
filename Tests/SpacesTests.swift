@@ -41,6 +41,18 @@ import WebKit
                     "Creating the first custom space must reveal its button even after legacy first-run setup")
         let work = model.previewSpaceID
         let workPage = model.activeID
+        model.previewCreateSpace(name: "Чтение", symbol: "book.closed.fill", color: 0, activate: false)
+        guard let reading = model.previewSpaces.last?.id else { throw TestFailure(description: "Missing reading space") }
+        try require(model.previewSpaces.count == 3 && model.previewSpaceID == work && model.activeID == workPage,
+                    "Creating from Settings must preserve the active space and page")
+        model.previewCreateSpace(name: "Поездки", symbol: "", color: 2, activate: false)
+        guard let travel = model.previewSpaces.last?.id else { throw TestFailure(description: "Missing travel space") }
+        model.moveSpace(reading, by: 1)
+        try require(model.moveSpace(reading, to: work), "Dragging must move a space across multiple positions")
+        try require(!model.moveSpace(reading, to: "default") && !model.moveSpace("default", to: work),
+                    "The main space must stay fixed during reordering")
+        try require(model.previewSpaces.map(\.id) == ["default", reading, work, travel],
+                    "Moving a space must preserve the relative order of the other spaces")
         try require(model.topLevelPages.count == 1 && model.topLevelPages[0].id == workPage, "Only current space tabs must be visible")
         model.previewSwitchSpace("default")
         try require(Set(model.visiblePageIDs) == Set([first, second]), "Split group must survive space switching")
@@ -55,7 +67,10 @@ import WebKit
         model.shutdown()
         let reopened = BrowserModel(store: store, websiteDataStore: .nonPersistent())
         await reopened.restore()
-        try require(reopened.previewSpaces.count == 2 && reopened.previewSpaceID == work, "Spaces and active selection must survive restart")
+        try require(reopened.previewSpaces.map(\.id) == ["default", reading, work, travel] && reopened.previewSpaceID == work,
+                    "Space order and active selection must survive restart")
+        reopened.removeSpace(reading)
+        reopened.removeSpace(travel)
         try require(reopened.activeID == replacement && reopened.topLevelPages.count == 1, "Active space must restore its tab")
         reopened.previewSwitchSpace("default")
         try require(Set(reopened.visiblePageIDs) == Set([first, second]), "Split group must survive restart")

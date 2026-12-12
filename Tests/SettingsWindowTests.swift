@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreMedia
 import SwiftUI
 import WebKit
 import Darwin
@@ -18,11 +19,14 @@ import Darwin
         let observer = NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 do {
-                    if usesSettingsTab {
+                    if CommandLine.arguments.contains("--home-color-only") {
+                        try await verifyHomeColorEntry(delegate, embedded: usesSettingsTab)
+                    } else if usesSettingsTab {
                         try await verifySettingsTab(delegate)
                         print("PASS: in-browser Settings follows live tab layout and preserves the selected WebKit page")
                     } else {
                         try verifySettingsSearchIndex()
+                        try verifyInterfaceAnimationsPreference()
                         try verifyShortcutValidation()
                         try await run(delegate, profile: profile)
                         print("PASS: standalone Settings windows preserve browser commands, follow their regular/private owner and release private content")
@@ -96,12 +100,33 @@ import Darwin
         }
     }
 
+    private static func verifyInterfaceAnimationsPreference() throws {
+        let defaults = BrowserAppearance()
+        let encoded = try JSONEncoder().encode(defaults)
+        guard var legacy = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+            throw TestFailure(description: "Could not construct legacy appearance settings")
+        }
+        try require(legacy.removeValue(forKey: "interfaceAnimations") as? Bool == true,
+                    "New appearance settings must enable interface animations")
+        let decoded = try JSONDecoder().decode(BrowserAppearance.self, from: JSONSerialization.data(withJSONObject: legacy))
+        try require(decoded == defaults, "Existing profiles without the new key must retain their appearance settings")
+
+        legacy["interfaceAnimations"] = false
+        let disabled = try JSONDecoder().decode(BrowserAppearance.self, from: JSONSerialization.data(withJSONObject: legacy))
+        let restored = try JSONDecoder().decode(BrowserAppearance.self, from: JSONEncoder().encode(disabled))
+        try require(!restored.interfaceAnimations, "Disabling interface animations must survive a save and reload")
+    }
+
     private static func verifySettingsSearchIndex() throws {
         func results(_ query: String, privateWindow: Bool = false) -> [SettingsSearchEntry] {
             SettingsSearchIndex.results(for: query, isPrivate: privateWindow)
         }
         try require(results("  ПОИСкОВая система  ").first?.anchor == "search-engine",
                     "Russian names must match regardless of case and surrounding whitespace")
+        try require(results("Анимации интерфейса").first?.anchor == "interface-animations" &&
+                    results("Interface animations").first?.section == .appearance &&
+                    results("Interface animations", privateWindow: true).isEmpty,
+                    "Interface animations must be searchable in both languages and follow Appearance visibility")
         try require(results("search engine").first?.anchor == "search-engine",
                     "The same setting must be discoverable in English")
         try require(results("обои").first?.section == .appearance &&
@@ -129,6 +154,10 @@ import Darwin
         try require(results("открывать загрузки").first?.anchor == "downloads-presentation" &&
                     results("open downloads in").first?.anchor == "downloads-presentation",
                     "The Downloads presentation picker must be searchable in both languages")
+        try require(results("показывать кнопку загрузок").first?.anchor == "download-button-visibility" &&
+                    results("show the downloads button").first?.anchor == "download-button-visibility" &&
+                    results("кнопка загрузок").contains { $0.anchor == "download-button-visibility" },
+                    "Search must match the new Downloads button label in both languages")
         try require(results("автозаполнение паролей").first?.anchor == "password-filling" &&
                     results("password save exceptions").first?.anchor == "password-save-exceptions" &&
                     results("saved logins").first?.anchor == "saved-logins" &&
@@ -153,18 +182,18 @@ import Darwin
                         "Settings search must hide Spaces controls until a custom space exists")
         }
         try require(results("create space").first?.anchor == "create-space" &&
-                    results("создать пространство").first?.section == .tabs &&
+                    results("создать пространство").first?.section == .spaces &&
                     !results("create space", privateWindow: true).contains { $0.anchor == "create-space" },
                     "Regular Settings search must find the creation action before any custom space exists")
         for query in ["spaces", "пространства"] {
             let matches = SettingsSearchIndex.results(for: query, isPrivate: false, hasCustomSpaces: true)
-            try require(matches.first?.anchor == "home-spaces" &&
-                        Set(matches.filter { $0.section == .tabs }.compactMap(\.anchor))
-                            .isSuperset(of: ["space-buttons", "space-link-rules"]),
-                        "Settings search must find both controls in Tabs and toolbar in both languages")
+            try require(matches.first?.section == .spaces && matches.first?.anchor == nil &&
+                        Set(matches.filter { $0.section == .spaces }.compactMap(\.anchor))
+                            .isSuperset(of: ["space-buttons", "spaces-on-new-tabs", "space-link-rules"]),
+                        "Settings search must prioritize the Spaces section and find its controls in both languages")
         }
         try require(!SettingsSearchIndex.results(for: "spaces", isPrivate: true, hasCustomSpaces: true)
-            .contains { ["home-spaces", "space-buttons", "space-link-rules"].contains($0.anchor) },
+            .contains { $0.section == .spaces || $0.anchor == "home-spaces" },
             "The regular Spaces settings must stay hidden in private windows")
         let encodedAppearance = try JSONEncoder().encode(BrowserAppearance())
         var legacyAppearance = try JSONSerialization.jsonObject(with: encodedAppearance) as? [String: Any] ?? [:]
@@ -255,16 +284,487 @@ import Darwin
         try require(model.pages == pages && model.activeID == pageID && webView.window === browser,
                     "Closing Settings must return to the original live page")
         try require(NSApp.sendAction(NSSelectorFromString("settings"), to: delegate, from: nil))
-        try await verifyCreateSpaceFromSettings(in: browser, host: host, owner: browser, model: model)
+        try await verifyCreateSpaceFromSettings(in: browser, host: host, model: model)
+    }
+
+    @MainActor private static func verifyHomeColorEntry(_ delegate: AerAppDelegate, embedded: Bool) async throws {
+        try await wait("The test browser restores with its isolated profile") { delegate.model?.needsStorageRecovery == false }
+        guard let model = delegate.model, let browser = browserWindow(for: model) else {
+            throw TestFailure(description: "Native browser fixture required")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        try await focus(browser)
+        let settings: NSWindow
+        if embedded {
+            try require(NSApp.sendAction(NSSelectorFromString("settings"), to: delegate, from: nil))
+            try await wait("The real Settings command opens the Settings tab") { model.isSettingsTabSelected }
+            settings = browser
+        } else {
+            settings = try await openSettings(delegate, model: model, owner: browser)
+        }
+        guard let host = settings.contentView else { throw TestFailure(description: "Native Settings content required") }
+        try await verifyHomeColorEditor(in: settings, host: host, model: model)
+    }
+
+    @MainActor private static func verifyHomeColorEditor(in window: NSWindow, host: NSView, model: BrowserModel) async throws {
+        let original = model.preferences
+        let originalAppearance = NSApp.appearance
+        let originalFrame = window.frame
+        let embedded = window is BrowserWindow
+        let scheme: NSAppearance.Name = embedded ? .darkAqua : .aqua
+        NSApp.appearance = NSAppearance(named: scheme)
+        window.setContentSize(NSSize(width: embedded ? 700 : 760,
+                                      height: CommandLine.arguments.contains("--home-color-render") || CommandLine.arguments.contains("--home-color-focus-render") ? 660 : 560))
+        defer {
+            model.commitHomeColors()
+            model.updatePreferences(original)
+            NSApp.appearance = originalAppearance
+            window.setFrame(originalFrame, display: true)
+        }
+        var fixture = original
+        fixture.appearance.homeColors = HomeBackgroundColors()
+        fixture.homeBackground = HomeBackground.none.rawValue
+        fixture.appearance.interfaceAnimations = !embedded && ProcessInfo.processInfo.environment["AER_TRACE_MOTION"] != "off"
+        model.updatePreferences(fixture)
+        NSApp.activate(ignoringOtherApps: true)
+        try await focus(window)
+        try await wait("The Appearance editor must fit the intended native light/dark fixture") {
+            window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == scheme &&
+            host.bounds.width <= (embedded ? 702 : 762)
+        }
+        func target(_ name: String, x: CGFloat = 0.5, y: CGFloat = 0.5) async throws -> CGPoint {
+            try await wait("Native Appearance control required: \(name)") { layoutView(name, in: host) != nil }
+            guard let probe = layoutView(name, in: host) else { throw TestFailure(description: "Missing native layout: \(name)") }
+            if let scroll = probe.enclosingScrollView, let document = scroll.documentView {
+                // Center the target in the real clip view, not at the lip of a
+                // nested SwiftUI scroll region where native controls can clip.
+                let clip = scroll.contentView
+                let item = probe.convert(probe.bounds, to: document)
+                var proposed = clip.bounds
+                proposed.origin.y = item.midY - clip.bounds.height / 2
+                clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            guard let settled = layoutView(name, in: host) else {
+                throw TestFailure(description: "Appearance control left the pane: \(name)")
+            }
+            let frame = settled.convert(settled.bounds, to: host)
+            let point = CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y)
+            let visible = settled.convert(settled.visibleRect, to: host)
+            let clipped = settled.enclosingScrollView.map { $0.contentView.convert($0.contentView.bounds, to: host) } ?? host.bounds
+            try require(host.bounds.contains(point) && visible.contains(point) && clipped.contains(point),
+                        "Appearance control \(name) is clipped at \(point); visible: \(visible); clip: \(clipped)")
+            if name == "home-color-adjust-contrast" {
+                print("Contrast fixture: embedded=\(embedded) point=\(point) frame=\(frame) viewport=\(clipped) foreground=\(NSApp.isActive && window.isKeyWindow)")
+            }
+            return point
+        }
+        func tap(_ name: String, x: CGFloat = 0.5, y: CGFloat = 0.5) async throws {
+            try await click(target(name, x: x, y: y), in: host, window: window)
+            try await Task.sleep(for: .milliseconds(130))
+        }
+        struct DragMeasurement {
+            let contents: [Int]
+            let broadChanges: Int
+        }
+        func nativeDrag(_ name: String, in owner: NSWindow, host: NSView, from start: CGPoint, to end: CGPoint,
+                        sample: @escaping () -> Int) async throws -> DragMeasurement {
+            var samples = [Int]()
+            var times = [Double]()
+            var broadChanges = 0
+            var didRelease = false
+            var changedStoredValueWhileHeld = false
+            let storedBefore = model.preferences.appearance.homeColors
+            let observer = model.objectWillChange.sink {
+                if !didRelease { broadChanges += 1 }
+            }
+            // The native monitor sees each event just before SwiftUI receives
+            // it. Sampling there exposes the preceding frame's live value.
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { event in
+                guard event.window === owner && event.eventNumber == 14 else { return event }
+                samples.append(sample())
+                times.append(ProcessInfo.processInfo.systemUptime)
+                if model.preferences.appearance.homeColors != storedBefore { changedStoredValueWhileHeld = true }
+                if event.type == .leftMouseUp { didRelease = true }
+                return event
+            }
+            defer { observer.cancel(); if let monitor { NSEvent.removeMonitor(monitor) } }
+            func post(_ type: NSEvent.EventType, _ point: CGPoint) throws {
+                guard let event = NSEvent.mouseEvent(with: type, location: host.convert(point, to: nil),
+                                                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: owner.windowNumber, context: nil, eventNumber: 14,
+                                                    clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else {
+                    throw TestFailure(description: "A native color drag requires a pointer event")
+                }
+                NSApp.postEvent(event, atStart: false)
+            }
+            try post(.leftMouseDown, start)
+            for step in 1...24 {
+                let t = CGFloat(step) / 24
+                try post(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
+            }
+            try post(.leftMouseUp, end)
+            try await wait("The native \(name) drag delivers release and commits its final value") {
+                didRelease && model.displayedHomeColors == model.preferences.appearance.homeColors
+            }
+            let elapsed = ((times.last ?? 0) - (times.first ?? 0)) * 1_000
+            print("Color drag \(name): samples=\(samples.count), distinct=\(Set(samples).count), broad=\(broadChanges), elapsed_ms=\(String(format: "%.1f", elapsed)), final=\(sample()), wrote_while_held=\(changedStoredValueWhileHeld)")
+            try require(!changedStoredValueWhileHeld && Set(samples).count >= 4 && samples.last == sample(),
+                        "A drag must preview intermediate values live without writing preferences until release; release preserves the last preview")
+            return DragMeasurement(contents: samples, broadChanges: broadChanges)
+        }
+        func popupProbe(_ name: String) -> (NSView, NSWindow)? {
+            for candidate in NSApp.windows + (window.childWindows ?? []) where candidate.isVisible && candidate !== window {
+                if let content = candidate.contentView, let probe = layoutView(name, in: content) {
+                    return (probe, candidate)
+                }
+            }
+            return nil
+        }
+        func popupWindow() async throws -> NSWindow {
+            try await wait("Clicking a color chip opens a separate compact native popover") {
+                popupProbe("home-color-editor") != nil
+            }
+            guard let (probe, popup) = popupProbe("home-color-editor") else {
+                throw TestFailure(description: "Missing floating native color panel")
+            }
+            try require((280...295).contains(probe.bounds.width) && (220...258).contains(probe.bounds.height),
+                        "The compact panel must be close to 294 by 248 points with only picker controls; got \(probe.bounds.size)")
+            let screenRect = popup.convertToScreen(probe.convert(probe.bounds, to: nil))
+            if let screen = popup.screen ?? window.screen {
+                try require(screen.visibleFrame.insetBy(dx: -2, dy: -2).contains(screenRect),
+                            "The popover contents must fit on screen in compact Settings")
+            }
+            try require(popup.contentView.flatMap { layoutView("home-color-adjust-brightness", in: $0) } == nil,
+                        "Global adjustments must remain in the owner pane, not in the popover")
+            return popup
+        }
+        func popupTap(_ name: String, x: CGFloat = 0.5, y: CGFloat = 0.5) async throws {
+            try await wait("Visible color panel control required: \(name)") { popupProbe(name) != nil }
+            guard let (probe, popup) = popupProbe(name), let content = popup.contentView else {
+                throw TestFailure(description: "Missing popover control: \(name)")
+            }
+            let frame = probe.convert(probe.bounds, to: content)
+            try click(CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y), in: content, window: popup)
+            try await Task.sleep(for: .milliseconds(110))
+        }
+        func keyboardTarget() -> NSWindow { NSApp.keyWindow ?? window }
+        func typeHex(_ text: String) async throws {
+            try await popupTap("home-color-hex")
+            try await wait("HEX in the floating panel must be a native editable field") { keyboardTarget().firstResponder is NSTextView }
+            try await key(keyboardTarget(), code: 0, text: "a", flags: .command)
+            for character in text { try await key(keyboardTarget(), code: 0, text: String(character), flags: []) }
+        }
+        func hex(_ text: String, resulting value: UInt32, keyPath: KeyPath<HomeBackgroundColors, UInt32>) async throws {
+            try await typeHex(text)
+            try await key(keyboardTarget(), code: 36, text: "\r", flags: [])
+            try await wait("The floating color picker must accept the HEX edit") {
+                model.displayedHomeColors[keyPath: keyPath] == value
+            }
+        }
+        func dismissColorWithEscape() async throws {
+            try await key(keyboardTarget(), code: 53, text: "\u{1b}", flags: [])
+            try await wait("Escape must dismiss just the color popover") {
+                popupProbe("home-color-editor") == nil && window.isVisible
+            }
+        }
+        try await tap("settings-search-field")
+        for character in "custom color" { try await key(window, code: 0, text: String(character), flags: []) }
+        try await key(window, code: 36, text: "\r", flags: [])
+        try await wait("Settings search must dismiss before clicking the underlying Appearance pane") {
+            layoutView("settings-search-results", in: host) == nil
+        }
+        try await tap("home-color-mode-solid")
+        try await wait("The actual Appearance pane selects the solid mode") {
+            model.preferences.appearance.homeColors.mode == .solid &&
+            layoutView("home-color-adjust-brightness", in: host) != nil
+        }
+        try require(layoutView("home-color-sv", in: host) == nil && popupProbe("home-color-editor") == nil,
+                    "Selecting the custom mode must leave the SV panel closed and outside the Settings pane")
+        try require(layoutView("home-color-adjust-contrast", in: host) == nil, "Gradient contrast must not appear in solid mode")
+        if CommandLine.arguments.contains("--home-color-render") {
+            NSApp.activate(ignoringOtherApps: true)
+            try await focus(window)
+            try await Task.sleep(for: .milliseconds(140))
+        }
+        if CommandLine.arguments.contains("--home-color-focus-render") {
+            _ = try await target("home-color-adjust-saturation")
+            guard let slider = layoutView("home-color-adjust-saturation", in: host) else {
+                throw TestFailure(description: "Visible saturation slider required")
+            }
+            try await verifyColorSliderFocusRender(slider, window: window, model: model)
+            return
+        }
+        try await tap("home-color-endpoint-solid")
+        _ = try await popupWindow()
+        if CommandLine.arguments.contains("--home-color-render") {
+            try await popupTap("home-color-swatch-3")
+            try await Task.sleep(for: .milliseconds(700))
+            guard let (hue, panel) = popupProbe("home-color-hue") else { throw TestFailure(description: "Visible hue rail required") }
+            try await traceColorRender("hue", control: hue, window: panel, captureOwner: window, useWhiteMarker: true)
+            guard let (plane, _) = popupProbe("home-color-sv") else { throw TestFailure(description: "Visible SV plane required") }
+            try await traceColorRender("SV", control: plane, window: panel, captureOwner: window, useWhiteMarker: true)
+            try await dismissColorWithEscape()
+            try await tap("home-color-mode-gradient")
+            var trial = model.displayedHomeColors
+            trial.start = 0x171938
+            trial.end = 0xF8EDC1
+            trial.direction = .horizontal
+            model.previewHomeColors(trial)
+            model.commitHomeColors()
+            _ = try await target("home-color-adjust-contrast")
+            guard let contrast = layoutView("home-color-adjust-contrast", in: host) else { throw TestFailure(description: "Visible contrast slider required") }
+            let tile = layoutView("home-color-mode-gradient", in: host)
+            try await traceColorRender("contrast", control: contrast, window: window, captureOwner: window, useWhiteMarker: true, preview: tile)
+            return
+        }
+        try await hex("aB3", resulting: 0xAABB33, keyPath: \.solid)
+        try await hex("xyz", resulting: 0xAABB33, keyPath: \.solid)
+        try await wait("Invalid HEX gives feedback and keeps the saved RGB") {
+            popupProbe("home-color-invalid") != nil && model.preferences.appearance.homeColors.solid == 0xAABB33
+        }
+        try await popupTap("home-color-swatch-2")
+        try await wait("A swatch writes its exact original value") { model.displayedHomeColors.solid == 0x16C784 }
+        let beforeSV = model.displayedHomeColors.solid
+        guard let (plane, planeWindow) = popupProbe("home-color-sv"), let planeHost = planeWindow.contentView else {
+            throw TestFailure(description: "Native popup SV field required for input profiling")
+        }
+        let planeBounds = plane.convert(plane.bounds, to: planeHost)
+        let planeDrag = try await nativeDrag("HSV plane", in: planeWindow, host: planeHost,
+                                             from: CGPoint(x: planeBounds.minX + planeBounds.width * 0.12,
+                                                           y: planeBounds.minY + planeBounds.height * 0.74),
+                                             to: CGPoint(x: planeBounds.minX + planeBounds.width * 0.56,
+                                                         y: planeBounds.minY + planeBounds.height * 0.49),
+                                             sample: { Int(model.displayedHomeColors.solid) })
+        try await wait("The native SV field picks a different original color") { model.displayedHomeColors.solid != beforeSV }
+        let afterSV = model.displayedHomeColors.solid
+        try await key(keyboardTarget(), code: 124, text: "\u{f703}", flags: .shift)
+        try await wait("The focused SV handle is keyboard-adjustable") { model.displayedHomeColors.solid != afterSV }
+        let finalSolid = model.displayedHomeColors.solid
+        try await typeHex("abc")
+        try await dismissColorWithEscape()
+        try require(model.preferences.appearance.homeColors.solid == finalSolid,
+                    "Escape must discard a pending short HEX without overwriting the saved color")
+        try await wait("The owner window regains native keyboard focus after closing the popover") { NSApp.keyWindow === window }
+        try await Task.sleep(for: .milliseconds(120))
+        try await key(window, code: 49, text: " ", flags: [])
+        _ = try await popupWindow()
+        try await popupTap("home-color-hex")
+        try await wait("Keyboard reopening must show the stored endpoint HEX") {
+            (keyboardTarget().firstResponder as? NSTextView)?.string == String(format: "%06X", finalSolid)
+        }
+        try await typeHex("123")
+        try await tap("settings-search-field")
+        try await wait("An outside click must dismiss the popover without applying a pending short HEX") {
+            popupProbe("home-color-editor") == nil && model.preferences.appearance.homeColors.solid == finalSolid
+        }
+        try await tap("home-color-adjust-brightness", x: 0.78)
+        try await wait("Brightness has a live effect but keeps the original HEX") {
+            model.displayedHomeColors.resolvedSolid != finalSolid && model.displayedHomeColors.solid == finalSolid
+        }
+        try await tap("home-color-adjust-saturation", x: 0.20)
+        try await wait("Saturation can also be adjusted in solid mode") { model.displayedHomeColors.saturation < 0 }
+        try await tap("home-color-mode-gradient")
+        try await tap("home-color-endpoint-start")
+        _ = try await popupWindow()
+        try await hex("#112233", resulting: 0x112233, keyPath: \.start)
+        try await dismissColorWithEscape()
+        try await tap("home-color-endpoint-end")
+        _ = try await popupWindow()
+        try await hex("BBDDEE", resulting: 0xBBDDEE, keyPath: \.end)
+        try await dismissColorWithEscape()
+        try require(model.displayedHomeColors.start == 0x112233, "Editing the end must not overwrite the start")
+        try await wait("Submitting valid HEX must release the native field editor") { !(window.firstResponder is NSTextView) }
+        let contrastStart = try await target("home-color-adjust-contrast", x: 0.5)
+        let contrastEnd = try await target("home-color-adjust-contrast", x: 0.20)
+        let contrastDrag = try await nativeDrag("gradient contrast", in: window, host: host, from: contrastStart, to: contrastEnd,
+                                                sample: { model.displayedHomeColors.contrast })
+        try await wait("Dragging endpoint contrast changes the active gradient") { model.displayedHomeColors.contrast < 0 }
+        let draggedContrast = model.displayedHomeColors.contrast
+        try await key(window, code: 124, text: "\u{f703}", flags: [])
+        try await wait("A focused slider must still move exactly one percentage point with the right arrow") {
+            model.displayedHomeColors.contrast == draggedContrast + 1
+        }
+        try await tap("home-color-reset")
+        try await wait("Reset clears adjustments but does not overwrite original colors") {
+            let value = model.preferences.appearance.homeColors
+            return !value.hasAdjustments && value.solid == finalSolid && value.start == 0x112233 && value.end == 0xBBDDEE
+        }
+        try await tap("home-color-mode-solid")
+        try await wait("Returning to solid retains its independent edited HEX") {
+            model.displayedHomeColors.mode == .solid && model.displayedHomeColors.solid == finalSolid
+        }
+        try require(planeDrag.broadChanges <= 2 && contrastDrag.broadChanges <= 2,
+                    "Live color drafts must not invalidate browser and Settings roots at pointer frequency (HSV: \(planeDrag.broadChanges); contrast: \(contrastDrag.broadChanges))")
+        print("PASS: compact separate native popover, short/long/invalid HEX, swatches, keyboard/reopen, Escape/outside cancellation, inline adjustments and reset")
+    }
+
+    @MainActor private static func verifyColorSliderFocusRender(_ slider: NSView, window: NSWindow, model: BrowserModel) async throws {
+        let bounds = slider.convert(slider.bounds, to: nil)
+        let screen = window.convertToScreen(bounds)
+        let area = CGRect(x: screen.minX - window.frame.minX,
+                          y: window.frame.maxY - screen.maxY - 6,
+                          width: screen.width, height: screen.height + 12)
+        let (stream, recorder) = try await HomeColorRenderTrace.start(window: window, markerRow: nil,
+                                                                      previewPatch: nil, label: "slider-focus", focusArea: area)
+        func maximumAccent(since start: Double) -> Int {
+            recorder.read().filter { $0.time >= start }.compactMap(\.accentPixels).max() ?? 0
+        }
+        let clock = CMClockGetHostTimeClock()
+        func time() -> Double { CMClockGetTime(clock).seconds }
+        func post(_ type: NSEvent.EventType, x: Double) throws {
+            guard let event = NSEvent.mouseEvent(with: type,
+                                                location: CGPoint(x: bounds.minX + bounds.width * x, y: bounds.midY),
+                                                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 81, clickCount: 1,
+                                                pressure: type == .leftMouseUp ? 0 : 1) else {
+                throw TestFailure(description: "Cannot post a native focus pointer event")
+            }
+            NSApp.postEvent(event, atStart: false)
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let idle = maximumAccent(since: 0)
+        try require(!recorder.read().isEmpty, "Focus rendering needs live compositor frames from Settings")
+        let click = time()
+        try post(.leftMouseDown, x: 0.26)
+        try await Task.sleep(for: .milliseconds(160))
+        try post(.leftMouseUp, x: 0.26)
+        try await wait("A direct track click updates the native slider") { model.displayedHomeColors.saturation < -25 }
+        try await Task.sleep(for: .milliseconds(300))
+        let clicked = maximumAccent(since: click)
+        let drag = time()
+        try post(.leftMouseDown, x: 0.26)
+        for step in 1...12 {
+            try post(.leftMouseDragged, x: 0.26 + Double(step) * 0.44 / 12)
+            try await Task.sleep(for: .milliseconds(18))
+        }
+        try post(.leftMouseUp, x: 0.70)
+        try await wait("Dragging the native slider changes and commits its value") {
+            model.displayedHomeColors.saturation > 20 && model.displayedHomeColors == model.preferences.appearance.homeColors
+        }
+        try await Task.sleep(for: .milliseconds(260))
+        let dragged = maximumAccent(since: drag)
+        let previous = model.displayedHomeColors.saturation
+        let keyboard = time()
+        try await key(window, code: 124, text: "\u{f703}", flags: [])
+        try await wait("Keyboard input remains an exact one-percentage-point step") { model.displayedHomeColors.saturation == previous + 1 }
+        try await Task.sleep(for: .milliseconds(260))
+        let keyboardFocus = maximumAccent(since: keyboard)
+        let backToPointer = time()
+        try post(.leftMouseDown, x: 0.38)
+        try await Task.sleep(for: .milliseconds(140))
+        try post(.leftMouseUp, x: 0.38)
+        try await wait("A pointer click takes over after keyboard adjustment") { model.displayedHomeColors.saturation < -15 }
+        try await Task.sleep(for: .milliseconds(240))
+        let pointerSettled = maximumAccent(since: backToPointer + 0.08)
+        try await stream.stopCapture()
+        print("FOCUS RENDER idle=\(idle) click=\(clicked) drag=\(dragged) keyboard=\(keyboardFocus) pointerAgain=\(pointerSettled)")
+        try require(clicked <= idle + 10 && dragged <= idle + 10 && pointerSettled <= idle + 10,
+                    "Pointer track clicks and held drags must not paint a colored slider focus halo (idle \(idle), clicked \(clicked), dragged \(dragged), after keyboard \(pointerSettled))")
+        try require(keyboardFocus > idle + 25, "Keyboard adjustment must retain a visually clear focus indicator")
+    }
+
+    @MainActor private static func traceColorRender(_ label: String, control: NSView, window: NSWindow,
+                                                   captureOwner: NSWindow, useWhiteMarker: Bool, preview: NSView? = nil) async throws {
+        let windowBounds = control.convert(control.bounds, to: nil)
+        func topOrigin(_ view: NSView) -> CGRect {
+            let screen = view.window?.convertToScreen(view.convert(view.bounds, to: nil)) ?? .zero
+            return CGRect(x: screen.minX - captureOwner.frame.minX, y: captureOwner.frame.maxY - screen.maxY,
+                          width: screen.width, height: screen.height)
+        }
+        let track = topOrigin(control)
+        var patch: CGRect?
+        if let preview {
+            let tile = topOrigin(preview)
+            if tile.minY + 20 > 0 {
+                patch = CGRect(x: tile.minX + tile.width * 0.14, y: tile.minY + 16, width: 8, height: 8)
+            }
+        }
+        let (stream, recorder) = try await HomeColorRenderTrace.start(window: captureOwner, markerRow: useWhiteMarker ? track : nil,
+                                                                      previewPatch: patch, label: label)
+        try await Task.sleep(for: .milliseconds(290))
+        let clock = CMClockGetHostTimeClock()
+        struct Input {
+            let time: Double
+            let x: Double
+        }
+        func post(_ eventType: NSEvent.EventType, x: Double) throws -> Input {
+            let point = CGPoint(x: windowBounds.minX + windowBounds.width * x, y: windowBounds.midY)
+            guard let event = NSEvent.mouseEvent(with: eventType, location: point, modifierFlags: [],
+                                                timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 73,
+                                                clickCount: 1, pressure: eventType == .leftMouseUp ? 0 : 1) else {
+                throw TestFailure(description: "Cannot post a native fixture pointer event")
+            }
+            let time = CMClockGetTime(clock).seconds
+            NSApp.postEvent(event, atStart: false)
+            return Input(time: time, x: track.minX + track.width * x)
+        }
+        var inputs = [try post(.leftMouseDown, x: 0.28)]
+        for x in [0.74, 0.35, 0.82, 0.42] {
+            try await Task.sleep(for: .milliseconds(235))
+            inputs.append(try post(.leftMouseDragged, x: x))
+        }
+        try await Task.sleep(for: .milliseconds(235))
+        let rampStart = CMClockGetTime(clock).seconds
+        var ramp: [Input] = []
+        for i in 0...42 {
+            ramp.append(try post(.leftMouseDragged, x: 0.42 + Double(i) * 0.38 / 42))
+            try await Task.sleep(for: .milliseconds(12))
+        }
+        let release = try post(.leftMouseUp, x: 0.80)
+        try await Task.sleep(for: .milliseconds(450))
+        try await stream.stopCapture()
+        let frames = recorder.read()
+        try require(frames.count >= 8, "\(label) failed to receive compositor frames for the fixture window")
+        print("RENDER \(label) frames=\(frames.count), marker=\(frames.compactMap(\.whiteX).count), pixels=\(frames.compactMap(\.light).count), track=\(track)")
+        for i in inputs.indices {
+            let input = inputs[i]
+            let until = i + 1 < inputs.count ? inputs[i + 1].time : rampStart
+            let segment = frames.filter { $0.time >= input.time && $0.time < until }
+            let settled = segment.last
+            let match = segment.first { frame in
+                if useWhiteMarker, let x = frame.whiteX { return abs(x - input.x) < 5 }
+                if let at = frame.light, let goal = settled?.light { return abs(at - goal) < 2.5 }
+                return false
+            }
+            let preview = segment.first { frame in
+                if let at = frame.light, let goal = settled?.light { return abs(at - goal) < 2.5 }
+                return false
+            }
+            print("RENDER \(label) step=\(i) target=\(Int(input.x)) frames=\(segment.count) first_ms=\(HomeColorRenderTrace.milliseconds(segment.first.map { $0.time - input.time })) settled_ms=\(HomeColorRenderTrace.milliseconds(match.map { $0.time - input.time })) preview_ms=\(HomeColorRenderTrace.milliseconds(preview.map { $0.time - input.time })) tail_x=\(settled?.whiteX.map { Int($0) } ?? -1) tail_l=\(settled?.light ?? -1)")
+        }
+        if label == "hue" || label == "SV" {
+            let first = inputs[0]
+            let settledOnPress = frames.first { frame in
+                guard first.time <= frame.time, frame.time < inputs[1].time, let marker = frame.whiteX else { return false }
+                return abs(marker - first.x) < 5
+            }
+            try require(settledOnPress.map { $0.time - first.time < 0.16 } == true,
+                        "\(label) marker must follow a held pointer without waiting for a position spring")
+        }
+        let renderedRamp = frames.filter { $0.time >= rampStart && $0.time <= release.time }
+        let errors = renderedRamp.compactMap { frame -> Double? in
+            guard let x = frame.whiteX, let target = ramp.last(where: { $0.time <= frame.time }) else { return nil }
+            return abs(x - target.x)
+        }
+        let gaps = zip(renderedRamp, renderedRamp.dropFirst()).map { $1.time - $0.time }
+        let inputGaps = zip(ramp, ramp.dropFirst()).map { $1.time - $0.time }
+        print("RENDER \(label) rampMs=\(HomeColorRenderTrace.milliseconds(release.time-rampStart)) input_p50_ms=\(HomeColorRenderTrace.milliseconds(HomeColorRenderTrace.quantile(inputGaps, 0.50))) input_p95_ms=\(HomeColorRenderTrace.milliseconds(HomeColorRenderTrace.quantile(inputGaps, 0.95))) rampFrames=\(renderedRamp.count) p95_error_pt=\(HomeColorRenderTrace.quantile(errors, 0.95) ?? -1) p95_frame_gap_ms=\(HomeColorRenderTrace.milliseconds(HomeColorRenderTrace.quantile(gaps, 0.95)))")
     }
 
     @MainActor private static func layoutFrame(_ name: String, in host: NSView) -> CGRect? {
+        layoutView(name, in: host).map { $0.convert($0.bounds, to: host) }
+    }
+
+    @MainActor private static func layoutView(_ name: String, in host: NSView) -> NSView? {
         let identifier = NSUserInterfaceItemIdentifier("aer-layout-" + name)
         func find(in view: NSView) -> NSView? {
             if view.identifier == identifier { return view }
             return view.subviews.lazy.compactMap { find(in: $0) }.first
         }
-        return find(in: host).map { $0.convert($0.bounds, to: host) }
+        return find(in: host)
     }
 
     @MainActor private static func verifySearchDismissal(in window: NSWindow, host: NSView) async throws {
@@ -274,9 +774,15 @@ import Darwin
         }
         let point = NSPoint(x: field.midX, y: field.midY)
         try click(point, in: host, window: window)
-        try await wait("Clicking Settings search focuses its editor") { window.firstResponder is NSTextView }
+        try await wait("Clicking Settings search focuses its own editor") {
+            guard let editor = window.firstResponder as? NSTextView else { return false }
+            return !((editor.delegate as AnyObject?) is AerTextField)
+        }
         try await key(window, code: 13, text: "w", flags: [])
-        try await wait("Typing shows Settings search results") { layoutFrame("settings-search-results", in: host) != nil }
+        try await wait("Settings search results appear to the right of the sidebar search field") {
+            guard let results = layoutFrame("settings-search-results", in: host) else { return false }
+            return results.minX > field.maxX
+        }
         try click(point, in: host, window: window)
         try await Task.sleep(for: .milliseconds(80))
         try require(layoutFrame("settings-search-results", in: host) != nil, "Clicking in search must preserve its results")
@@ -320,6 +826,24 @@ import Darwin
             try await wait("A custom wallpaper preview must not block the glass intensity slider") {
                 model.preferences.appearance.glassStrength != previousStrength
             }
+
+            var positions: [(slider: CGFloat, toggle: CGFloat)] = []
+            for strength in [5, 0, 5] {
+                var preferences = model.preferences
+                preferences.appearance.glassStrength = strength
+                model.updatePreferences(preferences)
+                try await Task.sleep(for: .milliseconds(350))
+                settingsHost.layoutSubtreeIfNeeded()
+                guard let slider = layoutFrame("settings-glass-strength", in: settingsHost),
+                      let toggle = layoutFrame("settings-settings-glass", in: settingsHost) else {
+                    throw TestFailure(description: "Glass controls must stay visible at \(strength)%")
+                }
+                positions.append((slider.midY, toggle.midY))
+            }
+            let initial = positions[0]
+            try require(positions.dropFirst().allSatisfy {
+                abs($0.slider - initial.slider) < 1 && abs($0.toggle - initial.toggle) < 1
+            }, "Crossing 0% must keep the glass controls at the same height: \(positions)")
         }
     }
 
@@ -353,7 +877,7 @@ import Darwin
     }
 
     @MainActor private static func verifyCreateSpaceFromSettings(in window: NSWindow, host: NSView,
-                                                                owner: NSWindow, model: BrowserModel) async throws {
+                                                                model: BrowserModel) async throws {
         try await wait("Settings search is available") { layoutFrame("settings-search-field", in: host) != nil }
         guard let search = layoutFrame("settings-search-field", in: host) else {
             throw TestFailure(description: "Settings search bounds required")
@@ -374,12 +898,10 @@ import Darwin
         let originalPages = model.pages
         let originalPageID = model.activeID
         try click(NSPoint(x: button.midX, y: button.midY), in: host, window: window)
-        try await wait("Create Space opens a sheet over the owning browser") {
-            let settingsClosed = window === owner ? !model.isSettingsTabSelected : !window.isVisible
-            return settingsClosed && model.panel == .createSpace && owner.attachedSheet != nil
-        }
-        model.panel = nil
-        try await wait("Cancel closes the space creator") { owner.attachedSheet == nil }
+        try await wait("Create Space opens a sheet in Settings") { window.attachedSheet != nil }
+        guard let sheet = window.attachedSheet else { throw TestFailure(description: "Space editor sheet required") }
+        try await key(sheet, code: 53, text: "\u{1b}", flags: [])
+        try await wait("Cancel closes the space editor without leaving Settings") { window.attachedSheet == nil && window.isVisible }
         try require(!model.hasCustomSpaces && model.pages == originalPages && model.activeID == originalPageID,
                     "Cancelling the space creator must preserve the owner's tabs")
     }
@@ -530,7 +1052,7 @@ import Darwin
         }
         regular.updatePreferences(panelPreferences)
         let spaceSettings = try await openSettings(delegate, model: regular, owner: browser)
-        try await verifyCreateSpaceFromSettings(in: spaceSettings, host: try host(spaceSettings), owner: browser, model: regular)
+        try await verifyCreateSpaceFromSettings(in: spaceSettings, host: try host(spaceSettings), model: regular)
         let importSettings = try await openSettings(delegate, model: regular, owner: browser)
         let pagesBeforeImport = regular.pages
         let pageBeforeImport = regular.activeID

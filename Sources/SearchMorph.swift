@@ -1,4 +1,16 @@
+import AppKit
 import SwiftUI
+
+enum ToolbarAddressMetrics {
+    static let fontSize: CGFloat = 13
+    static let leading: CGFloat = 36
+    static let trailing: CGFloat = 12
+
+    static func idealWidth(_ address: String) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: fontSize)
+        return ceil((address as NSString).size(withAttributes: [.font: font]).width) + leading + trailing
+    }
+}
 
 enum SearchSiteLabel {
     static func host(for address: String?) -> String? {
@@ -44,6 +56,9 @@ struct SearchMorph<Content: View>: View, Animatable {
     var collapsedShift: CGFloat = 0
     var expandedShift: CGFloat = 0
     var siteInformationControl: AnyView? = nil
+    var showsPointerFeedback = true
+    var collapsedAddress: String? = nil
+    var collapsedAddressWidth: CGFloat? = nil
     let open: () -> Void
     let content: Content
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -61,20 +76,30 @@ struct SearchMorph<Content: View>: View, Animatable {
 
     var body: some View {
         let p = min(1, max(0, progress))
-        let showsCollapsedIcon = siteHost == nil || siteIsUnsecured || siteInformationControl != nil
-        let collapsedWidth: CGFloat = loading ? 44 : 154
+        let hasAddress = collapsedAddress != nil
+        let showsCollapsedIcon = hasAddress || siteHost == nil || siteIsUnsecured || siteInformationControl != nil
+        let collapsedWidth = collapsedAddressWidth ?? (loading ? 44 : 154)
         let width = collapsedWidth + (expandedWidth - collapsedWidth) * p
         let height = 36 + 28 * p
         let centerY = collapsedCenterY + (expandedCenterY - collapsedCenterY) * p
         let centerX = canvasWidth / 2 + collapsedShift + (expandedShift - collapsedShift) * p
         let textOpacity = min(1, max(0, (p - 0.10) / 0.45))
-        let iconInset: CGFloat = loading ? 22 : 26
+        let iconInset: CGFloat = hasAddress ? 20 : (loading ? 22 : 26)
         let iconX = centerX - width / 2 + iconInset + (29.5 - iconInset) * p
+        let iconSize = 17 + 5 * p
+        let collapsedLabelWidth = collapsedWidth - (hasAddress ? ToolbarAddressMetrics.leading + ToolbarAddressMetrics.trailing :
+                                                    (showsCollapsedIcon ? 52 : 24))
+        let collapsedLabelShift = hasAddress ? (ToolbarAddressMetrics.leading - ToolbarAddressMetrics.trailing) / 2 :
+            (showsCollapsedIcon ? 14 : 0)
         let pageProgress = loadingProgress.isFinite ? min(1, max(0, loadingProgress)) : 0
         let progressValue = AerL10n.format("%d percent", Int(pageProgress * 100))
         let siteHint = siteHost.map {
             siteIsUnsecured ? "\($0) · \(AerL10n.string("Unsecured connection (HTTP)"))" : $0
         }
+
+        let addressHint = collapsedAddress.map {
+            siteIsUnsecured ? "\($0) · \(AerL10n.string("Unsecured connection (HTTP)"))" : $0
+        } ?? siteHint
 
         ZStack(alignment: .topLeading) {
             let shell = RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -86,13 +111,18 @@ struct SearchMorph<Content: View>: View, Animatable {
                 .shadow(color: palette.shadow.opacity(subtleOutline || usesNativeGlass ? 0 : (expanded ? 1.5 : 1)),
                         radius: 5 + 13 * p, x: 0, y: 2 + 6 * p)
                 .frame(width: width, height: height)
+                .allowsHitTesting(false)
+                .overlay {
+                    if showsPointerFeedback {
+                        AerPointerSurface(shape: .roundedRectangle(cornerRadius: 18))
+                    }
+                }
                 .background {
                     #if AER_LAYOUT_TESTING
                     SearchMorphLayoutProbe(name: "search-shell")
                     #endif
                 }
                 .position(x: centerX, y: centerY)
-                .allowsHitTesting(false)
 
             content
                 .frame(width: expandedWidth, height: 64)
@@ -106,7 +136,7 @@ struct SearchMorph<Content: View>: View, Animatable {
 
             if loading {
                 SearchLoadingCue(progress: pageProgress, color: palette.accent)
-                    .frame(width: 17 + 5 * p, height: 17 + 5 * p)
+                    .frame(width: iconSize, height: iconSize)
                     .background {
                         #if AER_LAYOUT_TESTING
                         SearchMorphLayoutProbe(name: "search-loading-cue")
@@ -121,9 +151,9 @@ struct SearchMorph<Content: View>: View, Animatable {
                     .transition(.identity)
             } else {
                 AerIcon(.search)
-                    .frame(width: 17 + 5 * p, height: 17 + 5 * p)
+                    .frame(width: iconSize, height: iconSize)
                     .foregroundStyle(focused && expanded ? palette.accent : palette.subtle)
-                    .opacity(expanded || siteHost == nil ? 1 : 0)
+                    .opacity(expanded || siteHost == nil || (hasAddress && siteInformationControl == nil && !siteIsUnsecured) ? 1 : 0)
                     .position(x: iconX, y: centerY)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -139,29 +169,29 @@ struct SearchMorph<Content: View>: View, Animatable {
                     .accessibilityHidden(true)
             }
 
-            Text(siteHost ?? AerText.search)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(palette.ink)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(width: max(0, collapsedWidth - (showsCollapsedIcon ? 52 : 24)))
-            .opacity(loading ? 0 : max(0, 1 - p * 4))
-            .position(x: centerX + (showsCollapsedIcon ? 14 : 0), y: centerY)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            Text(verbatim: collapsedAddress ?? siteHost ?? AerText.search)
+                .font(.system(size: ToolbarAddressMetrics.fontSize, weight: hasAddress ? .regular : .medium))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(width: max(0, collapsedLabelWidth), alignment: hasAddress ? .leading : .center)
+                .opacity(loading && !hasAddress ? 0 : max(0, 1 - p * 4))
+                .position(x: centerX + collapsedLabelShift, y: centerY)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             Button(action: open) {
                 RoundedRectangle(cornerRadius: 18).fill(Color.clear)
                     .frame(width: width, height: height)
                     .contentShape(RoundedRectangle(cornerRadius: 18))
             }
-            .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 18, pressScale: 1, hitCornerRadius: 18))
+            .buttonStyle(.plain)
             .position(x: centerX, y: centerY)
             .allowsHitTesting(!expanded)
             .accessibilityHidden(expanded)
             .accessibilityLabel(AerL10n.string("Open address and search"))
-            .accessibilityValue(loading ? AerL10n.string("Loading page") + ", " + progressValue : (siteHint ?? ""))
-            .help(siteHint ?? AerL10n.string("Address and search"))
+            .accessibilityValue(loading ? AerL10n.string("Loading page") + ", " + progressValue : (addressHint ?? ""))
+            .help(addressHint ?? AerL10n.string("Address and search"))
 
             if let siteInformationControl, !loading, !expanded {
                 siteInformationControl.position(x: iconX, y: centerY)

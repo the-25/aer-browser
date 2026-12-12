@@ -52,18 +52,21 @@ import SwiftUI
 }
 
 @MainActor struct BookmarksButton: View {
+    @Environment(\.toolbarDockActionGate) private var canAct
+    @Environment(\.toolbarDockPaintOpacity) private var dockPaint
     @ObservedObject var model: BrowserModel
     let palette: AerPalette
     @Binding var presented: Bool
+    var controlWidth: CGFloat = 32
 
     var body: some View {
-        Button { model.toggleBookmarksPanel($presented) } label: {
+        Button { if canAct?() != false { model.toggleBookmarksPanel($presented) } } label: {
             Image(systemName: "bookmark")
                 .font(.system(size: 17, weight: .regular))
-                .frame(width: 32, height: 32).contentShape(Rectangle())
+                .frame(width: controlWidth, height: 32).contentShape(Rectangle())
         }
-        .buttonStyle(AerControlButtonStyle(palette: palette, selected: presented))
-        .foregroundStyle(presented ? palette.accent : palette.subtle)
+        .aerInteractive(selection: presented ? palette.accent : nil)
+        .foregroundStyle((presented ? palette.accent : palette.subtle).opacity(dockPaint))
         .help(AerL10n.string("Bookmarks"))
         .accessibilityLabel(AerL10n.string("Bookmarks"))
         .accessibilityIdentifier("aer-bookmarks")

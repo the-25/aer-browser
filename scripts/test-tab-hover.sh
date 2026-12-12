@@ -21,7 +21,7 @@ if [[ "$AER_HOVER_MODE" != --run-only ]]; then
         Sources/CoreStore.swift Sources/AddressResolver.swift Sources/SplitLayout.swift Sources/Downloads.swift Sources/DownloadRecovery.swift \
         Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/AddressField.swift \
         Sources/Theme.swift Sources/AerIcon.swift Sources/SearchMorph.swift Sources/CopyLinkButton.swift \
-        Sources/ToolbarMenu.swift Sources/TabsDrawer.swift Sources/PinnedTabsResize.swift Sources/TabStrip.swift Sources/SplitPlacement.swift \
+        Sources/AerGlowButtonStyle.swift Sources/ToolbarMenu.swift Sources/TabsDrawer.swift Sources/PinnedTabsResize.swift Sources/TabStrip.swift Sources/SplitPlacement.swift \
         Sources/TabDrag.swift Sources/TabsPopupLayout.swift Sources/PinnedHeaderLayout.swift Sources/KeyboardShortcuts.swift \
         Sources/WelcomeView.swift Sources/BrowserImportSources.swift Sources/BrowserImportView.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift \
         Sources/DownloadsView.swift Sources/DownloadShelf.swift Sources/PageZoomControl.swift Sources/DefaultBrowser.swift \

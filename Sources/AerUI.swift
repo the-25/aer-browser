@@ -79,11 +79,15 @@ struct BrowserRootView: View {
     @State private var spaceTransitionToken = 0
     @State private var spaceDirection: CGFloat = 1
     @State private var spaceTabsVisible = true
-    private let spaceColors: [Color] = [.indigo, .blue, .teal, .orange, .pink, .purple]
-    private let spaceSymbols = ["square.stack.3d.up.fill", "house.fill", "briefcase.fill", "book.closed.fill", "heart.fill", "sparkles"]
+    private let spaceColors = SpaceMarkers.colors
+    private let spaceSymbols = SpaceMarkers.symbols
     @State private var selectedResult: String?
     @State private var hoveredResult: String?
     @State private var addressFocused = false
+    @State private var draftHomeInk: HomeInk?
+    @State private var toolbarAddressSlot: CGRect = .zero
+    @State private var toolbarSettledDocking: Bool?
+    @State private var toolbarCompositorRunning = false
     @State private var openSettingsAfterGuide = false
     @State private var sidebarWidthDraft: CGFloat?
     @State private var fieldSessionToken = 0
@@ -98,6 +102,10 @@ struct BrowserRootView: View {
     private var appearance: BrowserAppearance { model.preferences.appearance }
     private var glassStrength: Double { reduceTransparency ? 0 : Double(appearance.glassStrength) / 100 }
     private var usesGlass: Bool { glassStrength > 0 }
+    private var toolbarInteraction: AerToolbarInteraction {
+        AerToolbarInteraction(animates: appearance.interfaceAnimations && !reduceMotion,
+                              opaqueHighlight: reduceTransparency)
+    }
     private static var systemLimitsMotion: Bool {
         let info = ProcessInfo.processInfo
         return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
@@ -128,6 +136,8 @@ struct BrowserRootView: View {
             model.topLevelPages.contains { model.tabPaneCount($0.id) > 1 })
     }
     private var showsTopTabs: Bool { showsTabStrip && appearance.tabLayout == .top }
+    private var canDockToolbar: Bool { showsTabStrip && appearance.tabLayout.hasResizableSidebar }
+    private var docksToolbar: Bool { canDockToolbar && appearance.docksToolbarButtons }
     private var showsBookmarksBar: Bool { appearance.showBookmarksBar && !model.isPrivate && showsHomeItem(.bookmarksBar) }
     private func sidebarWidth(in size: CGSize) -> CGFloat {
         guard showsTabStrip, appearance.tabLayout.isVertical else { return 0 }
@@ -156,14 +166,49 @@ struct BrowserRootView: View {
         HomeBackground.selected(in: model.preferences)
     }
     private var homeArtwork: some View {
-        HomeBackgroundView(background: homeBackground, palette: palette,
-                           dark: (preferredScheme ?? systemScheme) == .dark, customImage: model.customHomeImage,
-                           customColors: appearance.homeColors)
+        Group {
+            if homeBackground.colorMode != .preset {
+                HomeColorPreviewLayer(preview: model.homeColorPreview, stored: appearance.homeColors) {
+                    homeArtworkSurface($0)
+                }
+            } else {
+                homeArtworkSurface(appearance.homeColors)
+            }
+        }
             .id(homeBackground)
             .transition(.opacity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: homeBackground)
             .allowsHitTesting(false)
     }
+    private func homeArtworkSurface(_ colors: HomeBackgroundColors) -> some View {
+        HomeBackgroundView(background: homeBackground, palette: palette,
+                           dark: (preferredScheme ?? systemScheme) == .dark,
+                           customImage: model.customHomeImage, customColors: colors)
+    }
+
+    private struct HomeInk: Equatable {
+        let chrome: ColorScheme?
+        let search: ColorScheme?
+    }
+
+    private func homeInk(_ colors: HomeBackgroundColors) -> HomeInk {
+        let fraction: CGFloat = colors.direction == .vertical ? 0 : colors.direction == .horizontal ? 0.5 : 0.25
+        return HomeInk(chrome: homeBackground.colorScheme(for: colors, at: fraction),
+                       search: homeBackground.colorScheme(for: colors, at: 0.5))
+    }
+
+    private func updateDraftHomeInk(_ draft: HomeBackgroundColors?) {
+        var next: HomeInk?
+        if showsCustomHomeColors, !model.isUtilityTabSelected,
+           let draft, draft.mode == appearance.homeColors.mode {
+            let candidate = homeInk(draft)
+            if candidate != homeInk(appearance.homeColors) { next = candidate }
+        }
+        // Only an actual contrast threshold crossing should wake the whole
+        // chrome; live color rendering stays inside the wallpaper otherwise.
+        if draftHomeInk != next { draftHomeInk = next }
+    }
+
     private var showsCustomHomeImage: Bool {
         model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && homeBackground == .custom && model.customHomeImage != nil
     }
@@ -173,11 +218,8 @@ struct BrowserRootView: View {
     private var showsCustomHomeSurface: Bool { showsCustomHomeImage || showsCustomHomeColors }
     private var chromeScheme: ColorScheme {
         if showsCustomHomeImage { return model.customHomeUsesDarkControls ? .light : .dark }
-        if showsCustomHomeColors {
-            let direction = appearance.homeColors.direction
-            let sample: CGFloat = direction == .vertical ? 0 : direction == .horizontal ? 0.5 : 0.25
-            if let scheme = homeBackground.colorScheme(for: appearance.homeColors, at: sample) { return scheme }
-        }
+        if showsCustomHomeColors,
+           let scheme = draftHomeInk?.chrome ?? homeInk(appearance.homeColors).chrome { return scheme }
         guard let color = siteThemeColor else {
             return preferredScheme ?? systemScheme
         }
@@ -212,7 +254,8 @@ struct BrowserRootView: View {
         showsCustomHomeImage && !model.isUtilityTabSelected && !reduceTransparency
     }
     private var searchScheme: ColorScheme {
-        if showsCustomHomeColors, let scheme = homeBackground.colorScheme(for: appearance.homeColors, at: 0.5) { return scheme }
+        if showsCustomHomeColors,
+           let scheme = draftHomeInk?.search ?? homeInk(appearance.homeColors).search { return scheme }
         return model.isNewPage ? (preferredScheme ?? systemScheme) : chromeScheme
     }
     private var searchPalette: AerPalette {
@@ -229,6 +272,7 @@ struct BrowserRootView: View {
         Color.black.opacity(searchScheme == .dark ? 0.20 : 0.12)
     }
     private var showsField: Bool { !model.isUtilityTabSelected && (model.isNewPage || model.searchExpanded) }
+    private var showsToolbarAddress: Bool { model.persistentToolbarAddress != nil }
     private var suppressesTabHover: Bool {
         model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
         model.preparingWelcome || model.dataImportBusy || siteInformationLocation != nil || showingSpacesMenu ||
@@ -262,6 +306,7 @@ struct BrowserRootView: View {
             let leftTabWidth = appearance.tabLayout == .right ? 0 : width
             let rightTabWidth = appearance.tabLayout == .right ? width : 0
             let contentShift = (leftTabWidth - rightTabWidth) / 2
+            let toolbarAddress = model.persistentToolbarAddress
             let maximumSidebarWidth = TabSidebarWidth.maximum(in: geometry.size.width)
             let contentBounds = CGRect(x: leftTabWidth + pageCardInset, y: headerHeight + pageCardInset,
                                        width: max(0, geometry.size.width - width - pageCardInset * 2),
@@ -278,6 +323,11 @@ struct BrowserRootView: View {
                         sideTabs(width: leftTabWidth, maximumWidth: maximumSidebarWidth, onRight: false)
                         pageSurface
                         sideTabs(width: rightTabWidth, maximumWidth: maximumSidebarWidth, onRight: true)
+                    }
+                }
+                .overlayPreferenceValue(ToolbarDockSlotsKey.self) { anchors in
+                    if canDockToolbar {
+                        GeometryReader { slots in dockableToolbar(anchors, in: slots) }
                     }
                 }
                 if !model.isNewPage {
@@ -333,14 +383,27 @@ struct BrowserRootView: View {
                     loadingProgress: model.progress,
                     siteHost: SearchSiteLabel.host(for: model.currentPageLink),
                     siteIsUnsecured: currentSiteURL?.scheme?.lowercased() == "http",
-                    collapsedShift: navigationShift(in: geometry.size),
+                    collapsedShift: toolbarAddress == nil ? navigationShift(in: geometry.size) : toolbarAddressShift(in: geometry.size),
                     expandedShift: contentShift,
                     siteInformationControl: addressSiteInformation,
+                    showsPointerFeedback: !model.isUtilityTabSelected,
+                    collapsedAddress: toolbarAddress,
+                    collapsedAddressWidth: toolbarAddress.map { toolbarAddressWidth($0, in: geometry.size) },
                     open: model.openSearch,
-                    content: addressEntry
+                    content: Group {
+                        if !model.isUtilityTabSelected { addressEntry }
+                    }
                 )
                 .environment(\.colorScheme, searchScheme)
+                .environment(\.aerToolbarInteraction, toolbarInteraction)
                 .animation(searchFieldAnimation, value: showsField)
+                .transaction(value: showsField) { transaction in
+                    if !movesSearchField {
+                        // Return starts loading and collapses the field in the same update.
+                        transaction.animation = nil
+                        transaction.disablesAnimations = true
+                    }
+                }
                 .opacity(model.isUtilityTabSelected ? 0 : 1)
                 .allowsHitTesting(!model.isUtilityTabSelected)
                 .accessibilityHidden(model.isUtilityTabSelected)
@@ -362,6 +425,11 @@ struct BrowserRootView: View {
             }
             .animation(layoutAnimation, value: appearance.tabLayout)
             .coordinateSpace(name: "aer-tabs")
+            .coordinateSpace(name: "aer-toolbar-address")
+            .onPreferenceChange(ToolbarAddressSlotKey.self) { toolbarAddressSlot = $0 }
+            .onChange(of: canDockToolbar) { _, eligible in
+                if !eligible { toolbarSettledDocking = nil; toolbarCompositorRunning = false }
+            }
             .onPreferenceChange(PaneDragFramesKey.self) { tabDrag.setPaneHandles($0) }
             .onChange(of: model.activeTabID) { _, _ in tabDrag.validateLanding(in: model) }
             .onChange(of: appearance.tabLayout) { _, _ in
@@ -410,6 +478,7 @@ struct BrowserRootView: View {
                         finishing: model.setupSaving, completionError: model.setupError,
                         busy: importSession.busy,
                         importCompleted: importSession.imported,
+                        animatesEntrance: !model.welcomeCanDismiss && appearance.interfaceAnimations && !reduceMotion,
                         finish: { Task { await model.completeSetup() } },
                         dismiss: model.welcomeCanDismiss ? { model.dismissWelcome() } : nil
                     )
@@ -518,8 +587,16 @@ struct BrowserRootView: View {
         Binding(get: { siteDataAlert != nil }, set: { if !$0 { siteDataAlert = nil } })
     }
 
-    private var browserWithObservers: some View {
+    private var browserWithHomeInk: some View {
         browserCanvas
+            .onReceive(model.homeColorPreview.$draft) { updateDraftHomeInk($0) }
+            .onChange(of: model.isUtilityTabSelected || !showsCustomHomeColors) { _, _ in
+                updateDraftHomeInk(model.homeColorPreview.draft)
+            }
+    }
+
+    private var browserWithObservers: some View {
+        browserWithHomeInk
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
         .preferredColorScheme(preferredScheme)
@@ -752,20 +829,38 @@ struct BrowserRootView: View {
         let innerEdge: Alignment = onRight ? .leading : .trailing
         return ZStack(alignment: innerEdge) {
             if width > 0 {
-                TabStrip(model: model, palette: sidePalette, dragState: tabDrag, hoverState: tabHover,
-                         layout: appearance.tabLayout, sidebarWidth: width, strongSidebarInk: sidebarPhotoGlass || sidebarWallpaperGlass > 0,
-                         photoSidebar: sidebarPhotoGlass)
-                    .background {
-                        SidebarCardSurface(palette: sidePalette, dark: scheme == .dark,
-                                           wallpaperGlass: sidebarWallpaperGlass, reduceTransparency: reduceTransparency,
-                                           photoGlass: sidebarPhotoGlass,
-                                           liquidPhotoGlass: appearance.homePhotoSidebarLiquidGlass)
-                            .inspectTabsLayout("tab-sidebar-card")
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 5)
-                            .allowsHitTesting(false)
+                ToolbarSidebarReflow(progress: docksToolbar ? 1 : 0) {
+                    // The same mounted scroll view gets the remaining space.
+                    // The control anchors themselves sit at the fixed edges.
+                    TabStrip(model: model, palette: sidePalette, dragState: tabDrag, hoverState: tabHover,
+                             layout: appearance.tabLayout, sidebarWidth: width, strongSidebarInk: sidebarPhotoGlass || sidebarWallpaperGlass > 0,
+                             photoSidebar: sidebarPhotoGlass)
+                    VStack(spacing: 4) {
+                        if showsNavigation { toolbarNavigationSlot(mounted: docksToolbar) }
+                        if showsSpacesButton { toolbarSpacesSlot(mounted: docksToolbar) }
                     }
-                    .transition(.offset(x: onRight ? 20 : -20, y: 0).combined(with: .opacity))
+                    .padding(.horizontal, 12)
+                    .padding(.top, showsNavigation || showsSpacesButton ? 11 : 0)
+
+                    VStack(spacing: 0) {
+                        if showsToolbarActions { toolbarActionsSlot(controlWidth: 28, mounted: docksToolbar) }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, showsToolbarActions ? 11 : 0)
+                }
+                .animation(toolbarInteraction.animates ? ToolbarDockMotion.reflow(entering: docksToolbar) : nil,
+                           value: appearance.moveToolbarButtonsWithTabs)
+                .background {
+                    SidebarCardSurface(palette: sidePalette, dark: scheme == .dark,
+                                       wallpaperGlass: sidebarWallpaperGlass, reduceTransparency: reduceTransparency,
+                                       photoGlass: sidebarPhotoGlass,
+                                       liquidPhotoGlass: appearance.homePhotoSidebarLiquidGlass)
+                        .inspectTabsLayout("tab-sidebar-card")
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                        .allowsHitTesting(false)
+                }
+                .transition(.offset(x: onRight ? 20 : -20, y: 0).combined(with: .opacity))
             }
         }
         .frame(width: width, alignment: innerEdge)
@@ -788,6 +883,7 @@ struct BrowserRootView: View {
         .allowsHitTesting(width > 0)
         .accessibilityHidden(width == 0)
         .environment(\.colorScheme, scheme)
+        .environment(\.aerToolbarInteraction, toolbarInteraction)
     }
 
     private func saveSidebarWidth(_ width: CGFloat?) {
@@ -800,17 +896,19 @@ struct BrowserRootView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 0) {
+        let revealsTopTabs = showsTopTabs && model.isNewPage && appearance.interfaceAnimations && !reduceMotion
+        return VStack(spacing: 0) {
             if showsToolbar { toolbar }
             ZStack(alignment: .bottom) {
                 if showsTopTabs {
                     TabStrip(model: model, palette: chromePalette, dragState: tabDrag, hoverState: tabHover,
-                             translucentBackground: showsCustomHomeSurface)
-                        .transition(.opacity)
+                             translucentBackground: showsCustomHomeSurface, glassStrength: glassStrength)
+                        .transition(revealsTopTabs ? .asymmetric(insertion: TabEntranceMotion.reveal, removal: .identity) : .opacity)
                         .opacity(spaceTabsVisible ? 1 : 0)
                         .offset(y: spaceTabsVisible || reduceMotion ? 0 : 4)
                 }
             }
+            .animation(revealsTopTabs ? TabEntranceMotion.animation : nil, value: showsTopTabs)
             .frame(height: topTabHeight, alignment: .bottom)
             .clipped()
             .contentShape(Rectangle())
@@ -845,23 +943,25 @@ struct BrowserRootView: View {
             }
         }
         .frame(height: toolbarHeight)
+        .environment(\.aerToolbarInteraction, toolbarInteraction)
     }
 
     private var toolbarControls: some View {
         let palette = chromePalette
         return GeometryReader { _ in
             HStack(spacing: model.isPrivate ? 4 : 6) {
-                if showsNavigation && appearance.navigationOnLeft { navigationButtons(palette) }
-                if showsSpacesButton {
-                    HStack(spacing: 0) {
-                        spaceSwitcher(palette).inspectTabsLayout("spaces-button")
-                        if appearance.showSpaceButtons && !model.isPrivate {
-                            spaceShortcutButtons(palette)
+                if showsNavigation && appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette) }
+                if showsSpacesButton { headerToolbarItem(.spaces, palette: palette) }
+                Spacer(minLength: showsToolbarAddress ? 106 : nil)
+                    .background {
+                        GeometryReader { gap in
+                            Color.clear.preference(key: ToolbarAddressSlotKey.self,
+                                                   value: gap.frame(in: .named("aer-toolbar-address")))
                         }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                }
-                Spacer()
-                if showsNavigation && !appearance.navigationOnLeft { navigationButtons(palette) }
+                if showsNavigation && !appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette) }
                 if model.isPrivate { privateBadge }
                 if model.canZoomPage && model.hasPageZoomOverride {
                     PageZoomControl(model: model, palette: palette)
@@ -869,7 +969,7 @@ struct BrowserRootView: View {
                 if let updateControl {
                     ToolbarUpdateButton(control: updateControl, palette: palette, reduceMotion: reduceMotion)
                 }
-                if showsToolbarActions { toolbarActions(palette) }
+                if showsToolbarActions { headerToolbarItem(.actions, palette: palette) }
             }
             .padding(.leading, 112)
             .padding(.trailing, 24)
@@ -877,23 +977,221 @@ struct BrowserRootView: View {
         }
     }
 
-    private func spaceShortcutButtons(_ palette: AerPalette) -> some View {
+    @ViewBuilder private func headerToolbarItem(_ item: ToolbarDockItem, palette: AerPalette) -> some View {
+        if canDockToolbar {
+            // Reserve the same gap for a persistent URL in either setting, but
+            // don't mount a second toolbar or any native view in these slots.
+            if !docksToolbar || showsToolbarAddress {
+                switch item {
+                case .navigation: toolbarNavigationSlot(mounted: !docksToolbar)
+                case .spaces: toolbarSpacesSlot(mounted: !docksToolbar)
+                case .actions: toolbarActionsSlot(controlWidth: 32, mounted: !docksToolbar)
+                }
+            }
+        } else {
+            switch item {
+            case .navigation: navigationButtons(palette)
+            case .spaces: spacesToolbar(palette)
+            case .actions: toolbarActions(palette)
+            }
+        }
+    }
+
+    private func toolbarNavigationSlot(mounted: Bool) -> some View {
+        let count = [HomeChromeItem.back, .forward, .reload].filter(showsHomeItem).count
+        return Color.clear
+            .frame(width: ToolbarDockSlotsKey.capsuleWidth(buttonCount: count, controlWidth: 32), height: 36)
+            .modifier(ToolbarDockSlot(item: .navigation, mounted: mounted))
+    }
+
+    private func toolbarSpacesSlot(mounted: Bool) -> some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: 34, height: 34)
+            if appearance.showSpaceButtons && !model.isPrivate {
+                let count = model.previewSpaces.count - 1
+                ViewThatFits(in: .horizontal) {
+                    Color.clear.frame(width: CGFloat(count * 34 + max(0, count - 1) * 2 + 4), height: 34)
+                        .fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+            }
+        }
+        .modifier(ToolbarDockSlot(item: .spaces, mounted: mounted))
+    }
+
+    private func toolbarActionsSlot(controlWidth: CGFloat, mounted: Bool) -> some View {
+        let otherButtons = [showsBookmarksButton, showsHomeItem(.newTab), showsHomeItem(.menu)].filter { $0 }.count
+        return ToolbarDockActionsSlot(manager: model.downloads, otherButtons: otherButtons,
+                                      showsDownloads: showsDownloadsButton, visibility: appearance.downloadButtonVisibility,
+                                      downloadsPresented: model.panel == .downloads, controlWidth: controlWidth)
+            .modifier(ToolbarDockSlot(item: .actions, mounted: mounted))
+    }
+
+    private func dockableToolbar(_ anchors: [ToolbarDockItem: Anchor<CGRect>], in space: GeometryProxy) -> some View {
+        let docked = docksToolbar
+        let scheme = docked ? sidebarScheme : chromeScheme
+        let palette = docked ? AerPalette(scheme, isPrivate: model.isPrivate, neutral: true) : chromePalette
+        let animates = toolbarInteraction.animates
+        let hidesArtwork = animates && (toolbarCompositorRunning || toolbarSettledDocking.map { $0 != docked } == true)
+        let canAct: @MainActor () -> Bool = { [weak model] in
+            guard let model, model.preferences.appearance.tabLayout.hasResizableSidebar else { return false }
+            return model.preferences.appearance.docksToolbarButtons == docked
+        }
+        let slots = anchors.mapValues { space[$0] }
+        let tiles: [ToolbarDockPresentation.Tile] = ToolbarDockItem.allCases.compactMap { item in
+            guard let frame = slots[item] else { return nil }
+            let capsules = usesGlass ? toolbarDockCapsules(item, size: frame.size) : []
+            return ToolbarDockPresentation.Tile(frame: frame, capsules: capsules, artwork: AnyView(
+                toolbarDockArtwork(item, palette: palette, docked: docked, width: frame.width)
+                    .frame(width: frame.width, height: frame.height)
+                    .environment(\.colorScheme, scheme)))
+        }
+        return ZStack(alignment: .topLeading) {
+            ToolbarDockCompositor(presentation: ToolbarDockPresentation(docked: docked, tiles: tiles,
+                scheme: scheme, glassStrength: glassStrength, tint: palette.floating, rule: palette.rule),
+                animates: animates, paintsLiveControls: !hidesArtwork) { newMode, isRunning in
+                    if !isRunning { toolbarSettledDocking = newMode }
+                    toolbarCompositorRunning = isRunning
+                }
+                .frame(width: space.size.width, height: space.size.height)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            ToolbarDockSlotGate(model: model, docked: docked, canAct: canAct) {
+                ZStack(alignment: .topLeading) {
+                    ForEach(ToolbarDockItem.allCases, id: \.self) { item in
+                        if let frame = slots[item] {
+                            toolbarDockControls(item, palette: palette, docked: docked, paint: hidesArtwork ? 0 : 1, canAct: canAct)
+                                .frame(width: frame.width, height: frame.height)
+                                .position(x: frame.midX, y: frame.midY)
+                        }
+                    }
+                }
+            }
+            .environment(\.toolbarDockPaintOpacity, hidesArtwork ? 0 : 1)
+            .environment(\.toolbarDockOwnsMaterial, true)
+            .environment(\.colorScheme, scheme)
+            .environment(\.aerToolbarInteraction, toolbarInteraction)
+            .animation(nil, value: docked)
+        }
+        .frame(width: space.size.width, height: space.size.height)
+    }
+
+    private func toolbarDockCapsules(_ item: ToolbarDockItem, size: CGSize) -> [CGRect] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        if item != .spaces { return [CGRect(origin: .zero, size: size)] }
+        let shortcuts = max(0, Int((size.width - 36) / 36))
+        return [CGRect(x: 0, y: 0, width: 34, height: 34)] + (0..<shortcuts).map {
+            CGRect(x: 38 + CGFloat($0) * 36, y: 0, width: 34, height: 34)
+        }
+    }
+
+    /// Reuses the native toolbar's glyphs and palette; there are no controls,
+    /// focus targets, website pixels or retained view screenshots in it.
+    private func toolbarDockArtwork(_ item: ToolbarDockItem, palette: AerPalette, docked: Bool, width: CGFloat) -> some View {
+        let controlWidth: CGFloat = docked ? 28 : 32
+        return Group {
+            switch item {
+            case .navigation:
+                HStack(spacing: 2) {
+                    if showsHomeItem(.back) { toolbarArtworkIcon(.back, 18, 32, palette.ink, enabled: model.canGoBack && !model.isUtilityTabSelected) }
+                    if showsHomeItem(.forward) { toolbarArtworkIcon(.forward, 18, 32, palette.ink, enabled: model.canGoForward && !model.isUtilityTabSelected) }
+                    if showsHomeItem(.reload) {
+                        toolbarArtworkIcon(model.loading ? .close : .reload, 18, 32, palette.ink,
+                                           enabled: !model.isUtilityTabSelected && !model.isNewPage)
+                    }
+                }
+                .padding(.horizontal, 4).padding(.vertical, 2)
+            case .actions:
+                HStack(spacing: 2) {
+                    if showsBookmarksButton {
+                        Image(systemName: "bookmark").font(.system(size: 17, weight: .regular))
+                            .foregroundStyle(bookmarksPresented ? palette.accent : palette.subtle)
+                            .frame(width: controlWidth, height: 32)
+                    }
+                    if showsDownloadsButton && appearance.downloadButtonVisibility.showsButton(activeCount: model.downloads.activeCount,
+                                                                                              presented: model.panel == .downloads) {
+                        toolbarArtworkIcon(.download, 19, controlWidth,
+                            model.panel == .downloads || model.isDownloadsTabSelected ? palette.accent : palette.subtle)
+                            .overlay(alignment: .topTrailing) {
+                                if model.downloads.activeCount > 0 { Circle().fill(palette.accent).frame(width: 5, height: 5).padding(3) }
+                            }
+                    }
+                    if showsHomeItem(.newTab) { toolbarArtworkIcon(.plus, 18, controlWidth, palette.ink) }
+                    if showsHomeItem(.menu) { toolbarArtworkIcon(.menu, 19, controlWidth, palette.subtle) }
+                }
+                .padding(.horizontal, 4).padding(.vertical, 2)
+            case .spaces:
+                HStack(spacing: 0) {
+                    ZStack {
+                        if let active = model.previewSpaces.first(where: { $0.id == model.previewSpaceID }) {
+                            spaceSwitcherIcon(active).frame(width: 19, height: 26).padding(.trailing, 7)
+                        }
+                        Image(systemName: "chevron.down").font(.system(size: 6, weight: .semibold))
+                            .offset(x: 10)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                    .frame(width: 34, height: 34)
+                    let shortcutSpaces = model.previewSpaces.filter { $0.id != model.previewSpaceID }
+                    if appearance.showSpaceButtons && !model.isPrivate && width >= 36 + CGFloat(shortcutSpaces.count) * 36 {
+                        HStack(spacing: 2) {
+                            ForEach(shortcutSpaces) { item in
+                                spaceSwitcherIcon(item).font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(palette.ink).frame(width: 34, height: 34)
+                            }
+                        }.padding(.leading, 4)
+                    }
+                }
+            }
+        }
+    }
+
+    private func toolbarArtworkIcon(_ icon: AerIcon.Symbol, _ size: CGFloat, _ width: CGFloat, _ ink: Color,
+                                    enabled: Bool = true) -> some View {
+        AerIcon(icon).frame(width: size, height: size)
+            .foregroundStyle(ink.opacity(enabled ? 1 : 0.4))
+            .frame(width: width, height: 32)
+    }
+
+    @ViewBuilder private func toolbarDockControls(_ item: ToolbarDockItem, palette: AerPalette, docked: Bool, paint: Double,
+                                                 canAct: @escaping @MainActor () -> Bool) -> some View {
+        switch item {
+        case .navigation:
+            navigationButtons(palette)
+                .inspectTabsLayout(docked ? "toolbar-sidebar-navigation" : "toolbar-top-navigation")
+        case .spaces:
+            spacesToolbar(palette, paint: paint, canAct: canAct)
+        case .actions:
+            toolbarActions(palette, controlWidth: docked ? 28 : 32)
+                .inspectTabsLayout(docked ? "toolbar-sidebar-actions" : "toolbar-top-actions")
+        }
+    }
+
+    private func spacesToolbar(_ palette: AerPalette, paint: Double = 1, canAct: @escaping @MainActor () -> Bool = { true }) -> some View {
+        HStack(spacing: 0) {
+            spaceSwitcher(palette, paint: paint, canAct: canAct).inspectTabsLayout("spaces-button")
+            if appearance.showSpaceButtons && !model.isPrivate { spaceShortcutButtons(palette, paint: paint, canAct: canAct) }
+        }
+    }
+
+    private func spaceShortcutButtons(_ palette: AerPalette, paint: Double, canAct: @escaping @MainActor () -> Bool) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) {
                 ForEach(model.previewSpaces.filter { $0.id != model.previewSpaceID }) { space in
                     Button {
+                        guard canAct() else { return }
                         showingSpacesMenu = false
                         switchPreviewSpace(space.id)
                     } label: {
-                        spaceSwitcherIcon(space)
+                        spaceSwitcherIcon(space, paint: paint)
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.ink)
+                            .foregroundStyle(palette.ink.opacity(paint))
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
-                            .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette,
-                                                          interactive: !reduceMotion))
+                            .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
                     }
-                    .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 17, pressScale: 1, hitCornerRadius: 17))
+                    .aerInteractive(hitCornerRadius: 17)
                     .help(space.name)
                     .accessibilityLabel(space.name)
                     .accessibilityIdentifier("aer-space-shortcut-\(space.id)")
@@ -906,26 +1204,26 @@ struct BrowserRootView: View {
         }
     }
 
-    @ViewBuilder private func spaceSwitcherIcon(_ space: BrowserSpace) -> some View {
+    @ViewBuilder private func spaceSwitcherIcon(_ space: BrowserSpace, paint: Double = 1) -> some View {
         if space.symbol.isEmpty {
-            Circle().fill(spaceColors[space.color]).frame(width: 11, height: 11)
+            Circle().fill(spaceColors[space.color].opacity(paint)).frame(width: 11, height: 11)
         } else {
             Image(systemName: space.id == "default" && space.symbol == "house.fill"
                   ? "square.stack.3d.up" : space.symbol)
         }
     }
 
-    private func spaceSwitcher(_ palette: AerPalette) -> some View {
-        Button { showingSpacesMenu.toggle() } label: {
+    private func spaceSwitcher(_ palette: AerPalette, paint: Double, canAct: @escaping @MainActor () -> Bool) -> some View {
+        Button { if canAct() { showingSpacesMenu.toggle() } } label: {
             ZStack {
                 if let space = model.previewSpaces.first(where: { $0.id == model.previewSpaceID }) {
-                    spaceSwitcherIcon(space)
+                    spaceSwitcherIcon(space, paint: paint)
                     .id(space.id)
                     .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .offset(y: spaceDirection * 18).combined(with: .opacity),
                         removal: .offset(y: -spaceDirection * 18).combined(with: .opacity)))
                 }
-            }.font(.system(size: 12, weight: .medium)).foregroundStyle(palette.ink)
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(palette.ink.opacity(paint))
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: model.previewSpaceID)
                 .frame(width: 19, height: 26)
                 .mask(LinearGradient(stops: [
@@ -938,12 +1236,12 @@ struct BrowserRootView: View {
                 .overlay(alignment: .trailing) {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 6, weight: .semibold))
-                        .foregroundStyle(palette.ink)
+                        .foregroundStyle(palette.ink.opacity(paint))
                 }
                 .frame(width: 34, height: 34).contentShape(Rectangle())
-                .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette,
-                                              interactive: !reduceMotion))
-        }.buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 17, pressScale: 1, hitCornerRadius: 17))
+                .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        }
+        .aerInteractive(hitCornerRadius: 17)
         .popover(isPresented: $showingSpacesMenu, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(model.previewSpaces, id: \.id) { space in
@@ -994,10 +1292,10 @@ struct BrowserRootView: View {
         } message: { _ in Text(AerL10n.string("Its tabs will move to the first space.")) }
     }
 
-    private func toolbarActions(_ palette: AerPalette) -> some View {
+    private func toolbarActions(_ palette: AerPalette, controlWidth: CGFloat = 32) -> some View {
         HStack(spacing: 2) {
             if showsBookmarksButton {
-                BookmarksButton(model: model, palette: palette, presented: $bookmarksPresented)
+                BookmarksButton(model: model, palette: palette, presented: $bookmarksPresented, controlWidth: controlWidth)
                     .inspectTabsLayout("bookmarks-button")
             }
             if showsDownloadsButton {
@@ -1005,22 +1303,24 @@ struct BrowserRootView: View {
                                     presented: Binding(get: { model.panel == .downloads }, set: { shown in
                                         if !shown, model.panel == .downloads { model.panel = nil }
                                     }), visibility: appearance.downloadButtonVisibility,
-                                    tabSelected: model.isDownloadsTabSelected, open: model.openDownloads)
+                                    tabSelected: model.isDownloadsTabSelected, controlWidth: controlWidth, open: model.openDownloads)
             }
             if showsHomeItem(.newTab) {
-                AerIconButton(symbol: .plus, label: AerText.newPage, palette: palette, action: model.newPage)
+                AerIconButton(symbol: .plus, label: AerText.newPage, palette: palette,
+                              isToolbarControl: true, controlWidth: controlWidth, action: model.newPage)
                     .inspectTabsLayout("add-tab")
                     .anchorPreference(key: TabsPopupAnchorKey.self, value: .bounds) { $0 }
             }
             if showsHomeItem(.menu) {
-                toolbarMenu(palette)
+                toolbarMenu(palette, controlWidth: controlWidth)
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
+        .aerToolbarSurface()
         .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
     }
 
-    private func toolbarMenu(_ palette: AerPalette) -> some View {
+    private func toolbarMenu(_ palette: AerPalette, controlWidth: CGFloat) -> some View {
         let url = currentSiteURL
         let origin = SiteOrigin.key(url)
         let siteInformation: (() -> Void)? = origin != nil ? { siteInformationLocation = .menu } : nil
@@ -1033,8 +1333,9 @@ struct BrowserRootView: View {
                               siteInformation: siteInformation, clearSiteData: clearSiteData,
                               createSpace: createSpace,
                               newPrivateWindow: model.newPrivateWindow,
-                              isPrivate: model.isPrivate, shortcuts: toolbarMenuShortcuts)
-            .frame(width: 32, height: 32)
+                              isPrivate: model.isPrivate, shortcuts: toolbarMenuShortcuts,
+                              animatesFeedback: toolbarInteraction.animates, controlWidth: controlWidth)
+            .frame(width: controlWidth, height: 32)
             .inspectTabsLayout("toolbar-menu")
             .popover(isPresented: siteInformationPresented(at: .menu), arrowEdge: .bottom) {
                 if let url, let origin {
@@ -1078,25 +1379,40 @@ struct BrowserRootView: View {
         HStack(spacing: 2) {
             if showsHomeItem(.back) {
                 AerIconButton(symbol: .back, label: AerText.back, palette: palette,
-                              enabled: !model.isUtilityTabSelected && model.canGoBack, action: model.goBack)
+                              enabled: !model.isUtilityTabSelected && model.canGoBack,
+                              isToolbarControl: true, action: model.goBack)
+                    .inspectTabsLayout("toolbar-back")
             }
             if showsHomeItem(.forward) {
                 AerIconButton(symbol: .forward, label: AerText.forward, palette: palette,
-                              enabled: !model.isUtilityTabSelected && model.canGoForward, action: model.goForward)
+                              enabled: !model.isUtilityTabSelected && model.canGoForward,
+                              isToolbarControl: true, action: model.goForward)
                     .inspectTabsLayout("toolbar-forward")
             }
             if showsHomeItem(.reload) {
                 AerIconButton(symbol: model.loading ? .close : .reload, label: model.loading ? AerText.stop : AerText.reload,
-                              palette: palette, enabled: !model.isUtilityTabSelected && !model.isNewPage, action: model.reloadOrStop)
+                              palette: palette, enabled: !model.isUtilityTabSelected && !model.isNewPage,
+                              isToolbarControl: true, action: model.reloadOrStop)
                     .inspectTabsLayout("toolbar-reload")
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
+        .aerToolbarSurface()
         .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
     }
 
     private func navigationShift(in size: CGSize) -> CGFloat {
         appearance.navigationOnLeft ? 0 : -max(0, 415 - size.width / 2)
+    }
+
+    private func toolbarAddressWidth(_ address: String, in size: CGSize) -> CGFloat {
+        let available = toolbarAddressSlot.width > 0 ? toolbarAddressSlot.width : min(300, max(106, size.width - 464))
+        return min(540, available, ToolbarAddressMetrics.idealWidth(address))
+    }
+
+    private func toolbarAddressShift(in size: CGSize) -> CGFloat {
+        guard toolbarAddressSlot.width > 0 else { return navigationShift(in: size) }
+        return toolbarAddressSlot.midX - size.width / 2
     }
 
     private var privateBadge: some View {
@@ -1198,7 +1514,9 @@ struct BrowserRootView: View {
                     selectedResult = nil
                 }),
                 focusToken: "\(model.activeID):\(model.searchFocusToken):\(fieldSessionToken)",
-                wantsFocus: showsField && model.panel == nil && !model.tabsPinned && !model.welcomePresented && !model.preparingWelcome && !model.setupGuidePresented && !showingSpacesMenu,
+                wantsFocus: showsField && model.panel == nil &&
+                    !model.tabsPinned && !model.welcomePresented && !model.preparingWelcome &&
+                    !model.setupGuidePresented && !showingSpacesMenu,
                 textColor: NSColor(searchPalette.ink),
                 placeholderColor: NSColor(searchPalette.subtle),
                 placeholderHidden: model.isNewPage,
@@ -1322,15 +1640,19 @@ struct BrowserRootView: View {
 
     private func tabsLayer(in size: CGSize, icon: CGRect) -> some View {
         let width: CGFloat = 320
-        let top = max(toolbarHeight + 6, icon.maxY + 12)
         let left = min(size.width - width - 12, max(12, icon.maxX - width))
-        let availableHeight = size.height - top - 12
+        let opensAbove = docksToolbar && icon.midY > size.height / 2
+        let minimumTop = toolbarHeight + 6
+        let topBelow = max(minimumTop, icon.maxY + 12)
+        let bottomAbove = icon.minY - 12
+        let availableHeight = opensAbove ? bottomAbove - minimumTop : size.height - topBelow - 12
         let contentHeight = CGFloat(model.topLevelPages.count) * 62 + 122
-        let height = min(392, min(availableHeight, max(184, contentHeight)))
+        let height = max(0, min(392, min(availableHeight, max(184, contentHeight))))
+        let top = opensAbove ? bottomAbove - height : topBelow
         // The card grows from the actual toolbar control, even after resizing.
-        let origin = UnitPoint(x: (icon.midX - left) / width, y: (icon.midY - top) / height)
+        let origin = UnitPoint(x: (icon.midX - left) / width, y: (icon.midY - top) / max(1, height))
         return ZStack(alignment: .topLeading) {
-            if model.tabsPresented {
+            if model.tabsPresented && height > 0 {
                 if model.tabsPinned {
                     Color.clear
                         .contentShape(Rectangle())
@@ -1529,6 +1851,8 @@ struct BrowserRootView: View {
     private func submit() {
         if let selectedResult, let result = results.first(where: { $0.key == selectedResult }) {
             activate(result)
+        } else if showsToolbarAddress && !model.searchEdited {
+            dismissSearch()
         } else {
             model.submitSearch()
         }
@@ -1583,6 +1907,132 @@ struct BrowserRootView: View {
         if !model.isNewPage { model.dismissSearch() }
         model.panel = panel
     }
+}
+
+/// The retiring toolbar may still be painted by the compositor, but has
+/// no active hit targets, accessibility elements, or popup anchors.
+@MainActor private struct ToolbarDockSlotGate<Content: View>: View {
+    @ObservedObject var model: BrowserModel
+    let docked: Bool
+    let canAct: @MainActor () -> Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let active = model.preferences.appearance.docksToolbarButtons == docked &&
+                     model.preferences.appearance.tabLayout.hasResizableSidebar
+        content()
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
+            .transformPreference(TabsPopupAnchorKey.self) { if !active { $0 = nil } }
+            .transformPreference(DownloadShelfAnchorKey.self) { if !active { $0 = nil } }
+            .environment(\.toolbarDockActionGate, canAct)
+    }
+}
+
+private struct ToolbarDockActionGateKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Bool)? = nil
+}
+
+private struct ToolbarDockPaintOpacityKey: EnvironmentKey {
+    static let defaultValue = 1.0
+}
+
+private struct ToolbarDockOwnsMaterialKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    fileprivate var toolbarDockOwnsMaterial: Bool {
+        get { self[ToolbarDockOwnsMaterialKey.self] }
+        set { self[ToolbarDockOwnsMaterialKey.self] = newValue }
+    }
+
+    var toolbarDockPaintOpacity: Double {
+        get { self[ToolbarDockPaintOpacityKey.self] }
+        set { self[ToolbarDockPaintOpacityKey.self] = newValue }
+    }
+
+    var toolbarDockActionGate: (@MainActor () -> Bool)? {
+        get { self[ToolbarDockActionGateKey.self] }
+        set { self[ToolbarDockActionGateKey.self] = newValue }
+    }
+}
+
+/// The controls use fixed top/bottom anchors, independent of the scroll
+/// viewport. Only the space occupied by the tab rows interpolates.
+private struct ToolbarSidebarReflow: Layout {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let width = bounds.width
+        let top = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        let bottom = subviews[2].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        let available = bounds.height
+        let fraction = min(1, max(0, progress))
+        subviews[1].place(at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top,
+                          proposal: ProposedViewSize(width: width, height: top))
+        subviews[2].place(at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom,
+                          proposal: ProposedViewSize(width: width, height: bottom))
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + top * fraction), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: width, height: max(0, available - (top + bottom) * fraction)))
+    }
+}
+
+private enum ToolbarDockItem: CaseIterable { case navigation, spaces, actions }
+
+private struct ToolbarDockSlotsKey: PreferenceKey {
+    static var defaultValue: [ToolbarDockItem: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [ToolbarDockItem: Anchor<CGRect>],
+                       nextValue: () -> [ToolbarDockItem: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+
+    static func capsuleWidth(buttonCount: Int, controlWidth: CGFloat) -> CGFloat {
+        CGFloat(buttonCount) * controlWidth + CGFloat(max(0, buttonCount - 1)) * 2 + 8
+    }
+}
+
+private struct ToolbarDockSlot: ViewModifier {
+    let item: ToolbarDockItem
+    let mounted: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .anchorPreference(key: ToolbarDockSlotsKey.self, value: .bounds) { mounted ? [item: $0] : [:] }
+    }
+}
+
+@MainActor private struct ToolbarDockActionsSlot: View {
+    @ObservedObject var manager: DownloadManager
+    let otherButtons: Int
+    let showsDownloads: Bool
+    let visibility: DownloadButtonVisibility
+    let downloadsPresented: Bool
+    let controlWidth: CGFloat
+
+    var body: some View {
+        let hasDownload = showsDownloads && visibility.showsButton(activeCount: manager.activeCount, presented: downloadsPresented)
+        Color.clear
+            .frame(width: ToolbarDockSlotsKey.capsuleWidth(buttonCount: otherButtons + (hasDownload ? 1 : 0),
+                                                          controlWidth: controlWidth), height: 36)
+    }
+}
+
+private struct ToolbarAddressSlotKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
 struct SidebarCardSurface: View {
@@ -1645,9 +2095,10 @@ struct ToolbarGlassSurface: ViewModifier {
     let strength: Double
     let palette: AerPalette
     var interactive = false
+    @Environment(\.toolbarDockOwnsMaterial) private var ownsMaterial
 
     @ViewBuilder func body(content: Content) -> some View {
-        if !enabled {
+        if !enabled || ownsMaterial {
             content
         } else if #available(macOS 26.0, *) {
             content.glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - strength)))
@@ -1706,8 +2157,7 @@ struct ToolbarGlassSurface: ViewModifier {
                                         .frame(width: 20, height: 24)
                                         .contentShape(Circle())
                                 }
-                                .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 10,
-                                                                   pressScale: 1, hitCornerRadius: 10))
+                                .aerInteractive(hitCornerRadius: 10)
                                 .accessibilityLabel(AerL10n.string("Cancel"))
                                 .accessibilityIdentifier("aer-toolbar-update-cancel")
                                 .inspectTabsLayout("toolbar-update-cancel")
@@ -1775,21 +2225,33 @@ struct ToolbarGlassSurface: ViewModifier {
 }
 
 private struct AerIconButton: View {
+    @Environment(\.toolbarDockActionGate) private var canAct
+    @Environment(\.toolbarDockPaintOpacity) private var dockPaint
     let symbol: AerIcon.Symbol
     let label: String
     let palette: AerPalette
     var enabled = true
+    var isToolbarControl = false
+    var controlWidth: CGFloat = 32
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        let button = Button {
+            if canAct?() != false { action() }
+        } label: {
             AerIcon(symbol)
                 .frame(width: 18, height: 18)
-                .foregroundStyle(palette.ink)
-                .frame(width: 32, height: 32)
+                .foregroundStyle(palette.ink.opacity(dockPaint))
+                .frame(width: controlWidth, height: 32)
                 .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(AerControlButtonStyle(palette: palette, hitCornerRadius: 8))
+        Group {
+            if isToolbarControl {
+                button.aerInteractive(hitCornerRadius: 8)
+            } else {
+                button.buttonStyle(AerControlButtonStyle(palette: palette, hitCornerRadius: 8))
+            }
+        }
         .disabled(!enabled)
         .accessibilityLabel(label)
         .help(label)
@@ -1908,6 +2370,11 @@ private func displayDomain(_ value: String) -> String {
         }
         .animation(AerControlMotion.panel(reduceMotion: reduceMotion), value: find.presented)
     }
+}
+
+enum SpaceMarkers {
+    static let colors: [Color] = [.indigo, .blue, .teal, .orange, .pink, .purple]
+    static let symbols = ["square.stack.3d.up.fill", "house.fill", "briefcase.fill", "book.closed.fill", "heart.fill", "sparkles"]
 }
 
 private struct SpaceChoiceButtonStyle: ButtonStyle {

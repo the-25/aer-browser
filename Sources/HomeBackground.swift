@@ -18,6 +18,133 @@ enum HomeImageContrast {
     }
 }
 
+/// Shared sRGB math for the editor, rendered wallpaper, and readable ink.
+struct HomeColorRGB {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    init(red: Double, green: Double, blue: Double) {
+        self.red = Self.unit(red)
+        self.green = Self.unit(green)
+        self.blue = Self.unit(blue)
+    }
+
+    init(_ rgb: UInt32) {
+        self.init(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    var hex: UInt32 {
+        UInt32((red * 255).rounded()) << 16 | UInt32((green * 255).rounded()) << 8 | UInt32((blue * 255).rounded())
+    }
+
+    var color: Color { Color(.sRGB, red: red, green: green, blue: blue, opacity: 1) }
+
+    static func unit(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(0, value)) : 0
+    }
+
+    static func parseHex(_ input: String) -> UInt32? {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("#") { text.removeFirst() }
+        let digits = Array(text.utf8)
+        guard digits.count == 3 || digits.count == 6,
+              digits.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+        else { return nil }
+        if digits.count == 3 {
+            return UInt32(String(decoding: digits.flatMap { [$0, $0] }, as: UTF8.self), radix: 16)
+        }
+        return UInt32(text, radix: 16)
+    }
+
+    func mixed(with end: Self, by fraction: Double) -> Self {
+        Self(red: red + (end.red - red) * fraction,
+             green: green + (end.green - green) * fraction,
+             blue: blue + (end.blue - blue) * fraction)
+    }
+
+    var luminance: Double {
+        func linear(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    func prefersLightInk(light: UInt32 = 0xFFFFFF, dark: UInt32 = 0x000000) -> Bool {
+        func contrast(_ other: Double, _ current: Double) -> Double {
+            (max(other, current) + 0.05) / (min(other, current) + 0.05)
+        }
+        let current = luminance
+        return contrast(Self(light).luminance, current) > contrast(Self(dark).luminance, current)
+    }
+
+    var hue: Double? {
+        let high = max(red, green, blue)
+        let delta = high - min(red, green, blue)
+        guard delta > 0 else { return nil }
+        let sector = high == red ? (green - blue) / delta :
+            high == green ? (blue - red) / delta + 2 : (red - green) / delta + 4
+        return (sector + 6).truncatingRemainder(dividingBy: 6) / 6
+    }
+
+    static func fromHue(_ hue: Double, chroma: Double, minimum: Double) -> Self {
+        let sector = unit(hue) * 6
+        let intermediate = chroma * (1 - abs(sector.truncatingRemainder(dividingBy: 2) - 1))
+        let rgb: (Double, Double, Double)
+        switch Int(sector) % 6 {
+        case 0: rgb = (chroma, intermediate, 0)
+        case 1: rgb = (intermediate, chroma, 0)
+        case 2: rgb = (0, chroma, intermediate)
+        case 3: rgb = (0, intermediate, chroma)
+        case 4: rgb = (intermediate, 0, chroma)
+        default: rgb = (chroma, 0, intermediate)
+        }
+        return Self(red: rgb.0 + minimum, green: rgb.1 + minimum, blue: rgb.2 + minimum)
+    }
+
+    func adjusted(brightness: Int, saturation: Int) -> Self {
+        guard brightness != 0 || saturation != 0 else { return self }
+        let high = max(red, green, blue)
+        let low = min(red, green, blue)
+        let originalLightness = (high + low) / 2
+        func move(_ value: Double, _ adjustment: Int) -> Double {
+            let amount = Double(min(100, max(-100, adjustment))) / 100
+            return value + amount * (amount < 0 ? value : 1 - value)
+        }
+        let lightness = move(originalLightness, brightness)
+        guard let hue else { return Self(red: lightness, green: lightness, blue: lightness) }
+        let sourceSaturation = (high - low) / (1 - abs(2 * originalLightness - 1))
+        let chroma = (1 - abs(2 * lightness - 1)) * move(sourceSaturation, saturation)
+        return Self.fromHue(hue, chroma: chroma, minimum: lightness - chroma / 2)
+    }
+}
+
+extension HomeBackgroundColors {
+    var resolvedSolid: UInt32 {
+        HomeColorRGB(solid).adjusted(brightness: brightness, saturation: saturation).hex
+    }
+
+    var resolvedGradient: (start: UInt32, end: UInt32) {
+        let first = HomeColorRGB(start).adjusted(brightness: brightness, saturation: saturation)
+        let last = HomeColorRGB(end).adjusted(brightness: brightness, saturation: saturation)
+        guard contrast != 0 else { return (first.hex, last.hex) }
+        let middle = first.mixed(with: last, by: 0.5)
+        let separation = 1 + Double(min(100, max(-100, contrast))) / 100
+        return (middle.mixed(with: first, by: separation).hex, middle.mixed(with: last, by: separation).hex)
+    }
+
+    func resolvedColor(for background: HomeBackground, at fraction: CGFloat) -> HomeColorRGB? {
+        switch background {
+        case .solid: return HomeColorRGB(resolvedSolid)
+        case .gradient:
+            let endpoints = resolvedGradient
+            return HomeColorRGB(endpoints.start).mixed(with: HomeColorRGB(endpoints.end),
+                                                        by: HomeColorRGB.unit(Double(fraction)))
+        default: return nil
+        }
+    }
+}
+
 enum HomeBackground: String, CaseIterable, Identifiable {
     case none, dune, mist, twilight, sunrise, coast, solid, gradient, custom
     var id: String { rawValue }
@@ -38,17 +165,8 @@ enum HomeBackground: String, CaseIterable, Identifiable {
     }
 
     func colorScheme(for colors: HomeBackgroundColors, at fraction: CGFloat) -> ColorScheme? {
-        switch self {
-        case .solid:
-            return SearchPageColor.isDark(NSColor(Color(hex: colors.solid))) ? .dark : .light
-        case .gradient:
-            let start = NSColor(Color(hex: colors.start))
-            let end = NSColor(Color(hex: colors.end))
-            let sample = start.blended(withFraction: fraction, of: end) ?? start
-            return SearchPageColor.isDark(sample) ? .dark : .light
-        default:
-            return nil
-        }
+        guard let sample = colors.resolvedColor(for: self, at: fraction) else { return nil }
+        return sample.prefersLightInk(light: 0xF1F1F1, dark: 0x292929) ? .dark : .light
     }
     var title: String {
         switch self {
@@ -63,6 +181,29 @@ enum HomeBackground: String, CaseIterable, Identifiable {
         case .custom: return AerL10n.string("Your image")
         }
     }
+}
+
+/// Pointer-rate edits belong to the color surfaces, not BrowserModel's
+/// publisher (which also drives the entire browser and Settings).
+@MainActor final class HomeColorPreviewState: ObservableObject {
+    @Published private(set) var draft: HomeBackgroundColors?
+
+    func update(_ next: HomeBackgroundColors?) {
+        if draft != next { draft = next }
+    }
+
+    func colors(stored: HomeBackgroundColors) -> HomeBackgroundColors {
+        if let draft, draft.mode == stored.mode { return draft }
+        return stored
+    }
+}
+
+@MainActor struct HomeColorPreviewLayer<Content: View>: View {
+    @ObservedObject var preview: HomeColorPreviewState
+    let stored: HomeBackgroundColors
+    @ViewBuilder let content: (HomeBackgroundColors) -> Content
+
+    var body: some View { content(preview.colors(stored: stored)) }
 }
 
 /// Native shapes stay sharp at every window size and need no network or image cache.
@@ -82,10 +223,11 @@ struct HomeBackgroundView: View {
                     Image(nsImage: image).resizable().scaledToFill()
                         .frame(width: size.width, height: size.height).clipped()
                 } else if background == .solid {
-                    Color(hex: customColors.solid)
+                    Color(hex: customColors.resolvedSolid)
                 } else if background == .gradient {
                     let points = gradientPoints
-                    LinearGradient(colors: [Color(hex: customColors.start), Color(hex: customColors.end)],
+                    let endpoints = customColors.resolvedGradient
+                    LinearGradient(colors: [Color(hex: endpoints.start), Color(hex: endpoints.end)],
                                    startPoint: points.0, endPoint: points.1)
                 } else if background != .none && background != .custom {
                     let colors = colorsForBackground
