@@ -106,14 +106,12 @@ private struct ImportButtonBoundsProbe: NSViewRepresentable {
                     "Welcome should establish a scoped native first responder after appearing")
         let welcomeResponder = window.firstResponder
         try require(state.importMounts == 1, "Import content should mount once, even before its stage is shown")
-        let languagePicker = try findLanguagePicker(in: host)
-        let languageBounds = languagePicker.convert(languagePicker.bounds, to: host)
-        try require(languageBounds.minY > 435 && languageBounds.midX < 250,
-                    "The language chooser must be separate from the wordmark, in the fixed lower-left footer")
-        try await selectLanguage("Русский", picker: languagePicker)
+        // Activate the chooser in the fixed lower-left footer, separate from the wordmark.
+        let languagePoint = NSPoint(x: 152, y: 459)
+        try await selectLanguage("Русский", at: languagePoint, in: host, window: window)
         try require(state.preferences.language == "ru" && state.importMounts == 1,
                     "The welcome language control must update preferences without remounting import content")
-        try await selectLanguage("English", picker: languagePicker)
+        try await selectLanguage("English", at: languagePoint, in: host, window: window)
         try require(state.preferences.language == "en", "The welcome language control must also restore English")
         window.makeFirstResponder(welcomeResponder)
         try await click(NSPoint(x: 616, y: 36), in: host, window: window)
@@ -140,9 +138,7 @@ private struct ImportButtonBoundsProbe: NSViewRepresentable {
 
         state.busy = true
         await settle()
-        try require(!languagePicker.isEnabled, "An in-flight import must disable the native language chooser")
-        let disabledLanguageBounds = languagePicker.convert(languagePicker.bounds, to: host)
-        try await click(NSPoint(x: disabledLanguageBounds.midX, y: disabledLanguageBounds.midY), in: host, window: window)
+        try await selectLanguage(nil, at: languagePoint, in: host, window: window)
         try require(state.preferences.language == "en", "An in-flight import must disable welcome language changes")
         window.makeFirstResponder(welcomeResponder)
         try sendKey(to: window, characters: "\r", keyCode: 36)
@@ -153,6 +149,7 @@ private struct ImportButtonBoundsProbe: NSViewRepresentable {
         try require(state.finished == 0, "An in-flight import must disable setup completion")
         state.busy = false
         await settle()
+        try await selectLanguage("English", at: languagePoint, in: host, window: window)
         try await click(importButtonPoint(state, in: host), in: host, window: window)
         try require(state.importClicks == 2, "An in-flight import must also disable backward step navigation")
 
@@ -217,21 +214,37 @@ private struct ImportButtonBoundsProbe: NSViewRepresentable {
         return NSPoint(x: bounds.midX, y: bounds.midY)
     }
 
-    @MainActor private static func findLanguagePicker(in host: NSView) throws -> NSPopUpButton {
-        func find(in view: NSView) -> NSPopUpButton? {
-            if let picker = view as? NSPopUpButton,
-               picker.itemTitles.contains("English"), picker.itemTitles.contains("Русский") { return picker }
-            return view.subviews.lazy.compactMap { find(in: $0) }.first
-        }
-        guard let picker = find(in: host) else {
-            throw TestFailure(description: "Welcome must expose a native language chooser with both language names")
-        }
-        return picker
+    @MainActor private final class LanguageMenuProbe {
+        var menu: NSMenu?
     }
 
-    @MainActor private static func selectLanguage(_ title: String, picker: NSPopUpButton) async throws {
-        guard let item = picker.item(withTitle: title), let action = item.action else {
-            throw TestFailure(description: "The language chooser must expose its native menu selection action")
+    @MainActor private static func selectLanguage(_ title: String?, at point: NSPoint,
+                                                  in host: NSView, window: NSWindow) async throws {
+        // A SwiftUI menu picker need not have an NSPopUpButton in the view tree.
+        // Track the actual NSMenu from the click and dispatch its menu item action.
+        let probe = LanguageMenuProbe()
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                               object: nil, queue: nil) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                probe.menu = menu
+                // Dismissing during didBeginTracking can leave the picker in its open state.
+                RunLoop.current.perform(inModes: [.eventTracking, .default]) {
+                    MainActor.assumeIsolated { menu.cancelTrackingWithoutAnimation() }
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try await click(point, in: host, window: window)
+        guard let title else {
+            try require(probe.menu == nil, "An in-flight import must not open the language menu")
+            return
+        }
+        let titles = probe.menu?.items.map(\.title) ?? []
+        try require(titles.contains("English") && titles.contains("Русский"),
+                    "The lower-left footer must open the native language menu with both language names")
+        guard let item = probe.menu?.item(withTitle: title), let action = item.action, item.isEnabled else {
+            throw TestFailure(description: "The native language menu must expose an enabled selection action")
         }
         try require(NSApp.sendAction(action, to: item.target, from: item), "The native language selection must dispatch")
         await settle()

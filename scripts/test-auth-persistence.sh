@@ -4,6 +4,7 @@
 set -euo pipefail
 AER_PERSISTENCE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$AER_PERSISTENCE_ROOT"
+source scripts/test-swift-sources.sh
 AER_PERSISTENCE_MODE="${1:-}"
 AER_PERSISTENCE_RUN_ONLY=false
 case "$AER_PERSISTENCE_MODE" in
@@ -29,9 +30,9 @@ if [[ "$AER_PERSISTENCE_RUN_ONLY" == false ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable auth-persistence-checks' "$AER_PERSISTENCE_APP/Contents/Info.plist"
     xcrun swiftc -swift-version 5 -parse-as-library -module-cache-path .build/auth-persistence-module-cache \
         -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
-        Tests/TestSupport.swift Sources/AerLocalization.swift Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift \
-        Sources/CoreStore.swift Sources/AddressResolver.swift Sources/SplitLayout.swift Sources/Downloads.swift Sources/DownloadRecovery.swift \
-        Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/AuthPersistenceTests.swift \
+        Tests/TestSupport.swift Sources/AerLocalization.swift "${AER_BROWSER_MODEL_SOURCES[@]}" \
+        Sources/SplitLayout.swift \
+        Tests/AuthPersistenceTests.swift \
         -L core/target/release -laer_core -lsqlite3 -liconv \
         -framework AppKit -framework WebKit -framework Security -o "$AER_PERSISTENCE_APP/Contents/MacOS/auth-persistence-checks"
 fi

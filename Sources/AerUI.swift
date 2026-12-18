@@ -141,33 +141,36 @@ struct BrowserRootView: View {
     private var customizesNewTab: Bool {
         model.isNewPage && !model.isPrivate && !model.isUtilityTabSelected && model.splitLayout == nil
     }
-    private func showsHomeItem(_ item: HomeChromeItem) -> Bool {
-        !customizesNewTab || !appearance.hiddenHomeItems.contains(item)
+    private func showsConfiguredToolbarItem(_ item: HomeChromeItem) -> Bool {
+        guard !model.isPrivate, !model.isUtilityTabSelected else { return true }
+        return appearance.isToolbarItemEnabled(item)
     }
     private var showsNavigation: Bool {
-        showsHomeItem(.back) || showsHomeItem(.forward) || showsHomeItem(.reload)
+        showsConfiguredToolbarItem(.back) || showsConfiguredToolbarItem(.forward) || showsConfiguredToolbarItem(.reload)
     }
-    private var showsBookmarksButton: Bool { !model.isPrivate && (showsHomeItem(.bookmarks) || bookmarksPresented) }
-    private var showsDownloadsButton: Bool { showsHomeItem(.downloads) || model.panel == .downloads }
+    private var showsBookmarksButton: Bool { !model.isPrivate && (showsConfiguredToolbarItem(.bookmarks) || bookmarksPresented) }
+    private var showsDownloadsButton: Bool { showsConfiguredToolbarItem(.downloads) || model.panel == .downloads }
     private var showsToolbarActions: Bool {
-        showsBookmarksButton || showsDownloadsButton || showsHomeItem(.newTab) || showsHomeItem(.menu)
+        showsBookmarksButton || showsDownloadsButton || showsConfiguredToolbarItem(.newTab) || showsConfiguredToolbarItem(.menu)
     }
-    private var showsSpacesButton: Bool { model.hasCustomSpaces && showsHomeItem(.spaces) }
+    private var showsSpacesButton: Bool { model.hasCustomSpaces && showsConfiguredToolbarItem(.spaces) }
     private var showsToolbar: Bool {
-        showsNavigation || showsSpacesButton || showsToolbarActions || (!model.isPrivate && model.hasInstalledExtensions)
+        // Websites keep their header and address/update affordances even if all buttons are hidden.
+        !model.isNewPage || showsNavigation || showsSpacesButton || showsToolbarActions ||
+            (!model.isPrivate && model.hasInstalledExtensions)
     }
     private var centersHomeField: Bool {
         customizesNewTab && !appearance.showHomeLogo && !showsToolbar && !showsTabStrip && !showsBookmarksBar
     }
     private var showsTabStrip: Bool {
-        showsHomeItem(.tabs) && (appearance.alwaysShowTabs || appearance.tabLayout.isVertical ||
+        showsConfiguredToolbarItem(.tabs) && (appearance.alwaysShowTabs || appearance.tabLayout.isVertical ||
             model.selectableTabCount > 1 || !model.pinnedPages.isEmpty ||
             model.topLevelPages.contains { model.tabPaneCount($0.id) > 1 })
     }
     private var showsTopTabs: Bool { showsTabStrip && appearance.tabLayout == .top }
     private var canDockToolbar: Bool { showsTabStrip && appearance.tabLayout.hasResizableSidebar }
     private var docksToolbar: Bool { canDockToolbar && appearance.docksToolbarButtons }
-    private var showsBookmarksBar: Bool { appearance.showBookmarksBar && !model.isPrivate && showsHomeItem(.bookmarksBar) }
+    private var showsBookmarksBar: Bool { !model.isPrivate && appearance.isToolbarItemEnabled(.bookmarksBar) }
     private func sidebarWidth(in size: CGSize) -> CGFloat {
         guard showsTabStrip, appearance.tabLayout.isVertical else { return 0 }
         let layout = appearance.tabLayout
@@ -1154,7 +1157,7 @@ struct BrowserRootView: View {
     }
 
     private func toolbarNavigationSlot(mounted: Bool) -> some View {
-        let count = [HomeChromeItem.back, .forward, .reload].filter(showsHomeItem).count
+        let count = [HomeChromeItem.back, .forward, .reload].filter(showsConfiguredToolbarItem).count
         return Color.clear
             .frame(width: ToolbarDockSlotsKey.capsuleWidth(buttonCount: count, controlWidth: 32), height: 36)
             .modifier(ToolbarDockSlot(item: .navigation, mounted: mounted))
@@ -1176,7 +1179,7 @@ struct BrowserRootView: View {
     }
 
     private func toolbarActionsSlot(controlWidth: CGFloat, mounted: Bool) -> some View {
-        let otherButtons = [showsBookmarksButton, showsHomeItem(.newTab), showsHomeItem(.menu)].filter { $0 }.count
+        let otherButtons = [showsBookmarksButton, showsConfiguredToolbarItem(.newTab), showsConfiguredToolbarItem(.menu)].filter { $0 }.count
         return ToolbarDockActionsSlot(manager: model.downloads, otherButtons: otherButtons,
                                       showsDownloads: showsDownloadsButton, visibility: appearance.downloadButtonVisibility,
                                       downloadsPresented: model.panel == .downloads, controlWidth: controlWidth)
@@ -1250,9 +1253,9 @@ struct BrowserRootView: View {
             switch item {
             case .navigation:
                 HStack(spacing: 2) {
-                    if showsHomeItem(.back) { toolbarArtworkIcon(.back, 18, 32, palette.ink, enabled: model.canGoBack && !model.isUtilityTabSelected) }
-                    if showsHomeItem(.forward) { toolbarArtworkIcon(.forward, 18, 32, palette.ink, enabled: model.canGoForward && !model.isUtilityTabSelected) }
-                    if showsHomeItem(.reload) {
+                    if showsConfiguredToolbarItem(.back) { toolbarArtworkIcon(.back, 18, 32, palette.ink, enabled: model.canGoBack && !model.isUtilityTabSelected) }
+                    if showsConfiguredToolbarItem(.forward) { toolbarArtworkIcon(.forward, 18, 32, palette.ink, enabled: model.canGoForward && !model.isUtilityTabSelected) }
+                    if showsConfiguredToolbarItem(.reload) {
                         toolbarArtworkIcon(model.loading ? .close : .reload, 18, 32, palette.ink,
                                            enabled: !model.isUtilityTabSelected && !model.isNewPage)
                     }
@@ -1273,8 +1276,8 @@ struct BrowserRootView: View {
                                 if model.downloads.activeCount > 0 { Circle().fill(palette.accent).frame(width: 5, height: 5).padding(3) }
                             }
                     }
-                    if showsHomeItem(.newTab) { toolbarArtworkIcon(.plus, 18, controlWidth, palette.ink) }
-                    if showsHomeItem(.menu) { toolbarArtworkIcon(.menu, 19, controlWidth, palette.subtle) }
+                    if showsConfiguredToolbarItem(.newTab) { toolbarArtworkIcon(.plus, 18, controlWidth, palette.ink) }
+                    if showsConfiguredToolbarItem(.menu) { toolbarArtworkIcon(.menu, 19, controlWidth, palette.subtle) }
                 }
                 .padding(.horizontal, 4).padding(.vertical, 2)
             case .spaces:
@@ -1461,13 +1464,13 @@ struct BrowserRootView: View {
                                     }), visibility: appearance.downloadButtonVisibility,
                                     tabSelected: model.isDownloadsTabSelected, controlWidth: controlWidth, open: model.openDownloads)
             }
-            if showsHomeItem(.newTab) {
+            if showsConfiguredToolbarItem(.newTab) {
                 AerIconButton(symbol: .plus, label: AerText.newPage, palette: palette,
                               isToolbarControl: true, controlWidth: controlWidth, action: model.newPage)
                     .inspectTabsLayout("add-tab")
                     .anchorPreference(key: TabsPopupAnchorKey.self, value: .bounds) { $0 }
             }
-            if showsHomeItem(.menu) {
+            if showsConfiguredToolbarItem(.menu) {
                 toolbarMenu(palette, controlWidth: controlWidth)
             }
         }
@@ -1540,19 +1543,19 @@ struct BrowserRootView: View {
 
     private func navigationButtons(_ palette: AerPalette) -> some View {
         HStack(spacing: 2) {
-            if showsHomeItem(.back) {
+            if showsConfiguredToolbarItem(.back) {
                 AerIconButton(symbol: .back, label: AerText.back, palette: palette,
                               enabled: !model.isUtilityTabSelected && model.canGoBack,
                               isToolbarControl: true, action: model.goBack)
                     .inspectTabsLayout("toolbar-back")
             }
-            if showsHomeItem(.forward) {
+            if showsConfiguredToolbarItem(.forward) {
                 AerIconButton(symbol: .forward, label: AerText.forward, palette: palette,
                               enabled: !model.isUtilityTabSelected && model.canGoForward,
                               isToolbarControl: true, action: model.goForward)
                     .inspectTabsLayout("toolbar-forward")
             }
-            if showsHomeItem(.reload) {
+            if showsConfiguredToolbarItem(.reload) {
                 AerIconButton(symbol: model.loading ? .close : .reload, label: model.loading ? AerText.stop : AerText.reload,
                               palette: palette, enabled: !model.isUtilityTabSelected && !model.isNewPage,
                               isToolbarControl: true, action: model.reloadOrStop)

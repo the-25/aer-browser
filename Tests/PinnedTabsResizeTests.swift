@@ -7,9 +7,9 @@ import WebKit
     override var canBecomeKey: Bool { true }
 }
 
-/// Production break: an inert separator cannot widen the pinned viewport.
-/// Exercise the complete mounted root through NSApplication's native queue;
-/// direct mouseDown calls would miss interference from the tab/window bridge.
+/// The native splitter now resizes the left/right sidebar rather than dividing
+/// the non-scrolling horizontal tab row. Using the real application event
+/// queue still checks that the tab/window bridge leaves the sidebar drag alone.
 @main struct PinnedTabsResizeTests {
     @MainActor private static var watchdog: Timer?
 
@@ -18,7 +18,7 @@ import WebKit
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         watchdog = Timer(timeInterval: 25, repeats: false) { _ in
-            reportTestFailure(TestFailure(description: "Pinned divider native input stalled"))
+            reportTestFailure(TestFailure(description: "Tab sidebar native input stalled"))
         }
         if let watchdog { RunLoop.main.add(watchdog, forMode: .common) }
         let observer = NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification,
@@ -27,7 +27,7 @@ import WebKit
                 do {
                     try await checkResize()
                     watchdog?.invalidate(); watchdog = nil
-                    print("PASS: queued native pinned divider drag, bounds, reset, keyboard, native identity, lazy pages, resize memory and independent private state")
+                    print("PASS: queued native sidebar drag, bounds, reset, keyboard/accessibility, native identity, lazy pages, resize memory and independent private state")
                     RunLoop.main.perform { app.terminate(nil) }
                 } catch { reportTestFailure(error) }
             }
@@ -39,100 +39,85 @@ import WebKit
     @MainActor private static func checkResize() async throws {
         let f = try await Fixture()
         defer { f.close() }
-        let originalPins = try f.scroll(pinned: true)
-        let originalPages = try f.scroll(pinned: false)
-        let originalPinDocument = originalPins.documentView
-        let originalPageDocument = originalPages.documentView
-        let initialWidth = originalPins.contentView.bounds.width
-        let initialPagesWidth = originalPages.contentView.bounds.width
+        let originalScroll = try f.scroll()
+        let originalDocument = originalScroll.documentView
+        let initialWidth = try f.width()
         let order = f.model.pages.map(\.id)
         let active = f.model.activeID
         let liveCount = f.model.livePageCount
         let activeWeb = f.model.webView(for: active)
         let windowFrame = f.window.frame
-        try require(originalPins !== originalPages && initialWidth > 32 && initialPagesWidth >= 104,
-                    "Fixture needs two independent native tab viewports")
-        try require(liveCount == 1 && activeWeb != nil, "The root must mount only its active about:blank page")
-
-        // Dynamic native lookup keeps RED a runtime failure against today's row.
         let handle = try f.handle()
-        try require(handle.bounds.width >= 16 && handle.bounds.height >= 32,
-                    "The separator must provide a usable native resize target")
-        try require(!(handle.accessibilityLabel() ?? "").isEmpty,
-                    "The native divider must expose its purpose to accessibility")
-        try await f.drag(by: 160)
-        try require(abs(originalPins.contentView.bounds.width - initialWidth - 160) < 2,
-                    "Dragging the separator right must expand pinned tabs by the window-coordinate delta; before=\(initialWidth), after=\(originalPins.contentView.bounds.width)")
-        try require(abs(originalPages.contentView.bounds.width - initialPagesWidth + 160) < 2,
-                    "Pinned expansion must yield width from the existing ordinary viewport")
-        try await f.drag(by: -80)
-        try require(abs(originalPins.contentView.bounds.width - initialWidth - 80) < 2,
-                    "Dragging left must shrink the pinned group on the same native control")
+        try require(abs(initialWidth - TabLayout.left.sidebarWidth) < 1 && originalDocument != nil,
+                    "The left sidebar must start at its default width and retain a native scrolling document")
+        try require(liveCount == 1 && activeWeb != nil, "Showing the pinned and ordinary tabs must load only the active page")
+        try require(handle.bounds.width >= 11 && handle.bounds.height >= 32 && handle.accessibilityRole() == .splitter,
+                    "The sidebar edge must expose a usable native accessibility splitter")
+        try require(!(handle.accessibilityLabel() ?? "").isEmpty, "The native splitter must describe its purpose")
 
-        f.window.setContentSize(NSSize(width: 1_600, height: 650))
-        await f.settle()
-        try await f.drag(by: 2_000)
-        try require(abs(originalPins.contentView.bounds.width - 860) < 1,
-                    "Expansion in a wide window must stop at the 24 pins' actual content width")
-        f.window.setContentSize(NSSize(width: 1_000, height: 650))
-        await f.settle()
-        try require(originalPages.contentView.bounds.width >= 103.5,
-                    "Expansion must retain a usable ordinary tab when the window becomes narrower")
-        try await f.drag(by: -2_000)
-        try require(abs(originalPins.contentView.bounds.width - 32) < 1,
-                    "Contraction must retain one complete 32pt pin")
+        try await f.drag(by: 80)
+        try require(abs(try f.width() - initialWidth - 80) < 2,
+                    "Dragging the sidebar edge right must grow the real sidebar by the window-coordinate delta")
+        try await f.drag(by: -40)
+        try require(abs(try f.width() - initialWidth - 40) < 2,
+                    "Dragging left must shrink the sidebar without replacing the handle")
         try await f.click(clickCount: 2)
-        try require(abs(originalPins.contentView.bounds.width - initialWidth) < 1,
-                    "Double-click must restore the compact default")
-        try await f.cancelledDrag(by: 110)
-        try require(abs(originalPins.contentView.bounds.width - initialWidth) < 1,
-                    "Escape must cancel the divider's original drag sequence and restore its starting preference")
+        try require(abs(try f.width() - initialWidth) < 1 && f.model.preferences.appearance.tabSidebarWidth == nil,
+                    "Double-click must reset persisted width to the sidebar default")
 
-        try require(f.window.makeFirstResponder(try f.handle()), "The divider must support native keyboard focus")
+        try await f.cancelledDrag(by: 70)
+        try require(abs(try f.width() - initialWidth) < 1 && f.model.preferences.appearance.tabSidebarWidth == nil,
+                    "Escape must cancel the original mouse sequence and restore its starting preference")
+        try require(f.window.makeFirstResponder(try f.handle()), "The sidebar splitter must support native keyboard focus")
         try await f.key(code: 124, characters: "\u{f703}")
-        try require(originalPins.contentView.bounds.width > initialWidth + 1,
-                    "Right Arrow on the focused native divider must expand pinned tabs")
-        let keyboardWidth = originalPins.contentView.bounds.width
-        try require(try f.handle().accessibilityPerformIncrement(), "The divider must support accessibility adjustment")
+        try require(abs(try f.width() - initialWidth - 32) < 1, "Right Arrow must widen a focused left sidebar")
+        let keyboardWidth = try f.width()
+        try require(try f.handle().accessibilityPerformIncrement(), "The sidebar splitter must support accessibility adjustment")
         await f.settle()
-        try require(originalPins.contentView.bounds.width > keyboardWidth + 1,
-                    "The accessibility increment must expand the actual pinned viewport")
-        try await f.click(clickCount: 2)
-        try await f.drag(by: 372)
-        let preferredWidth = originalPins.contentView.bounds.width
-        try require(preferredWidth > 590, "Fixture must request a width large enough to clamp in a 700pt window")
+        try require(abs(try f.width() - keyboardWidth - 32) < 1, "The accessibility increment must widen the actual sidebar")
+
+        try await f.drag(by: -2_000)
+        try require(abs(try f.width() - CGFloat(TabSidebarWidth.minimum)) < 1,
+                    "Contraction must stop at the supported width for both pinned and ordinary tabs")
+        try await f.drag(by: 2_000)
+        let preferredWidth = try f.width()
+        try require(abs(preferredWidth - TabSidebarWidth.maximum(in: f.host.bounds.width)) < 1 &&
+                    f.model.preferences.appearance.tabSidebarWidth == Int(preferredWidth),
+                    "Expansion must stop at the window's supported maximum and persist that preference")
         f.window.setContentSize(NSSize(width: 700, height: 650))
         await f.settle()
-        try require(originalPins.contentView.bounds.width < preferredWidth - 20 && originalPages.contentView.bounds.width >= 103.5,
-                    "Shrinking the window must clamp the visible pin width and preserve ordinary tabs")
+        let clampedWidth = TabSidebarWidth.maximum(in: f.host.bounds.width)
+        try require(clampedWidth < preferredWidth && abs(try f.width() - clampedWidth) < 1 &&
+                    f.model.preferences.appearance.tabSidebarWidth == Int(preferredWidth),
+                    "A narrow window must clamp the sidebar without overwriting the user preference")
         f.window.setContentSize(NSSize(width: 1_000, height: 650))
         await f.settle()
-        try require(abs(originalPins.contentView.bounds.width - preferredWidth) < 1,
-                    "Growing the window must recover the user's preferred width")
+        try require(abs(try f.width() - preferredWidth) < 1, "Growing the window must recover the user's preferred width")
 
-        try require(try f.scroll(pinned: true) === originalPins && f.scroll(pinned: false) === originalPages &&
-                    originalPins.documentView === originalPinDocument && originalPages.documentView === originalPageDocument,
-                    "Resizing must retain both native scroll views and documents")
+        try require(try f.handle() === handle && f.scroll() === originalScroll && originalScroll.documentView === originalDocument,
+                    "Resizing must retain the splitter and the shared native tab viewport")
         try require(f.model.pages.map(\.id) == order && f.model.activeID == active && f.model.livePageCount == liveCount &&
                     f.model.webView(for: active) === activeWeb,
-                    "The divider must not reorder, activate, create or replace page documents")
+                    "Sidebar resizing must not reorder, activate, create or replace page documents")
         try require(abs(f.window.frame.minX - windowFrame.minX) < 1 && abs(f.window.frame.maxY - windowFrame.maxY) < 1,
-                    "Divider input must not begin native window dragging")
+                    "Dragging the sidebar edge must not begin native window dragging")
 
         let privateFixture = try await Fixture(privateMode: true)
         defer { privateFixture.close() }
-        try require(abs(try privateFixture.scroll(pinned: true).contentView.bounds.width - initialWidth) < 1,
-                    "A private window must start with its own compact pin width")
-        try await privateFixture.drag(by: 90)
-        try require(abs(try f.scroll(pinned: true).contentView.bounds.width - preferredWidth) < 1,
-                    "Private resizing must not change another window's preference")
+        try require(abs(try privateFixture.width() - initialWidth) < 1,
+                    "An independent private window must start with the default sidebar width")
+        try await privateFixture.drag(by: 60)
+        try require(abs(try privateFixture.width() - initialWidth - 60) < 2 &&
+                    abs(try f.width() - preferredWidth) < 1 && f.model.preferences.appearance.tabSidebarWidth == Int(preferredWidth),
+                    "Private resizing must affect the private sidebar without changing another window")
         f.window.makeKeyAndOrderFront(nil)
         f.host = NSHostingView(rootView: BrowserRootView(model: f.model))
         f.window.contentView = f.host
         await f.settle()
-        try require(abs(try f.scroll(pinned: true).contentView.bounds.width - preferredWidth) < 1,
-                    "The same window model must remember pin width after the row is remounted")
+        try require(abs(try f.width() - preferredWidth) < 1,
+                    "The same window model must remember the sidebar width after remounting")
     }
+
 
     @MainActor private final class Fixture {
         let folder: URL
@@ -151,11 +136,12 @@ import WebKit
                 + (1...4).map { PageRecord(id: "page-\($0)", title: "Page \($0)", url: "about:blank") }
             model.activeID = "page-1"
             model.preferences.theme = "light"
+            model.preferences.appearance.tabLayout = .left
             host = NSHostingView(rootView: BrowserRootView(model: model))
             window = PinnedResizeWindow(contentRect: NSRect(x: 150, y: 150, width: 1_000, height: 650),
                                         styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            window.title = "aer disposable pinned divider checks"
+            window.title = "aer disposable sidebar checks"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
@@ -164,7 +150,7 @@ import WebKit
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             await settle()
-            try require(NSApp.isActive && window.isKeyWindow, "The disposable divider fixture must own native input")
+            try require(NSApp.isActive && window.isKeyWindow, "The disposable sidebar fixture must own native input")
         }
 
         func close() {
@@ -180,19 +166,27 @@ import WebKit
             if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) { host.cacheDisplay(in: host.bounds, to: bitmap) }
         }
 
-        func handle() throws -> NSView {
-            guard let value = find("aer-pinned-tabs-resize", in: host) else {
-                throw TestFailure(description: "The pinned/ordinary separator must expose a native resize handle; the current separator is inert")
+        func handle() throws -> PinnedTabsResizeView {
+            guard let value = find("aer-tab-sidebar-resize", in: host) as? PinnedTabsResizeView else {
+                throw TestFailure(description: "A full sidebar must expose its production native width splitter")
             }
             return value
         }
 
-        func scroll(pinned: Bool) throws -> NSScrollView {
-            let identifier = pinned ? "aer-layout-pinned-pin-1" : "aer-layout-tab-select-page-1"
-            guard let view = find(identifier, in: host), let scroll = view.enclosingScrollView else {
-                throw TestFailure(description: "Missing production native \(pinned ? "pinned" : "ordinary") scroll viewport")
+        func scroll() throws -> NSScrollView {
+            guard let pin = find("aer-layout-pinned-pin-1", in: host),
+                  let page = find("aer-layout-tab-select-page-1", in: host),
+                  let viewport = pin.enclosingScrollView, page.enclosingScrollView === viewport else {
+                throw TestFailure(description: "Pinned and ordinary entries must share the production vertical sidebar")
             }
-            return scroll
+            return viewport
+        }
+
+        func width() throws -> CGFloat {
+            guard let sidebar = find("aer-layout-tab-strip", in: host) else {
+                throw TestFailure(description: "Missing native sidebar geometry")
+            }
+            return sidebar.bounds.width
         }
 
         func drag(by delta: CGFloat) async throws {
@@ -232,7 +226,7 @@ import WebKit
                   let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: characters,
                                             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else {
-                throw TestFailure(description: "Could not create divider keyboard input")
+                throw TestFailure(description: "Could not create splitter keyboard input")
             }
             try await post([down, up])
             await settle()
@@ -243,7 +237,7 @@ import WebKit
             guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                  windowNumber: window.windowNumber, context: nil, eventNumber: nextEventNumber,
                                                  clickCount: clickCount, pressure: type == .leftMouseUp ? 0 : 1) else {
-                throw TestFailure(description: "Could not create pinned divider native mouse event")
+                throw TestFailure(description: "Could not create pinned splitter native mouse event")
             }
             return event
         }
@@ -257,13 +251,13 @@ import WebKit
                   let monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined, handler: { event in
                       if event.data1 == ticket { delivered = true; return nil }
                       return event
-                  }) else { throw TestFailure(description: "Could not create pinned divider native event queue barrier") }
+                  }) else { throw TestFailure(description: "Could not create pinned splitter native event queue barrier") }
             defer { NSEvent.removeMonitor(monitor) }
             for event in events { NSApp.postEvent(event, atStart: false) }
             NSApp.postEvent(barrier, atStart: false)
             let deadline = ProcessInfo.processInfo.systemUptime + 2
             while !delivered && ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(5)) }
-            try require(delivered, "All native divider events must leave the application queue before their result is inspected")
+            try require(delivered, "All native splitter events must leave the application queue before their result is inspected")
         }
 
         private func find(_ identifier: String, in view: NSView) -> NSView? {

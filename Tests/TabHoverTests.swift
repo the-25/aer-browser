@@ -119,10 +119,11 @@ import WebKit
                        PageRecord(id: "A", title: "Current page", url: "about:blank"),
                        PageRecord(id: "B", title: "A long background article title that wraps in its compact hover card", url: "https://lazy.example/article")]
         model.activeID = "A"
-        model.preferences.theme = "dark"
-        let host = NSHostingView(rootView: BrowserRootView(model: model))
+        // Regular browser chrome follows the native color scheme, not the old theme preference.
+        let host = NSHostingView(rootView: BrowserRootView(model: model).environment(\.colorScheme, .dark))
         let window = HoverFixtureWindow(contentRect: CGRect(x: -10000, y: -10000, width: 700, height: 500),
                                         styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -146,20 +147,25 @@ import WebKit
         try require(model.pageResourceState("B") == .unloaded, "The card must preserve the lazy page's resource state")
         guard let anchor = bridge.state.anchor else { throw TestFailure(description: "A visible card must have a real tab anchor") }
         let card = TabHoverLayout.cardFrame(anchor: anchor, canvas: host.bounds.size)
-        let pixel = try pixel(at: CGPoint(x: card.minX + 18, y: card.maxY - 8), in: host)
+        let samplePoint = CGPoint(x: card.minX + 18, y: card.maxY - 8)
+        let visiblePixel = try pixel(at: samplePoint, in: host)
+        let expected = NSColor(AerPalette(.dark, neutral: true).floating)
         guard let beforeBitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw TestFailure(description: "Could not capture hover failure diagnostic") }
         host.cacheDisplay(in: host.bounds, to: beforeBitmap)
         guard let beforePNG = beforeBitmap.representation(using: .png, properties: [:]) else { throw TestFailure(description: "Could not encode hover failure diagnostic") }
         let screenshotDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/perf", isDirectory: true)
         try FileManager.default.createDirectory(at: screenshotDirectory, withIntermediateDirectories: true)
         try beforePNG.write(to: screenshotDirectory.appendingPathComponent("tab-memory-hover-before.png"))
-        try require(matches(pixel, NSColor(AerPalette(.dark).floating)),
-                    "The complete root must render the card below the ScrollView instead of clipping it to the tab row; actual=\(pixel), expected=\(NSColor(AerPalette(.dark).floating))")
+        try require(matches(visiblePixel, expected),
+                    "The visible root card must paint below the tab row; actual=\(visiblePixel), expected=\(expected)")
 
         // Native input dismisses through the real local event monitor, without consuming the event.
         try send(.leftMouseDown, at: CGPoint(x: 10, y: 120), host: host, window: window)
         try send(.leftMouseUp, at: CGPoint(x: 10, y: 120), host: host, window: window)
         try require(bridge.state.pageID == nil, "Mouse-down must dismiss an already visible card")
+        await settle(220)
+        try require(!matches(try pixel(at: samplePoint, in: host), expected),
+                    "Dismissing the card must restore the actual web content at that same sample point")
         try send(.mouseMoved, at: tabPoint, host: host, window: window)
         await settle(60)
         guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],

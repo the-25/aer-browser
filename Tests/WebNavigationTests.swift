@@ -69,6 +69,13 @@ import Darwin
         _ = try await view.evaluateJavaScript("document.title = 'Title changed during import'")
         try await waitForTitle("Title changed during import", view)
         model.webStateChanged(model.activeID)
+        try require(model.dataImportBusy && model.hasUnsavedSession &&
+                    model.pages.first(where: { $0.id == model.activeID })?.title == "Title changed during import",
+                    "The live document title must be dirty while the fixture import still owns the transaction")
+        // A title save is normally coalesced; explicitly request it while the
+        // writer is held so this test exercises the *deferred* save path,
+        // rather than racing the 500ms timer against the fixture's COMMIT.
+        model.retrySessionSaving()
         try require(sqlite3_exec(writer, "COMMIT", nil, nil, nil) == SQLITE_OK, "Release the fixture writer")
         do { try await pendingImport.value; throw testError("The fixture import must fail") }
         catch is CoreStoreError { }

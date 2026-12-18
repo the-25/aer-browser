@@ -364,10 +364,15 @@ import WebKit
         let records = [PageRecord(id: "a", title: "A", url: ""), PageRecord(id: "b", title: "B", url: "")]
         let (_, model) = try await fixture(folder, "guards", pages: records)
         defer { model.shutdown() }
-        for state in ["welcome", "import", "history", "settings", "importing", "downloads"] {
-            model.welcomePresented = state == "welcome"
-            model.dataImportBusy = state == "import"
-            model.panel = BrowserPanel(rawValue: state)
+        let blocked: [(String, Bool, Bool, BrowserPanel?)] = [
+            ("welcome", true, false, nil), ("active import", false, true, nil),
+            ("history", false, false, .history), ("settings", false, false, .settings),
+            ("create space", false, false, .createSpace), ("downloads", false, false, .downloads)
+        ]
+        for (state, welcome, importing, panel) in blocked {
+            model.welcomePresented = welcome
+            model.dataImportBusy = importing
+            model.panel = panel
             model.searchText = "Blocked draft"
             model.searchEdited = true
             try require(!model.canSwitchPages && !model.canDuplicatePage("a") && !model.canCloseOtherPages("a") && !model.canClosePagesToRight(of: "a"),
@@ -382,6 +387,12 @@ import WebKit
         invokeAllCommands(model, target: "missing", includeSelection: false)
         try require(model.pages == records && model.activeID == "a" && model.searchText == "Blocked draft" && !model.canReopenClosedPage,
                     "Stale context targets must leave every tab and draft intact")
+        // Import setup is now an actual utility tab; browsing is blocked only once an import runs.
+        model.showImport()
+        try require(model.isImportTabSelected && model.canSwitchPages, "Idle Import must be a switchable tab, not a blocking modal")
+        model.selectNumberedPage(2)
+        try require(!model.isImportTabSelected && model.activeID == "b" && model.pages == records,
+                    "Selecting an ordinary tab must leave idle Import without rewriting the session")
         let preparing = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("preparing.sqlite3")), websiteDataStore: .nonPersistent(), automaticallyShowWelcome: true)
         preparing.pages.append(PageRecord(id: "second", title: "Second", url: ""))
         let before = preparing.pages

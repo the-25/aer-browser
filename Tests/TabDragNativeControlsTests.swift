@@ -128,9 +128,12 @@ import WebKit
         let oldPoint = NSPoint(x: oldLabel.midX, y: oldLabel.midY)
         model.closeOtherPages("B")
         try require(model.pages.map(\.id) == ["B"], "Close Others must leave B before checking native row teardown")
-        try await Task.sleep(for: .milliseconds(180))
-        host.layoutSubtreeIfNeeded()
-        try require(find("tab-strip", in: host) == nil, "The tab row must disappear when only B remains")
+        try require(!model.preferences.appearance.alwaysShowTabs && model.selectableTabCount == 1,
+                    "This fixture must leave exactly one ordinary tab with Always show tabs off")
+        try await wait("The tab row must disappear when only B remains") {
+            host.layoutSubtreeIfNeeded()
+            return find("tab-strip", in: host) == nil
+        }
         guard let web = model.webView(for: "B") else { throw TestFailure(description: "B must retain its actual WebKit view") }
         web.loadHTMLString("<!doctype html><html><head><title>Page B</title><style>html,body{margin:0;width:100%;height:100%;background:#e9f2e7}</style></head><body><script>window.nativeDowns=0;document.addEventListener('mousedown',()=>window.nativeDowns++);</script></body></html>", baseURL: nil)
         let readyDeadline = ProcessInfo.processInfo.systemUptime + 5

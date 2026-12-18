@@ -46,17 +46,18 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 @MainActor
 final class SettingsNavigationState: ObservableObject {
     @Published var selection: SettingsSection = .general
-    @Published private var previousHomeVisibility: (logo: Bool, hiddenItems: [HomeChromeItem])?
+    @Published private var previousHomeVisibility: (logo: Bool, bookmarksBar: Bool, hiddenItems: [HomeChromeItem])?
 
     var canUndoHomeVisibility: Bool { previousHomeVisibility != nil }
 
     func setHomeControlsVisible(_ visible: Bool, in model: BrowserModel) {
         var preferences = model.preferences
         let hiddenItems = visible ? [] : HomeChromeItem.allCases
-        guard preferences.appearance.showHomeLogo != visible ||
+        guard preferences.appearance.showHomeLogo != visible || preferences.appearance.showBookmarksBar != visible ||
                 preferences.appearance.hiddenHomeItems != hiddenItems else { return }
-        previousHomeVisibility = (preferences.appearance.showHomeLogo, preferences.appearance.hiddenHomeItems)
+        previousHomeVisibility = (preferences.appearance.showHomeLogo, preferences.appearance.showBookmarksBar, preferences.appearance.hiddenHomeItems)
         preferences.appearance.showHomeLogo = visible
+        preferences.appearance.showBookmarksBar = visible
         preferences.appearance.hiddenHomeItems = hiddenItems
         model.updatePreferences(preferences)
     }
@@ -66,7 +67,7 @@ final class SettingsNavigationState: ObservableObject {
         var hiddenItems = Set(preferences.appearance.hiddenHomeItems)
         if visible { hiddenItems.remove(item) } else { hiddenItems.insert(item) }
         preferences.appearance.hiddenHomeItems = HomeChromeItem.allCases.filter(hiddenItems.contains)
-        if item == .bookmarksBar && visible { preferences.appearance.showBookmarksBar = true }
+        if item == .bookmarksBar { preferences.appearance.showBookmarksBar = visible }
         guard preferences != model.preferences else { return }
         discardHomeVisibilityUndo()
         model.updatePreferences(preferences)
@@ -76,6 +77,7 @@ final class SettingsNavigationState: ObservableObject {
         guard let previousHomeVisibility else { return }
         var preferences = model.preferences
         preferences.appearance.showHomeLogo = previousHomeVisibility.logo
+        preferences.appearance.showBookmarksBar = previousHomeVisibility.bookmarksBar
         preferences.appearance.hiddenHomeItems = previousHomeVisibility.hiddenItems
         discardHomeVisibilityUndo()
         model.updatePreferences(preferences)
@@ -1392,6 +1394,11 @@ struct SettingsRootView: View {
         let shape = RoundedRectangle(cornerRadius: 11)
         return VStack(alignment: .leading, spacing: 0) {
             homeControlsHeader
+            Text(AerL10n.string("Toolbar controls apply on new tabs and websites."))
+                .font(.system(size: 11))
+                .foregroundStyle(palette.subtle)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 9)
             rule
             HStack(spacing: 10) {
                 Text(AerL10n.string("Open Settings when the browser menu is hidden"))
@@ -1424,8 +1431,6 @@ struct SettingsRootView: View {
                     ForEach(HomeChromeItem.available(hasCustomSpaces: model.hasCustomSpaces)) { item in
                         rule
                         homeControlToggle(item.titleKey, isOn: homeItemVisibility(item), anchor: "home-\(item.rawValue)",
-                                          detail: item == .bookmarksBar && !model.preferences.appearance.showBookmarksBar
-                                              ? "Turning this on also shows the bookmarks bar on websites." : nil,
                                           invalidatesUndo: false)
                     }
                     rule
@@ -1456,7 +1461,7 @@ struct SettingsRootView: View {
             } label: {
                 HStack(spacing: 10) {
                     settingIcon("slider.horizontal.3")
-                    Text(AerL10n.string("New tab controls"))
+                    Text(AerL10n.string("Toolbar and new tab controls"))
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
                     HStack(spacing: 7) {
@@ -1494,38 +1499,26 @@ struct SettingsRootView: View {
     }
 
     private func homeControlToggle(_ titleKey: String, isOn: Binding<Bool>, anchor: String,
-                                   detail: String? = nil,
                                    invalidatesUndo: Bool = true) -> some View {
         Toggle(isOn: Binding(get: { isOn.wrappedValue }, set: { visible in
             if invalidatesUndo { navigation.discardHomeVisibilityUndo() }
             isOn.wrappedValue = visible
         })) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(AerL10n.string(titleKey))
-                if let detail {
-                    Text(AerL10n.string(detail))
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.subtle)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(AerL10n.string(titleKey))
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch)
         .font(.system(size: 13))
         .padding(.horizontal, 14)
-        .padding(.vertical, detail == nil ? 0 : 7)
         .frame(minHeight: 34)
         .accessibilityLabel(AerL10n.string(titleKey))
-        .accessibilityHint(detail.map { AerL10n.string($0) } ?? "")
         .accessibilityIdentifier("aer-settings-\(anchor)")
         .id(anchor)
     }
 
     private func homeItemVisibility(_ item: HomeChromeItem) -> Binding<Bool> {
         Binding(get: {
-            let appearance = model.preferences.appearance
-            return !appearance.hiddenHomeItems.contains(item) && (item != .bookmarksBar || appearance.showBookmarksBar)
+            model.preferences.appearance.isToolbarItemEnabled(item)
         }, set: { visible in
             navigation.setHomeItemVisible(visible, item: item, in: model)
         })

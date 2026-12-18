@@ -35,7 +35,9 @@ import WebKit
         try require(FileManager.default.changeCurrentDirectoryPath(memoryFolder.path), "Memory fixture directory must be active")
         defer { FileManager.default.changeCurrentDirectoryPath(previousDirectory) }
         let memory = CoreStore(inMemory: ())
-        let record = PageRecord(id: "private-memory", title: "Private memory sentinel", url: "https://private.invalid/memory", pinned: true)
+        var record = PageRecord(id: "private-memory", title: "Private memory sentinel", url: "https://private.invalid/memory")
+        record.setPinned(true) // Match a real pin, including its durable destination.
+        try require(record.pinnedURL == record.url, "The memory fixture must round-trip a real pin destination")
         _ = try await memory.execute(["op": "save_session", "pages": try json([record]), "activeID": record.id])
         _ = try await memory.execute(["op": "visit", "url": record.url, "title": record.title])
         let sameStore = try await memory.execute(["op": "snapshot"])
@@ -210,6 +212,7 @@ import WebKit
         model.togglePagePin(model.activeID)
         let changed = Preferences(theme: "dark", searchEngine: "yandex", palette: "milk", language: "ru")
         model.updatePreferences(changed)
+        try await wait("The regular comparison session must finish saving") { !model.hasUnsavedSession && model.sessionSaveError == nil }
         let snapshot = try await store.execute(["op": "snapshot"])
         try require(!model.isPrivate && snapshot.pages.first?.url == url.absoluteString && snapshot.pages.first?.pinned == true &&
                     snapshot.history.contains(where: { $0.url == url.absoluteString }) && snapshot.preferences == changed,

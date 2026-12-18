@@ -77,7 +77,7 @@ import WebKit
             model.webStateChanged("a")
             model.webStateChanged("b")
         }
-        await drain(store)
+        try await settle(model, store: store)
         let writes = try sessionWriteCount(database: database)
         try require(pagePublications == 0 && writes == 0 && loadingPublications == 0 &&
                     progressPublications == 0 && backPublications == 0 && forwardPublications == 0 && errorPublications == 0,
@@ -153,11 +153,21 @@ import WebKit
     }
 
     @MainActor private static func settle(_ model: BrowserModel, store: CoreStore) async throws {
-        // Let final WebKit KVO/document-ready callbacks arrive before starting counters.
+        // WK callbacks arrive on the main actor; the app coalesces title/scroll saves
+        // before enqueueing SQLite work. Flushing only today's queue could miss a
+        // scheduled write and count it as the effect of the next callback.
         try await Task.sleep(for: .milliseconds(100))
-        await drain(store)
-        try require(!model.hasUnsavedSession && model.sessionSaveError == nil,
-                    "The publication fixture must finish saving before counting callbacks")
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        repeat {
+            await drain(store)
+            if let error = model.sessionSaveError {
+                throw TestFailure(description: "The publication fixture could not save its session: " + error)
+            }
+            if !model.hasUnsavedSession { return }
+            try await Task.sleep(for: .milliseconds(20))
+        } while clock.now < deadline
+        throw TestFailure(description: "The publication fixture did not finish saving its isolated session")
     }
 
     @MainActor private static func drain(_ store: CoreStore) async {

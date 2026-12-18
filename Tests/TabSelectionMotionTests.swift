@@ -62,26 +62,31 @@ import WebKit
         let fixture = try await Fixture(pinned: pinned, animationsDisabled: animationsDisabled)
         defer { fixture.close() }
         let targets = try NativeTargets(in: fixture.host, pinned: pinned)
-        let initial = try tint(in: fixture.host, band: targets.band, capture: "before-\(pinned)-\(animationsDisabled)")
+        var reference: FillReference?
+        let initial = try tint(in: fixture.host, band: targets.band, reference: &reference, capture: "before-\(pinned)-\(animationsDisabled)")
         let initialSlot = try unique("tab-slot-A", in: fixture.host)
-        let paintOffset = initial.x - initialSlot.convert(initialSlot.bounds, to: fixture.host).midX
+        let aMidX = initialSlot.convert(initialSlot.bounds, to: fixture.host).midX
+        try require(abs(initial.x - aMidX) < 2, "Initial selection must be centered on A: pixels=\(initial), expected=\(aMidX)")
         try await click(try fixture.selectTarget("C"), window: fixture.window)
         // The delivery barrier is the first opportunity after native input.
         // Waiting for decoration must never delay the selected document.
         try checkActive("C", fixture: fixture)
         try targets.check(in: fixture.host)
-        var samples = [try tint(in: fixture.host, band: targets.band)]
+        var samples = [try tint(in: fixture.host, band: targets.band, reference: &reference)]
         for index in 0..<9 {
             try await Task.sleep(for: .milliseconds(10))
-            samples.append(try tint(in: fixture.host, band: targets.band,
+            samples.append(try tint(in: fixture.host, band: targets.band, reference: &reference,
                                     capture: index == 2 ? "during-\(pinned)-\(animationsDisabled)" : nil))
             try targets.check(in: fixture.host)
             try checkActive("C", fixture: fixture)
         }
         try await Task.sleep(for: .milliseconds(220))
-        let settled = try tint(in: fixture.host, band: targets.band, capture: "after-\(pinned)-\(animationsDisabled)")
+        let settled = try tint(in: fixture.host, band: targets.band, reference: &reference, capture: "after-\(pinned)-\(animationsDisabled)")
         try require(settled.x - initial.x > (pinned ? 45 : 250),
                     "Selecting C must move the rendered selected tint from A to C: initial=\(initial), settled=\(settled)")
+        let cSlot = try unique("tab-slot-C", in: fixture.host)
+        let cMidX = cSlot.convert(cSlot.bounds, to: fixture.host).midX
+        try require(abs(settled.x - cMidX) < 2, "Settled selection must be centered on C: pixels=\(settled), expected=\(cMidX)")
         print("SELECTION PIXELS: pinned=\(pinned) animationsDisabled=\(animationsDisabled) initial=\(initial) samples=\(samples) settled=\(settled)")
         if animationsDisabled {
             try require(samples.allSatisfy { abs($0.x - settled.x) < 2 },
@@ -103,10 +108,10 @@ import WebKit
         try checkActive("B", fixture: fixture)
         try targets.check(in: fixture.host)
         try await Task.sleep(for: .milliseconds(300))
-        let final = try tint(in: fixture.host, band: targets.band, capture: "rapid-final-\(pinned)-\(animationsDisabled)")
+        let final = try tint(in: fixture.host, band: targets.band, reference: &reference, capture: "rapid-final-\(pinned)-\(animationsDisabled)")
         let bSlot = try unique("tab-slot-B", in: fixture.host)
         let bFrame = bSlot.convert(bSlot.bounds, to: fixture.host)
-        try require(abs(final.x - (bFrame.midX + paintOffset)) < 2,
+        try require(abs(final.x - bFrame.midX) < 2,
                     "Rapid C→A→B input must leave one selected tint centered on B: pixels=\(final), B slot=\(bFrame)")
         try checkActive("B", fixture: fixture)
         try targets.check(in: fixture.host)
@@ -164,10 +169,16 @@ import WebKit
         }
     }
 
-    /// Read only the selected pale sage paint in a top band that contains no
-    /// favicon, title, or close icon. Neither production animation state nor
-    /// tab-width calculations supply the expected intermediate position.
-    @MainActor private static func tint(in host: NSView, band: CGRect, capture: String? = nil) throws -> TintSample {
+    /// Calibrate once from the first rendered frame, not from production color
+    /// or motion state. This light fixture has empty trailing row space; the
+    /// upper band of a slot has no text, icon, divider or close button.
+    private struct FillReference {
+        let rows: Range<Int>
+        let maximumLightness: Double // Upper cutoff; darker selected/stroke pixels are included.
+    }
+
+    @MainActor private static func tint(in host: NSView, band: CGRect, reference: inout FillReference?,
+                                       capture: String? = nil) throws -> TintSample {
         host.layoutSubtreeIfNeeded()
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw TestFailure(description: "Cannot allocate selection bitmap") }
         host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -191,26 +202,43 @@ import WebKit
         let top = host.isFlipped ? band.minY - host.bounds.minY : host.bounds.maxY - band.maxY
         let first = max(0, Int((top + 2) * scaleY))
         let last = min(height, Int((top + 6) * scaleY))
-        // The cached CGImage can expose either native bitmap row direction.
-        // Its mirrored band is blank white in this 70pt standalone host.
-        var rows = Set(first..<last)
-        for row in first..<last { rows.insert(height - row - 1) }
-        var totalX = 0.0, totalXX = 0.0, count = 0
-        for y in rows {
-            for x in 0..<width {
-                let offset = (y * width + x) * 4
-                let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
-                // White, text, and the weaker hover fill do not match.
-                if r > 175 && b > 175 && g - r >= 2 && r - b >= 2 {
-                    totalX += Double(x); totalXX += Double(x * x); count += 1
-                }
+        let scaleX = CGFloat(width) / host.bounds.width
+        func lightness(x: Int, y: Int) -> Double {
+            let i = (y * width + x) * 4
+            return (Double(pixels[i]) + 2 * Double(pixels[i + 1]) + Double(pixels[i + 2])) / 4
+        }
+        if reference == nil {
+            // A starts selected. Compare its flat interior with the bare row,
+            // trying both CGImage row orders (the other band is white canvas).
+            let selectedX = Int((band.midX - host.bounds.minX) * scaleX)
+            let bareX = width * 9 / 10
+            let bands = [first..<last, (height - last)..<(height - first)]
+            for rows in bands where !rows.isEmpty {
+                let y = (rows.lowerBound + rows.upperBound) / 2
+                let background = lightness(x: bareX, y: y)
+                let contrast = background - lightness(x: selectedX, y: y)
+                guard contrast >= 8 else { continue }
+                // Hover is about half the strength of selection. Only count
+                // near-full fill (or its darker outline), not hover/crossfades.
+                reference = FillReference(rows: rows, maximumLightness: background - 0.8 * contrast)
+                break
             }
         }
-        try require(count > 40, "The selected pale sage background must be visible in the row's empty top band; pixels=\(count), band=\(band), image=\(width)x\(height)")
+        guard let fill = reference else {
+            throw TestFailure(description: "No visibly contrasting selected fill on A in its empty upper band: slot=\(band), image=\(width)x\(height)")
+        }
+        var totalX = 0.0, totalXX = 0.0, count = 0
+        for y in fill.rows {
+            for x in 0..<width where lightness(x: x, y: y) <= fill.maximumLightness {
+                totalX += Double(x); totalXX += Double(x * x); count += 1
+            }
+        }
+        let coverage = Double(count) / (band.width * scaleX * CGFloat(fill.rows.count))
+        try require(coverage >= 0.75 && coverage <= 1.10,
+                    "Expected one slot's worth of selected fill in its empty top band: coverage=\(coverage), pixels=\(count), slot=\(band)")
         let mean = totalX / Double(count)
-        let scaleX = host.bounds.width / CGFloat(width)
-        return TintSample(x: CGFloat(mean) * scaleX + host.bounds.minX,
-                          spread: CGFloat(sqrt(max(0, totalXX / Double(count) - mean * mean))) * scaleX,
+        return TintSample(x: (CGFloat(mean) + 0.5) / scaleX + host.bounds.minX,
+                          spread: CGFloat(sqrt(max(0, totalXX / Double(count) - mean * mean))) / scaleX,
                           count: count)
     }
 

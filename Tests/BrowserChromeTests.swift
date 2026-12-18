@@ -169,13 +169,168 @@ private final class ToolbarFadePixels: NSObject, SCStreamOutput {
                     "Hostless pages must keep their title")
     }
 
+    @MainActor private static func verifySharedToolbarVisibility() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aer-toolbar-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = folder.appendingPathComponent("fixture.sqlite3")
+        let store = CoreStore(databaseURL: database)
+        let fixtureBase = ProcessInfo.processInfo.environment["AER_TOOLBAR_FIXTURE_URL"].flatMap(URL.init(string:))
+        let page = fixtureBase?.appendingPathComponent("toolbar-regression") ?? URL(string: "about:blank#toolbar-fixture")!
+        let model = BrowserModel(store: store, websiteDataStore: .nonPersistent(),
+                                 automaticallyShowWelcome: false, passwordStore: InMemoryPasswordStore())
+        await model.restore()
+        model.pages = [PageRecord(id: "home", title: "", url: ""),
+                       PageRecord(id: "fixture", title: "Toolbar fixture", url: page.absoluteString),
+                       PageRecord(id: "other", title: "Second pane", url: "about:blank#second")]
+        model.activeID = "home"
+        let host = ChromeHost(rootView: BrowserRootView(model: model))
+        let window = BrowserWindow(contentRect: NSRect(x: -1800, y: 40, width: 1140, height: 760),
+                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { model.shutdown(); window.orderOut(nil); window.contentView = nil; window.close() }
+
+        let settings = SettingsNavigationState()
+        var prefs = model.preferences
+        prefs.appearance.showHomeLogo = false
+        model.updatePreferences(prefs)
+        let shared = ["bookmarks-button", "download-button", "toolbar-reload"]
+        func refresh() async {
+            await settle(400)
+            host.layoutSubtreeIfNeeded()
+        }
+        settings.setHomeItemVisible(true, item: .bookmarksBar, in: model)
+        await refresh()
+        try require(probe("bookmarks-bar", in: host) != nil, "Enabling the Settings switch must reveal the real bar on Home")
+        for item in [HomeChromeItem.bookmarks, .downloads, .reload, .bookmarksBar] {
+            settings.setHomeItemVisible(false, item: item, in: model)
+        }
+        await refresh()
+        try require(shared.allSatisfy { probe($0, in: host) == nil } && probe("bookmarks-bar", in: host) == nil,
+                    "The Settings switches must hide the buttons and the actual bookmarks bar on Home")
+        model.activateTab("fixture")
+        await refresh()
+        try require(probe("bookmarks-bar", in: host) == nil,
+                    "A bookmarks bar disabled in Settings must stay absent when switching from Home to a website")
+        try require(shared.allSatisfy { probe($0, in: host) == nil } &&
+                    probe("toolbar-menu", in: host) != nil && field(in: host) != nil, "An unselected control must not change")
+        settings.setHomeItemVisible(true, item: .bookmarksBar, in: model)
+        await refresh()
+        try require(probe("bookmarks-bar", in: host) != nil && probe("bookmarks-button", in: host) == nil,
+                    "Enabling only the bar on an open website must reveal it without the bookmarks button")
+        settings.setHomeItemVisible(false, item: .bookmarksBar, in: model)
+        for item in [HomeChromeItem.bookmarks, .downloads, .reload] { settings.setHomeItemVisible(true, item: item, in: model) }
+        settings.setHomeItemVisible(false, item: .menu, in: model)
+        await refresh()
+        try require(probe("bookmarks-bar", in: host) == nil && shared.allSatisfy { probe($0, in: host) != nil } &&
+                    probe("toolbar-menu", in: host) == nil,
+                    "Changing each control must update the active website without navigating")
+        model.activateTab("home")
+        await refresh()
+        try require(shared.allSatisfy { probe($0, in: host) != nil } && probe("bookmarks-bar", in: host) == nil &&
+                    probe("toolbar-menu", in: host) == nil && probe("home-logo", in: host) == nil,
+                    "Returning Home must retain the same settings without bringing back the bar or the logo")
+        model.activateTab("fixture")
+        await refresh()
+        let web = model.webView(for: "fixture")
+        if fixtureBase == nil {
+            // The focused binary also works standalone, with no external HTTP server.
+            web?.loadSimulatedRequest(URLRequest(url: page), responseHTML: "<title>Toolbar navigation fixture</title>")
+        }
+        for _ in 0..<150 {
+            if web?.title == "Toolbar navigation fixture" && web?.isLoading == false { break }
+            await settle(30)
+        }
+        let marker = try await web?.evaluateJavaScript("document.title") as? String
+        try require(marker == "Toolbar navigation fixture", "The toolbar regression must cover a rendered document, not just a model URL")
+        try require(model.placePage("other", on: .right, fraction: 0.5) && model.visiblePageIDs.count == 2,
+                    "Both fixture panes must be visible in Split View")
+        for layout in TabLayout.allCases {
+            var p = model.preferences
+            p.appearance.tabLayout = layout
+            p.appearance.moveToolbarButtonsWithTabs = true
+            model.updatePreferences(p)
+            for enabled in [false, true, false] {
+                settings.setHomeItemVisible(enabled, item: .bookmarksBar, in: model)
+                await refresh()
+                try require((probe("bookmarks-bar", in: host) != nil) == enabled &&
+                            probe("home-settings-recovery", in: host) == nil && probe("home-logo", in: host) == nil &&
+                            model.webView(for: "fixture") === web && model.visiblePageIDs.count == 2,
+                            "Split View must respect the live bar setting without replacing either pane: \(layout), \(enabled)")
+            }
+        }
+        model.exitSplit()
+        model.previewCreateSpace(name: "Toolbar QA", symbol: "briefcase.fill", color: 0)
+        model.previewSwitchSpace("default")
+        model.activateTab("fixture")
+        var top = model.preferences
+        top.appearance.tabLayout = .top
+        top.appearance.alwaysShowTabs = true
+        model.updatePreferences(top)
+        let controls: [(HomeChromeItem, String)] = [(.tabs, "tab-strip"), (.back, "toolbar-back"),
+            (.forward, "toolbar-forward"), (.reload, "toolbar-reload"), (.spaces, "spaces-button"),
+            (.bookmarks, "bookmarks-button"), (.downloads, "download-button"), (.newTab, "add-tab"),
+            (.menu, "toolbar-menu"), (.bookmarksBar, "bookmarks-bar")]
+        try require(Set(controls.map { $0.0 }) == Set(HomeChromeItem.allCases), "Every configurable toolbar control must have a UI probe")
+        for id in ["fixture", "home"] {
+            model.activateTab(id)
+            for enabled in [true, false] {
+                settings.setHomeControlsVisible(enabled, in: model)
+                await refresh()
+                for (_, name) in controls {
+                    try require((probe(name, in: host) != nil) == enabled, "\(name) must follow bulk visibility on \(id): \(enabled)")
+                }
+                try require(field(in: host) != nil, "The address must always remain accessible")
+            }
+        }
+        let saved = try await store.execute(["op": "snapshot"])
+        try require(!saved.preferences.appearance.isToolbarItemEnabled(.bookmarksBar), "Settings must persist the hidden bar")
+        let restored = BrowserModel(store: CoreStore(databaseURL: database), websiteDataStore: .nonPersistent(),
+                                    automaticallyShowWelcome: false, passwordStore: InMemoryPasswordStore())
+        await restored.restore()
+        defer { restored.shutdown() }
+        host.rootView = BrowserRootView(model: restored)
+        for id in ["fixture", "home"] {
+            restored.activateTab(id)
+            await refresh()
+            try require(restored.activeID == id && probe("bookmarks-bar", in: host) == nil &&
+                        controls.allSatisfy { probe($0.1, in: host) == nil },
+                        "Restoring the isolated SQLite profile must keep the actual controls hidden on \(id)")
+        }
+        var regular = restored.preferences
+        regular.appearance.showBookmarksBar = true
+        regular.appearance.hiddenHomeItems = []
+        let privateModel = BrowserModel(store: CoreStore(inMemory: ()), websiteDataStore: .nonPersistent(),
+                                        isPrivate: true, initialPreferences: regular, passwordStore: InMemoryPasswordStore())
+        await privateModel.restore()
+        defer { privateModel.shutdown() }
+        privateModel.pages = [PageRecord(id: "private-home", title: "", url: ""),
+                              PageRecord(id: "private-site", title: "Fixture", url: page.absoluteString)]
+        host.rootView = BrowserRootView(model: privateModel)
+        for id in ["private-home", "private-site"] {
+            privateModel.activateTab(id)
+            await refresh()
+            try require(privateModel.activeID == id && field(in: host) != nil && probe("bookmarks-bar", in: host) == nil &&
+                        probe("bookmarks-button", in: host) == nil, "Regular bookmarks must not appear in private browsing")
+        }
+        print("PASS: all ten toolbar controls, individual and bulk changes, Home ↔ rendered WebKit page, four Split View layouts, isolated profile reopen and private windows")
+
+    }
+
     @MainActor private static func run() async throws {
+        if CommandLine.arguments.contains("--toolbar-visibility-only") {
+            try await verifySharedToolbarVisibility()
+            return
+        }
         if CommandLine.arguments.contains("--sidebar-toolbar-only") {
             try await verifySidebarToolbar(privateMode: CommandLine.arguments.contains("--private-window"))
             return
         }
         try verifySidebarGlass()
         if !CommandLine.arguments.contains("--capture-only") {
+            try await verifySharedToolbarVisibility()
             try await verifyHomeTabEntrance()
             try await verifySetupGuide()
             try await verifyPersistentAddressBar()
@@ -276,8 +431,8 @@ private final class ToolbarFadePixels: NSObject, SCStreamOutput {
         model.activateTab("recent")
         await settle(450)
         host.layoutSubtreeIfNeeded()
-        try require(probe("bookmarks-bar", in: host) != nil && probe("bookmarks-button", in: host) != nil,
-                    "A website must show both bookmark controls despite new-tab visibility preferences")
+        try require(probe("bookmarks-bar", in: host) == nil && probe("bookmarks-button", in: host) == nil,
+                    "A website respects a legacy profile with a hidden bar and a hidden bookmarks button")
         guard let reload = probe("toolbar-reload", in: host) else {
             throw TestFailure(description: "The browser toolbar must expose its reload control")
         }
@@ -485,10 +640,14 @@ private final class ToolbarFadePixels: NSObject, SCStreamOutput {
         model.activateTab("recent")
         await settle(450)
         host.layoutSubtreeIfNeeded()
-        try require(probe("tab-sidebar-card", in: host) != nil && probe("add-tab", in: host) != nil &&
-                    probe("toolbar-reload", in: host) != nil && probe("toolbar-menu", in: host) != nil &&
-                    probe("home-settings-recovery", in: host) == nil,
-                    "A website must restore the normal browser controls and sidebar background")
+        try require(probe("tab-sidebar-card", in: host) == nil && probe("add-tab", in: host) == nil &&
+                    probe("toolbar-reload", in: host) == nil && probe("toolbar-menu", in: host) == nil &&
+                    probe("home-settings-recovery", in: host) == nil && field(in: host) === originalField,
+                    "A website must keep hidden toolbar controls hidden without affecting address input")
+        appearance.appearance.hiddenHomeItems = []
+        model.updatePreferences(appearance)
+        await settle(350)
+        host.layoutSubtreeIfNeeded()
         try model.removeHomeWallpaper(latest.id)
         try require(model.homeWallpapers.isEmpty && model.customHomeImage == nil &&
                     HomeBackground.selected(in: model.preferences) == .none &&
@@ -522,7 +681,12 @@ private final class ToolbarFadePixels: NSObject, SCStreamOutput {
         model.activateTab("recent")
         await settle(300)
         host.layoutSubtreeIfNeeded()
-        try require(probe("spaces-button", in: host) != nil, "The new-tab setting must leave the website button visible")
+        try require(probe("spaces-button", in: host) == nil && probe("space-shortcut-default", in: host) == nil,
+                    "A site must respect the same space-button preference as the new tab")
+        navigation.setHomeItemVisible(true, item: .spaces, in: model)
+        await settle(300)
+        host.layoutSubtreeIfNeeded()
+        try require(probe("spaces-button", in: host) != nil, "Showing the space controls must restore the website button")
         model.removeSpace(workID)
         await settle(300)
         host.layoutSubtreeIfNeeded()
@@ -642,21 +806,45 @@ private final class ToolbarFadePixels: NSObject, SCStreamOutput {
         let windowFrame = window.frame
         window.sendEvent(try event(.mouseMoved, at: outside))
         try require(window.isMovable, "The fixture window must allow dragging outside the group")
-        for point in points {
+        // Sample the actual application queue immediately after each native event,
+        // not an arbitrary wall-clock delay later when AppKit may have delivered
+        // unrelated tracking updates (the integration fixture window is offscreen).
+        for (index, point) in points.enumerated() {
             window.sendEvent(try event(.mouseMoved, at: point))
             try require(!window.isMovable, "The title bar must block dragging before mouse-down at \(point)")
-            NSApp.postEvent(try event(.leftMouseDown, at: point), atStart: false)
-            await settle(70)
-            let pressed = pointer.state
-            let blockedWindowDrag = !window.isMovable
             let dragged = CGPoint(x: point.x + 8, y: point.y + 6)
-            NSApp.postEvent(try event(.leftMouseDragged, at: dragged), atStart: false)
-            await settle(35)
-            NSApp.postEvent(try event(.leftMouseUp, at: dragged), atStart: false)
-            await settle(100)
+            let token = Int(ProcessInfo.processInfo.systemUptime * 1_000_000)
+            func barrier(_ phase: Int) throws -> NSEvent {
+                guard let marker = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                      context: nil, subtype: 0, data1: token, data2: phase) else {
+                    throw TestFailure(description: "Cannot create shared-toolbar delivery barrier")
+                }
+                return marker
+            }
+            var pressed = AerToolbarPointerState()
+            var blockedWindowDrag = false
+            var released = false
+            var sampled: [Int] = []
+            guard let monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined, handler: { received in
+                guard received.data1 == token else { return received }
+                sampled.append(received.data2)
+                if received.data2 == 1 { pressed = pointer.state; blockedWindowDrag = !window.isMovable }
+                if received.data2 == 3 { released = !pointer.state.pressed }
+                return nil
+            }) else { throw TestFailure(description: "Cannot observe the shared-toolbar event queue") }
+            defer { NSEvent.removeMonitor(monitor) }
+            for (phase, e) in [try event(.leftMouseDown, at: point), try event(.leftMouseDragged, at: dragged), try event(.leftMouseUp, at: dragged)].enumerated() {
+                NSApp.postEvent(e, atStart: false)
+                NSApp.postEvent(try barrier(phase + 1), atStart: false)
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 1
+            while sampled.count < 3 && ProcessInfo.processInfo.systemUptime < deadline { await settle(5) }
+            try require(sampled == [1, 2, 3] && released,
+                        "Native mouse-down, drag and up must all be delivered and release the shared surface: sample \(index), phases \(sampled)")
             let expected = pointer.convert(point, from: host)
             try require(pressed.pressed,
-                        "The shared surface must press at \(point), key window: \(window.isKeyWindow), location: \(String(describing: pressed.location))")
+                        "The shared surface must press at \(point), key window: \(window.isKeyWindow), surface attached: \(pointer.window === window), same surface: \(reader(in: host) === pointer), location: \(String(describing: pressed.location))")
             try require(pressed.location.map { hypot($0.x - expected.x, $0.y - expected.y) < 1 } == true,
                         "Pressed location \(String(describing: pressed.location)) must match pointer \(expected)")
             try require(!pointer.state.pressed && pointer.convert(pointer.bounds, to: host) == frame,

@@ -142,7 +142,7 @@ enum SettingsSearchIndex {
         .init(section: .spaces, titleKey: "Create Space…", anchor: "create-space",
               keywords: "add new spaces добавить новое пространства", regularOnly: true),
         .init(section: .search, titleKey: "Search engine", anchor: "search-engine", keywords: "Google Yandex гугл яндекс поисковик"),
-        .init(section: .search, titleKey: "New tab controls", anchor: "home-controls", keywords: "hide toolbar minimal search field only скрыть панель только строка поиска", regularOnly: true),
+        .init(section: .search, titleKey: "Toolbar and new tab controls", anchor: "home-controls", keywords: "new tab controls bookmarks hide toolbar minimal search field only элементы новой вкладки закладки скрыть панель только строка поиска", regularOnly: true),
         .init(section: .search, titleKey: "Show the aer. logo", anchor: "home-logo", keywords: "логотип", regularOnly: true),
         .init(section: .search, titleKey: "Settings button when new tab controls are hidden", anchor: "home-settings-button",
               keywords: "gear шестерёнка шестеренка", regularOnly: true),
@@ -170,7 +170,9 @@ enum SettingsSearchIndex {
     private static func homeEntries(hasCustomSpaces: Bool) -> [SettingsSearchEntry] {
         HomeChromeItem.available(hasCustomSpaces: hasCustomSpaces).map { item in
             SettingsSearchEntry(section: .search, titleKey: item.titleKey, anchor: "home-\(item.rawValue)",
-                                keywords: "hide toolbar new tab скрыть панель новая вкладка", regularOnly: true)
+                                keywords: "hide toolbar new tab скрыть панель новая вкладка" +
+                                    (item == .bookmarksBar ? " bookmarks bar on new tabs панель закладок на новой вкладке" : ""),
+                                regularOnly: true)
         }
     }
 }

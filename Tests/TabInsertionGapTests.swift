@@ -17,7 +17,7 @@ import WebKit
             Task { @MainActor in
                 do {
                     if ProcessInfo.processInfo.arguments.contains("--overflow-only") {
-                        try await checkClippedHeaderLanding()
+                        try await checkOverflowEdgeLanding()
                     } else if ProcessInfo.processInfo.arguments.contains("--header-tail-only") {
                         try await checkCancelledHeaderTail()
                     } else {
@@ -26,11 +26,11 @@ import WebKit
                             try await checkPaneAndHeader(privateMode: privateMode, pinned: true)
                         }
                         try await checkCompressedAndOverflow()
-                        try await checkClippedHeaderLanding()
+                        try await checkOverflowEdgeLanding()
                         try await checkCancelledHeaderTail()
                         try await checkRapidPaneReversal()
                     }
-                    print("PASS: native ordinary/private pane and header gestures reserve real insertion gaps, retain stable targets and page documents, grow pinned and overflow extents, and commit the advertised order without selecting an inactive tab")
+                    print("PASS: native ordinary/private pane and header gestures reserve real insertion gaps, retain stable targets and page documents, keep overflow reachable in the compressed row, and commit the advertised order without selecting an inactive tab")
                     RunLoop.main.perform { app.terminate(nil) }
                 } catch { reportTestFailure(error) }
             }
@@ -144,98 +144,218 @@ import WebKit
 
     @MainActor private static func checkCompressedAndOverflow() async throws {
         for overflow in [false, true] {
-            let fixture = try await Fixture(width: 700, privateMode: false, pinned: false, extraCount: overflow ? 10 : 2)
+            let fixture = try await Fixture(width: 700, privateMode: false, pinned: false, extraCount: overflow ? 24 : 2)
             defer { fixture.close() }
             let host = fixture.host
+            let model = fixture.model
+            let before = model.pages
+            let active = model.activeID
+            let liveCount = model.livePageCount
+            let visibleBefore = try visibleTabSlots(in: fixture)
             let rightBefore = try frame("tab-slot-right", in: host)
-            guard let control = find("tab-slot-right", in: host) ?? find("tab-select-right", in: host), let scroll = control.enclosingScrollView,
-                  let document = scroll.documentView else {
-                throw TestFailure(description: "The prospective row must preserve its actual native scroll viewport")
-            }
-            let extentBefore = document.frame.width
+            try require((find("tab-overflow", in: host) != nil) == overflow,
+                        "The two insertion fixtures must start with and without real overflow")
+            try require(visibleBefore.count < model.topLevelPages.count || !overflow,
+                        "The overflow fixture must have a hidden ordinary tab")
             try await fixture.beginDrag(from: fixture.grip("B"),
                                         to: NSPoint(x: rightBefore.minX + 3, y: rightBefore.midY))
+            let provisional = try frame("tab-insertion-gap", in: host)
+            let provisionalLeft = try frame("tab-slot-left", in: host)
+            let provisionalRight = try frame("tab-slot-right", in: host)
+            // Entering the row changes its widths. The initial point chosen
+            // from the old geometry can now be in the other half of a tab.
+            // Move into the left half of the actual native right-hand target.
+            let target = NSPoint(x: provisionalRight.minX + min(6, provisionalRight.width / 4), y: provisionalRight.midY)
+            try fixture.send(.leftMouseDragged, at: target)
+            await settle(host)
             let gap = try frame("tab-insertion-gap", in: host)
             let left = try frame("tab-slot-left", in: host)
             let right = try frame("tab-slot-right", in: host)
-            try require(gap.width >= 103 && left.maxX <= gap.minX + 1 && gap.maxX <= right.minX + 1,
-                        "A compressed or overflowing row must still reserve a nonoverlapping usable insertion slot")
-            if overflow {
-                try require(document.frame.width > extentBefore + 100,
-                            "An overflowing insertion must grow the scroll document by a real slot; visual offsets alone would hide the last tab")
-            } else {
-                let viewport = scroll.contentView.bounds.width
-                try require(document.frame.width <= viewport + 1,
-                            "A row that can fit after compression must resize its ordinary slots instead of creating avoidable overflow")
+            let strip = try frame("tab-strip", in: host)
+            let overflowButton = try? frame("tab-overflow", in: host)
+            func describe(_ rect: CGRect) -> String {
+                "x=\(rect.minX)...\(rect.maxX), y=\(rect.minY)...\(rect.maxY), w=\(rect.width), h=\(rect.height)"
             }
-            let unchanged = fixture.model.pages
+            let layout = "overflow=\(overflow), rightBefore=(\(describe(rightBefore))), provisional=("
+                + "left: \(describe(provisionalLeft)), gap: \(describe(provisional)), right: \(describe(provisionalRight))), "
+                + "retarget=\(target), final=(left: \(describe(left)), gap: \(describe(gap)), right: \(describe(right))), "
+                + "strip=(\(describe(strip))), overflowButton=\(overflowButton.map(describe) ?? "absent")"
+            try require(gap.width >= 31 && abs(gap.width - left.width) < 1 && abs(gap.width - right.width) < 1 && abs(gap.height - 32) < 1,
+                        "Compression must reserve a complete slot of the same size as both inactive neighbors: \(layout)")
+            try require(left.maxX <= gap.minX + 1 && gap.maxX <= right.minX + 1 &&
+                        strip.insetBy(dx: -1, dy: -1).contains(gap),
+                        "The prospective slot must be fully visible between the two native tabs without overlap: \(layout)")
+            let visibleDuring = try visibleTabSlots(in: fixture)
+            if overflow {
+                let overflowFrame = try frame("tab-overflow", in: host)
+                try require(gap.maxX <= overflowFrame.minX && visibleDuring.map(\.id) == Array(visibleBefore.dropLast()).map(\.id),
+                            "A prospective insertion in the full row must leave overflow accessible and temporarily displace only its last visible tab")
+            } else {
+                try require(find("tab-overflow", in: host) == nil && visibleDuring.map(\.id) == visibleBefore.map(\.id),
+                            "Tabs that fit through compression must remain visible without opening overflow")
+            }
+            try require(model.pages == before && model.activeID == active && model.livePageCount == liveCount,
+                        "The preview must not select or load hidden tabs or commit a different order")
             try fixture.escape()
             try fixture.send(.leftMouseUp, at: NSPoint(x: gap.midX, y: gap.midY))
             await settle(host)
-            try require(find("tab-insertion-gap", in: host) == nil && fixture.model.pages == unchanged &&
-                        fixture.model.tabPaneCount("A") == 2 && abs(document.frame.width - extentBefore) < 1,
-                        "Escape must close the prospective slot, restore the document extent and leave the split untouched")
+            let restored = try visibleTabSlots(in: fixture)
+            try require(find("tab-insertion-gap", in: host) == nil && model.pages == before && model.activeID == active &&
+                        model.livePageCount == liveCount && model.tabPaneCount("A") == 2 &&
+                        restored.map(\.id) == visibleBefore.map(\.id) &&
+                        zip(restored, visibleBefore).allSatisfy { abs($0.frame.minX - $1.frame.minX) < 1 && abs($0.frame.width - $1.frame.width) < 1 },
+                        "Escape must close the prospective slot, restore the visible row and leave the split untouched")
         }
     }
 
-    @MainActor private static func checkClippedHeaderLanding() async throws {
-        let fixture = try await Fixture(width: 700, privateMode: false, pinned: false, extraCount: 10)
+    @MainActor private static func checkOverflowEdgeLanding() async throws {
+        let fixture = try await Fixture(width: 700, privateMode: false, pinned: false, extraCount: 24)
         defer { fixture.close() }
         let host = fixture.host
-        guard let control = find("tab-slot-left", in: host), let scroll = control.enclosingScrollView else {
-            throw TestFailure(description: "The clipped drop requires the real native overflow viewport")
-        }
-        // At offset40, extra-3 exposes its right half at the right viewport
-        // edge. Moving left after it leaves the prepared source slot clipped.
-        scroll.contentView.scroll(to: NSPoint(x: 40, y: 0))
-        scroll.reflectScrolledClipView(scroll.contentView)
-        await settle(host)
+        let model = fixture.model
         let source = try frame("tab-slot-left", in: host)
-        let clipped = try frame("tab-slot-extra-3", in: host)
-        let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: host)
-        try require(clipped.maxX > viewport.maxX + 10 && clipped.midX < viewport.maxX - 2,
-                    "The overflow regression must expose enough of a clipped destination to drop after its midpoint")
-        let destination = NSPoint(x: viewport.maxX - 3, y: clipped.midY)
-        let active = fixture.model.activeID
+        let overflow = try frame("tab-overflow", in: host)
+        let before = try visibleTabSlots(in: fixture)
+        let ids = model.topLevelPages.map(\.id)
+        guard let edge = before.last, let index = ids.firstIndex(of: edge.id),
+              ids.indices.contains(index + 1) else {
+            throw TestFailure(description: "The overflow fixture needs a visible edge tab followed by a hidden neighbor")
+        }
+        let hidden = ids[index + 1]
+        try require(edge.id != "left" && edge.frame.maxX <= overflow.minX &&
+                    find("tab-slot-" + hidden, in: host) == nil && model.pageResourceState(hidden) == .unloaded,
+                    "The last visible tab must have a full click target next to overflow, and its hidden neighbor must be unloaded")
+        let destination = NSPoint(x: edge.frame.maxX - 3, y: edge.frame.midY)
+        let active = model.activeID
+        let split = model.splitLayout
+        let liveCount = model.livePageCount
+        let windowFrame = fixture.window.frame
         try await fixture.beginDrag(from: NSPoint(x: source.minX + 6, y: source.midY), to: destination)
         let gap = try frame("tab-insertion-gap", in: host)
-        try require(gap.maxX > viewport.maxX + 10 && gap.minX < viewport.maxX - 10,
-                    "The prepared inactive source slot must genuinely straddle the clipped viewport edge")
-        try fixture.send(.leftMouseUp, at: destination)
-        try require(fixture.model.activeID == active &&
-                    Array(fixture.model.topLevelPages.map(\.id).prefix(7)) == ["A", "right", "extra-0", "extra-1", "extra-2", "extra-3", "left"],
-                    "A clipped-edge reorder must commit after the advertised neighbor without selecting the moved tab")
-        try await wait("A clipped-edge inactive drop must reveal its full destination and fly the landing card into that actual row slot instead of timing out at the pointer", timeout: 0.23) {
+        let edgeDuring = try frame("tab-slot-" + edge.id, in: host)
+        let overflowDuring = try frame("tab-overflow", in: host)
+        try require(gap.width >= 31 && edgeDuring.maxX <= gap.minX + 1 && gap.maxX <= overflowDuring.minX + 1,
+                    "The inactive source must have a fully visible prepared drop slot between the edge tab and overflow")
+        try require(model.topLevelPages.map(\.id) == ids && model.activeID == active && model.livePageCount == liveCount,
+                    "Holding an edge drop must not commit, select, or wake a tab")
+        try fixture.send(.leftMouseUp, at: NSPoint(x: gap.midX, y: gap.midY))
+        var expected = ids.filter { $0 != "left" }
+        guard let targetIndex = expected.firstIndex(of: edge.id) else {
+            throw TestFailure(description: "The prepared edge target disappeared from the session")
+        }
+        expected.insert("left", at: targetIndex + 1)
+        try require(model.topLevelPages.map(\.id) == expected && model.activeID == active,
+                    "The overflow-edge drop must commit after the advertised visible neighbor without selecting the moved tab")
+        try await wait("An overflow-edge drop must land on its fully visible slot", timeout: 0.23) {
             host.layoutSubtreeIfNeeded()
             guard let slot = try? frame("tab-slot-left", in: host),
-                  let card = try? frame("pane-landing-left", in: host) else { return false }
-            let visible = scroll.contentView.convert(scroll.contentView.bounds, to: host)
-            return slot.minX >= visible.minX - 1 && slot.maxX <= visible.maxX + 1 &&
+                  let card = try? frame("pane-landing-left", in: host),
+                  let button = try? frame("tab-overflow", in: host) else { return false }
+            return slot.maxX <= button.minX + 1 &&
                 abs(card.minX - slot.minX) < 2 && abs(card.width - slot.width) < 1 && abs(card.midY - slot.midY) < 2
         }
-        try await wait("A revealed overflow landing must release its cosmetic card", timeout: 1) { find("pane-landing-left", in: host) == nil }
-        try require(fixture.model.activeID == active, "Revealing the dropped header must scroll the strip without activating its page")
+        try await wait("The overflow-edge landing must release its cosmetic card", timeout: 1) {
+            find("pane-landing-left", in: host) == nil && find("tab-insertion-gap", in: host) == nil
+        }
+        try require(try visibleTabSlots(in: fixture).last?.id == "left" && find("tab-slot-" + hidden, in: host) == nil,
+                    "The reordered tab must be the last visible tab while its hidden neighbor stays in overflow")
+        let titles = try await overflowMenuTitles(in: fixture)
+        try require(titles.contains("Page " + hidden) && model.topLevelPages.map(\.id) == expected &&
+                    model.activeID == active && model.splitLayout == split && model.livePageCount == liveCount &&
+                    model.pageResourceState("left") == .unloaded && model.pageResourceState(hidden) == .unloaded &&
+                    fixture.window.frame == windowFrame,
+                    "Overflow must still offer the hidden neighbor without selecting or waking tabs, moving the window, or disturbing its split")
+    }
+
+    @MainActor private static func visibleTabSlots(in fixture: Fixture) throws -> [(id: String, frame: CGRect)] {
+        let host = fixture.host
+        let strip = try frame("tab-strip", in: host)
+        let overflow = find("tab-overflow", in: host).map { $0.convert($0.bounds, to: host) }
+        return try fixture.model.topLevelPages.compactMap { page in
+            guard let control = find("tab-slot-" + page.id, in: host) else { return nil }
+            let rect = control.convert(control.bounds, to: host)
+            try require(control.enclosingScrollView == nil && rect.width >= 31 &&
+                        strip.insetBy(dx: -1, dy: -1).contains(rect) && rect.maxX <= (overflow?.minX ?? strip.maxX) + 1,
+                        "Every mounted tab slot must be usable inside the shared row and clear of overflow: \(page.id), \(rect)")
+            return (page.id, rect)
+        }.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    @MainActor private final class NativeMenuProbe { var menu: NSMenu? }
+
+    @MainActor private static func overflowMenuTitles(in fixture: Fixture) async throws -> [String] {
+        let point = try frame("tab-overflow", in: fixture.host)
+        let probe = NativeMenuProbe()
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                               object: nil, queue: nil) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                probe.menu = menu
+                RunLoop.current.perform(inModes: [.eventTracking, .default]) {
+                    MainActor.assumeIsolated { menu.cancelTrackingWithoutAnimation() }
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let center = NSPoint(x: point.midX, y: point.midY)
+        try fixture.send(.leftMouseDown, at: center, queued: true)
+        try fixture.send(.leftMouseUp, at: center, queued: true)
+        try await wait("The real overflow menu must open at the mouse target") { probe.menu != nil }
+        await settle(fixture.host)
+        return probe.menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
     }
 
     @MainActor private static func checkCancelledHeaderTail() async throws {
         let fixture = try await Fixture(width: 1000, privateMode: false, pinned: false)
         defer { fixture.close() }
-        let right = try frame("tab-slot-right", in: fixture.host)
-        let left = try frame("tab-slot-left", in: fixture.host)
-        let pages = fixture.model.pages
-        let active = fixture.model.activeID
+        let host = fixture.host
+        let model = fixture.model
+        let right = try frame("tab-slot-right", in: host)
+        let left = try frame("tab-slot-left", in: host)
+        let pages = model.pages
+        let active = model.activeID
+        let split = model.splitLayout
+        let liveCount = model.livePageCount
+        let windowFrame = fixture.window.frame
+        func confirmUntouched(_ stage: String) throws {
+            if model.pages != pages || model.activeID != active || model.splitLayout != split ||
+                model.tabPaneCount("A") != 2 || model.livePageCount != liveCount || fixture.window.frame != windowFrame {
+                throw TestFailure(description: "Cancelled header changed state \(stage): tabs=\(model.pages.map(\.id))/\(pages.map(\.id)), "
+                                  + "active=\(model.activeID)/\(active), splitRetained=\(model.splitLayout == split), views=\(model.livePageCount)/\(liveCount), "
+                                  + "windowRetained=\(fixture.window.frame == windowFrame), changedRecords=\(model.pages.filter { !pages.contains($0) })")
+            }
+        }
         try await fixture.beginDrag(from: NSPoint(x: right.midX, y: right.midY),
                                     to: NSPoint(x: left.minX + 3, y: left.midY))
+        let initialGap = try frame("tab-insertion-gap", in: host)
+        try confirmUntouched("before Escape")
+        let cancelledAt = ProcessInfo.processInfo.systemUptime
         try fixture.escape()
-        // Header controls receive a complete native sequence so their SwiftUI
-        // recognizers can reset; its cancelled tail must still have no action.
+        try confirmUntouched("after Escape")
+        // The cancelled drag and mouse-up still run without an asynchronous
+        // pause. Neither can reorder, select, wake or modify the split.
         try fixture.send(.leftMouseDragged, at: NSPoint(x: left.midX, y: left.midY))
+        try confirmUntouched("after cancelled drag")
         try fixture.send(.leftMouseUp, at: NSPoint(x: left.midX, y: left.midY))
-        await settle(fixture.host)
-        try require(fixture.model.pages == pages && fixture.model.activeID == active &&
-                    fixture.model.tabPaneCount("A") == 2 && find("tab-insertion-gap", in: fixture.host) == nil &&
-                    find("pane-landing-right", in: fixture.host) == nil,
-                    "The cancelled header's event tail must not reorder, click another tab, split a page, or leave a stale gap/card")
+        try confirmUntouched("after cancelled mouse-up")
+
+        // SwiftUI can hold the departing probe for another native frame.
+        // Require both probes to disappear within a bounded transition.
+        while ProcessInfo.processInfo.systemUptime - cancelledAt < 0.45 {
+            host.layoutSubtreeIfNeeded()
+            try confirmUntouched("while clearing the cancellation animation")
+            if find("tab-insertion-gap", in: host) == nil && find("pane-landing-right", in: host) == nil {
+                let milliseconds = Int((ProcessInfo.processInfo.systemUptime - cancelledAt) * 1_000)
+                print("PASS: Escape consumed the complete header gesture; its visuals cleared in \(milliseconds) ms")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        let remainingGap = try? frame("tab-insertion-gap", in: host)
+        let remainingCard = try? frame("pane-landing-right", in: host)
+        let milliseconds = Int((ProcessInfo.processInfo.systemUptime - cancelledAt) * 1_000)
+        throw TestFailure(description: "Cancelled header visuals remained after \(milliseconds) ms: initialGap=\(initialGap), "
+                          + "remainingGap=\(String(describing: remainingGap)), landing=\(String(describing: remainingCard))")
     }
 
     @MainActor private static func checkRapidPaneReversal() async throws {
@@ -323,13 +443,14 @@ import WebKit
             await settle(host)
         }
 
-        func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+        func send(_ type: NSEvent.EventType, at point: NSPoint, queued: Bool = false) throws {
             guard let event = NSEvent.mouseEvent(with: type, location: host.convert(point, to: nil), modifierFlags: [],
                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                 context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else {
                 throw TestFailure(description: "Could not construct a native insertion gesture")
             }
-            NSApp.sendEvent(event)
+            if queued { NSApp.postEvent(event, atStart: false) }
+            else { NSApp.sendEvent(event) }
         }
 
         func escape() throws {

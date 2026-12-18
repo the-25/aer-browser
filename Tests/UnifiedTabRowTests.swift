@@ -3,6 +3,25 @@ import CoreGraphics
 import SwiftUI
 import WebKit
 
+@MainActor private final class UnifiedMotionWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
+// AppKit's bitmap cache omits the root's composited glass layers. Keep the
+// whole browser mounted for identity and accessibility assertions, but measure
+// the production TabStrip itself in a real, visible, non-glass drawing surface.
+@MainActor private struct UnifiedMotionStrip: View {
+    @ObservedObject var model: BrowserModel
+    @StateObject private var drag = TabDragState()
+    @StateObject private var hover = TabHoverState()
+    var body: some View {
+        TabStrip(model: model, palette: AerPalette(.light, neutral: true), dragState: drag, hoverState: hover)
+            .coordinateSpace(name: "aer-tabs")
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.white)
+    }
+}
+
 @main struct UnifiedTabRowTests {
     @MainActor private static func markerX(_ host: NSView) throws -> CGFloat {
         try markerPositions(host).moving
@@ -10,19 +29,23 @@ import WebKit
 
     @MainActor private static func markerPositions(_ host: NSView) throws -> (moving: CGFloat, neighbor: CGFloat?) {
         host.layoutSubtreeIfNeeded()
-        let strip = NSRect(x: 0, y: host.isFlipped ? 0 : max(0, host.bounds.height - 110),
-                           width: host.bounds.width, height: min(110, host.bounds.height))
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: strip) else { throw TestFailure(description: "No bitmap") }
-        host.cacheDisplay(in: strip, to: bitmap)
-        guard let image = bitmap.cgImage else { throw TestFailure(description: "No image") }
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw TestFailure(description: "No bitmap") }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let whole = bitmap.cgImage else { throw TestFailure(description: "No image") }
+        let barHeight = min(110.0, host.bounds.height) * CGFloat(whole.height) / host.bounds.height
+        guard let image = whole.cropping(to: CGRect(x: 0, y: 0, width: whole.width, height: Int(barHeight))) else {
+            throw TestFailure(description: "No rendered tab strip")
+        }
         let width = image.width, height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
-            throw TestFailure(description: "No image context")
+        try pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
+                throw TestFailure(description: "No image context")
+            }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         var sum = 0.0, count = 0, left = width, right = 0
         var neighborSum = 0.0, neighborCount = 0
         for y in stride(from: 0, to: height, by: 4) { for x in stride(from: 0, to: width, by: 4) {
@@ -30,7 +53,10 @@ import WebKit
             if pixels[i] > 180 && pixels[i+1] < 100 && pixels[i+2] > 180 { sum += Double(x); count += 1; left = min(left, x); right = max(right, x) }
             if pixels[i] < 100 && pixels[i+1] > 180 && pixels[i+2] > 180 { neighborSum += Double(x); neighborCount += 1 }
         } }
-        try require(count > 2, "Marker not visible")
+        if count <= 2, let png = bitmap.representation(using: .png, properties: [:]) {
+            try png.write(to: URL(fileURLWithPath: ".build/tests/unified-row-missing-marker.png"))
+        }
+        try require(count > 2, "Magenta marker not visible in the rendered tab strip (magenta=\(count), cyan=\(neighborCount))")
         try require(CGFloat(right - left) * host.bounds.width / CGFloat(width) < 45, "A duplicate or trail must not remain elsewhere in the row")
         let scale = host.bounds.width / CGFloat(width)
         return (CGFloat(sum / Double(count)) * scale,
@@ -39,7 +65,7 @@ import WebKit
 
     @MainActor static func main() {
         let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        app.setActivationPolicy(.accessory)
         Task { @MainActor in
             do {
                 let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -50,10 +76,19 @@ import WebKit
                     + (0..<10).map { PageRecord(id: "page-\($0)", title: "Page", url: "about:blank") }
                 model.activeID = "page-0"
                 let host = NSHostingView(rootView: BrowserRootView(model: model))
-                let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+                let window = UnifiedMotionWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
                 window.contentView = host
                 window.orderBack(nil)
-                defer { window.orderOut(nil); window.contentView = nil }
+                let pixelsHost = NSHostingView(rootView: UnifiedMotionStrip(model: model))
+                let pixelsWindow = UnifiedMotionWindow(contentRect: NSRect(x: 150, y: 150, width: 700, height: 70),
+                                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                pixelsWindow.contentView = pixelsHost
+                pixelsWindow.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                defer {
+                    pixelsWindow.orderOut(nil); pixelsWindow.contentView = nil
+                    window.orderOut(nil); window.contentView = nil; model.shutdown()
+                }
                 try? await Task.sleep(for: .milliseconds(300))
                 host.layoutSubtreeIfNeeded()
                 @MainActor func find(_ name: String, _ view: NSView) -> NSView? {
@@ -76,7 +111,7 @@ import WebKit
                 neighborMarker.lockFocus(); NSColor.cyan.setFill(); NSRect(x: 0, y: 0, width: 16, height: 16).fill(); neighborMarker.unlockFocus()
                 model.pageIcons["page-1"] = neighborMarker
                 try? await Task.sleep(for: .milliseconds(100))
-                let before = try markerPositions(host)
+                let before = try markerPositions(pixelsHost)
                 let beforeX = before.moving
                 model.togglePagePin("page-8")
                 let motionStarted = ProcessInfo.processInfo.systemUptime
@@ -85,13 +120,13 @@ import WebKit
                 var neighborPositions: [CGFloat] = []
                 for _ in 0..<16 {
                     try? await Task.sleep(for: .milliseconds(16))
-                    let sample = try markerPositions(host)
+                    let sample = try markerPositions(pixelsHost)
                     positions.append(sample.moving)
                     if let neighbor = sample.neighbor { neighborPositions.append(neighbor) }
                     timestamps.append(ProcessInfo.processInfo.systemUptime - motionStarted)
                 }
                 try? await Task.sleep(for: .milliseconds(180))
-                let after = try markerPositions(host)
+                let after = try markerPositions(pixelsHost)
                 let afterX = after.moving
                 if let first = before.neighbor, let final = after.neighbor {
                     print("NEIGHBOR MOTION: before=\(first), frames=\(neighborPositions), after=\(final)")
@@ -109,10 +144,10 @@ import WebKit
                 var returnPositions: [CGFloat] = []
                 for _ in 0..<12 {
                     try? await Task.sleep(for: .milliseconds(16))
-                    returnPositions.append(try markerX(host))
+                    returnPositions.append(try markerX(pixelsHost))
                 }
                 try? await Task.sleep(for: .milliseconds(100))
-                let returnX = try markerX(host)
+                let returnX = try markerX(pixelsHost)
                 print("UNPIN MOTION: frames=\(returnPositions), after=\(returnX)")
                 try require(returnPositions.filter { $0 > afterX + 10 && $0 < returnX - 10 }.count >= 3,
                             "Unpinning must draw several intermediate positions")
@@ -159,15 +194,15 @@ import WebKit
                 model.pageIcons["fresh-4"] = marker
                 try? await Task.sleep(for: .milliseconds(300))
                 host.layoutSubtreeIfNeeded()
-                let freshStart = try markerX(host)
+                let freshStart = try markerX(pixelsHost)
                 model.togglePagePin("fresh-4")
                 var firstPinFrames: [CGFloat] = []
                 for _ in 0..<14 {
                     try? await Task.sleep(for: .milliseconds(16))
-                    firstPinFrames.append(try markerX(host))
+                    firstPinFrames.append(try markerX(pixelsHost))
                 }
                 try? await Task.sleep(for: .milliseconds(100))
-                let freshEnd = try markerX(host)
+                let freshEnd = try markerX(pixelsHost)
                 print("FIRST PIN: before=\(freshStart), frames=\(firstPinFrames), after=\(freshEnd)")
                 try require(freshStart - freshEnd > 80, "First pin fixture must move across the row")
                 try require(firstPinFrames.filter { $0 < freshStart - 10 && $0 > freshEnd + 10 }.count >= 3,

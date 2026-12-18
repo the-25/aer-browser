@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import CoreGraphics
 import SwiftUI
 import WebKit
 
@@ -17,7 +16,8 @@ import WebKit
 @main struct TabsPopupLayoutTests {
     @MainActor static func main() {
         let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        // Match the other offscreen fixtures that track a real AppKit menu.
+        app.setActivationPolicy(.accessory)
         Task { @MainActor in
             do { try await run(); exit(EXIT_SUCCESS) }
             catch { reportTestFailure(error) }
@@ -31,7 +31,7 @@ import WebKit
         defer { try? FileManager.default.removeItem(at: folder) }
         var failures: [String] = []
         try await checkOverflowMouseAccess(folder)
-        try await checkReorderingKeepsScrollPosition(folder)
+        try await checkReorderingKeepsVisibleRow(folder)
         try await checkMixedPinnedRow(folder)
         try await checkSearchDoesNotCoverTabs(folder)
         for width in [700.0, 1160.0, 1600.0] {
@@ -82,9 +82,8 @@ import WebKit
         print("PASS: pinned icons stay left in the shared row without loading inactive pages; keyboard-only list fits 700/1160/1600px and 1/5/24 tabs, including resizing")
     }
 
-    /// Production break: without a usable scrollbar, an ordinary mouse cannot
-    /// reach inactive tabs clipped out of either native horizontal viewport.
-    /// Drive the real root with mouse events rather than setting its clip bounds.
+    /// Crowded horizontal tabs compress into one row. The native overflow menu
+    /// is what makes a hidden ordinary tab or pin reachable by mouse.
     @MainActor private static func checkOverflowMouseAccess(_ folder: URL) async throws {
         let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("overflow-mouse.sqlite3")), websiteDataStore: .nonPersistent())
         await model.restore()
@@ -97,26 +96,15 @@ import WebKit
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
-        try? await Task.sleep(for: .milliseconds(150))
-        renderTabStrip(host)
-        guard let page = findProbe("tab-select-mouse-page-12", in: host), let pages = page.enclosingScrollView,
-              let pin = findProbe("pinned-mouse-pin-16", in: host), let pins = pin.enclosingScrollView,
-              let pageDocument = pages.documentView, let pinDocument = pins.documentView else {
-            throw TestFailure(description: "Overflow mouse access needs both production native scroll viewports")
+        try await awaitVisibleLayout(host) { findProbe("tab-overflow", in: host) != nil }
+        guard let overflow = findProbe("tab-overflow", in: host) else {
+            throw TestFailure(description: "Crowded tabs must expose a mouse-accessible overflow button")
         }
-        try require(pages !== pins, "Pinned and ordinary tabs must retain independent native scroll viewports")
-        try require(pageDocument.bounds.width - pages.contentView.bounds.width > 100 && pinDocument.bounds.width - pins.contentView.bounds.width > 100,
-                    "The mouse fixture must put inactive tabs beyond both native viewports")
-        try require(abs(pages.contentView.bounds.minX) < 1 && abs(pins.contentView.bounds.minX) < 1,
-                    "Both groups must begin at the left so the final tabs need mouse scrolling")
-        try require(!fullyVisible(page, in: pages) && !fullyVisible(pin, in: pins), "The last tabs must initially be clipped out")
-        guard let pageBar = findProbe("tab-scrollbar-pages", in: host), let pinBar = findProbe("tab-scrollbar-pins", in: host) else {
-            throw TestFailure(description: "F02: overflowing tabs must expose mouse-draggable scrollbars; hidden tabs are otherwise unreachable with an ordinary mouse")
-        }
-        try checkOverflowBand(pageBar, above: page, in: host)
-        try checkOverflowBand(pinBar, above: pin, in: host)
-        // Keep a visual review artifact of the mounted production chrome; its
-        // pixels are not an assertion or a substitute for the native geometry.
+        _ = try tabControlFrame("tab-overflow", in: host, width: 32)
+        _ = try tabControlFrame("pinned-mouse-pin-1", in: host, width: 32)
+        _ = try tabControlFrame("tab-select-mouse-page-1", in: host)
+        try require(findProbe("tab-select-mouse-page-12", in: host) == nil && findProbe("pinned-mouse-pin-16", in: host) == nil,
+                    "The last ordinary and pinned tabs must initially need overflow access")
         if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
             host.cacheDisplay(in: host.bounds, to: bitmap)
             if let png = bitmap.representation(using: .png, properties: [:]) {
@@ -126,186 +114,129 @@ import WebKit
             }
         }
         let order = model.pages.map(\.id)
-        let active = model.activeID
         let liveCount = model.livePageCount
+        try require(liveCount == 1, "Compressing the row must not load inactive tabs")
         var activations: [String] = []
         let observation = model.$activeID.dropFirst().sink { activations.append($0) }
         defer { observation.cancel() }
-        let pinsBefore = pins.contentView.bounds.minX
-        try await dragOverflowThumbToEnd(pageBar, scroll: pages, host: host, window: window)
-        try require(abs(pages.contentView.bounds.minX - max(0, pageDocument.bounds.width - pages.contentView.bounds.width)) < 1,
-                    "Dragging the ordinary scrollbar must reach the end of the real native document")
-        try require(fullyVisible(page, in: pages), "Dragging the scrollbar must reveal the last ordinary tab")
-        try require(abs(pins.contentView.bounds.minX - pinsBefore) < 1, "Ordinary scrolling must leave the pinned viewport in place")
-        let pagesBefore = pages.contentView.bounds.minX
-        try await dragOverflowThumbToEnd(pinBar, scroll: pins, host: host, window: window)
-        try require(abs(pins.contentView.bounds.minX - max(0, pinDocument.bounds.width - pins.contentView.bounds.width)) < 1,
-                    "Dragging the pinned scrollbar must reach the end of its own native document")
-        try require(fullyVisible(pin, in: pins), "Dragging the pinned scrollbar must reveal its last icon")
-        try require(abs(pages.contentView.bounds.minX - pagesBefore) < 1, "Pinned scrolling must leave the ordinary viewport in place")
-        try require(model.pages.map(\.id) == order && model.activeID == active && model.livePageCount == liveCount && activations.isEmpty,
-                    "Mouse scrollbar dragging must preserve tab order and activation without loading hidden pages")
-        try clickTabProbe("tab-select-mouse-page-12", in: host, window: window)
-        try? await Task.sleep(for: .milliseconds(80))
-        renderTabStrip(host)
-        try require(model.activeID == "mouse-page-12" && activations == ["mouse-page-12"] && !model.tabsPresented,
-                    "One mouse click on the revealed final tab must activate exactly once")
-        try require(model.pages.map(\.id) == order && model.livePageCount == liveCount + 1,
-                    "Selecting the revealed tab must retain order and load only that page")
-        try await characterizeOrdinaryWheel(pages, other: pins, model: model, in: host, window: window)
-        try require(model.pages.map(\.id) == order && model.activeID == "mouse-page-12" && model.livePageCount == liveCount + 1 && activations == ["mouse-page-12"],
-                    "An ordinary mouse wheel must scroll without activating or loading another tab")
 
-        // A larger viewport removes actual ordinary overflow; pins still need
-        // their separate bar because their compact group remains width-limited.
-        window.setContentSize(NSSize(width: 1600, height: 500))
-        try? await Task.sleep(for: .milliseconds(120))
-        renderTabStrip(host)
-        try require(findProbe("tab-scrollbar-pages", in: host) == nil && findProbe("tab-scrollbar-pins", in: host) != nil,
-                    "A scrollbar must mount only while its own native viewport actually overflows")
-        try require(abs(pages.contentView.bounds.minX) < 1 && fullyVisible(page, in: pages),
-                    "Growing the window must clamp the former ordinary scroll offset and retain its selected tab")
-        try require(abs(page.bounds.height - 32) < 1 && abs(pin.bounds.height - 32) < 1,
-                    "Resizing must preserve the 32pt tab and pin click targets")
-
-        model.pages = model.pages.filter { ["mouse-pin-1", "mouse-page-1", "mouse-page-12"].contains($0.id) }
-        window.setContentSize(NSSize(width: 700, height: 500))
-        // The native document can still overflow while surviving slots reflow.
-        // Check convergence after actual layout updates, not a shorter fixed
-        // delay than the visible animation.
-        let fitsDeadline = ProcessInfo.processInfo.systemUptime + 1
-        repeat {
-            try await Task.sleep(for: .milliseconds(16))
-            renderTabStrip(host)
-        } while (findProbe("tab-scrollbar-pages", in: host) != nil || findProbe("tab-scrollbar-pins", in: host) != nil)
-                    && ProcessInfo.processInfo.systemUptime < fitsDeadline
-        guard let remainingPin = findProbe("pinned-mouse-pin-1", in: host),
-              let remainingPage = findProbe("tab-select-mouse-page-12", in: host), let strip = findProbe("tab-strip", in: host) else {
-            throw TestFailure(description: "Reducing overflow must preserve the remaining visible controls")
-        }
-        try require(findProbe("tab-scrollbar-pages", in: host) == nil && findProbe("tab-scrollbar-pins", in: host) == nil,
-                    "Few tabs must remove both scrollbar hit regions")
-        try require(remainingPin.enclosingScrollView === pins && remainingPage.enclosingScrollView === pages,
-                    "Overflow changes must preserve the two native ScrollViews")
-        try require(abs(pins.contentView.bounds.minX) < 1 && abs(pages.contentView.bounds.minX) < 1,
-                    "Removing overflow must clamp both native clip offsets")
-        try require(abs(strip.bounds.height - 38) < 1 && abs(remainingPin.bounds.height - 32) < 1 && abs(remainingPage.bounds.height - 32) < 1,
-                    "Scrollbar visibility must keep the 38pt row and 32pt controls")
-        print("PASS: ordinary mouse drags reveal both overflow groups independently, preserve model state, activate once and hide/clamp bars when tabs fit")
-    }
-
-    @MainActor private static func fullyVisible(_ control: NSView, in scroll: NSScrollView) -> Bool {
-        scroll.contentView.bounds.insetBy(dx: -1, dy: -1).contains(control.convert(control.bounds, to: scroll.contentView))
-    }
-
-    @MainActor private static func checkOverflowBand(_ bar: NSView, above control: NSView, in host: NSView) throws {
-        guard let strip = findProbe("tab-strip", in: host), let scroll = control.enclosingScrollView else {
-            throw TestFailure(description: "Scrollbar bands must belong to the production tab row")
-        }
-        let barFrame = bar.convert(bar.bounds, to: host)
-        let controlFrame = control.convert(control.bounds, to: host)
-        let viewportFrame = scroll.contentView.convert(scroll.contentView.bounds, to: host)
-        let gap = host.isFlipped ? barFrame.minY - controlFrame.maxY : controlFrame.minY - barFrame.maxY
-        try require(abs(strip.bounds.height - 38) < 1 && abs(control.bounds.height - 32) < 1 && abs(barFrame.height - 6) < 1,
-                    "Overflow access must use a 6pt band beneath 32pt controls inside the existing 38pt row")
-        try require(abs(gap) < 1 && strip.convert(strip.bounds, to: host).insetBy(dx: -1, dy: -1).contains(barFrame),
-                    "The scrollbar hit region must sit directly beneath its controls, within the row: \(barFrame) / \(controlFrame)")
-        try require(abs(barFrame.minX - viewportFrame.minX) < 1 && abs(barFrame.width - viewportFrame.width) < 1,
-                    "The full scrollbar track must span its own visible group viewport")
-    }
-
-    @MainActor private static func dragOverflowThumbToEnd(_ bar: NSView, scroll: NSScrollView, host: NSView, window: NSWindow) async throws {
-        guard let document = scroll.documentView else { throw TestFailure(description: "A scrollbar needs its native document") }
-        let frame = bar.convert(bar.bounds, to: host)
-        let thumbWidth = min(frame.width, max(28, frame.width * scroll.contentView.bounds.width / document.bounds.width))
-        let start = NSPoint(x: frame.minX + thumbWidth / 2, y: frame.midY)
-        let end = NSPoint(x: frame.maxX - thumbWidth / 2, y: frame.midY)
-        for step in 0...9 {
-            let type: NSEvent.EventType = step == 0 ? .leftMouseDown : (step == 9 ? .leftMouseUp : .leftMouseDragged)
-            let fraction = min(1, CGFloat(step) / 8)
-            let point = NSPoint(x: start.x + (end.x - start.x) * fraction, y: start.y)
-            guard let event = NSEvent.mouseEvent(with: type, location: host.convert(point, to: nil), modifierFlags: [],
-                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                                 context: nil, eventNumber: step, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else {
-                throw TestFailure(description: "Could not construct the ordinary mouse scrollbar drag")
-            }
-            NSApp.sendEvent(event)
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        renderTabStrip(host)
-    }
-
-    /// Only use a real line-based CGEvent if AppKit can associate it with this
-    /// offscreen fixture. Unsupported association is explicit, never fabricated
-    /// with otherEvent(.scrollWheel), which is not a valid NSEvent constructor.
-    @MainActor private static func characterizeOrdinaryWheel(_ scroll: NSScrollView, other: NSScrollView, model: BrowserModel, in host: NSView, window: NSWindow) async throws {
-        let location = scroll.contentView.convert(NSPoint(x: scroll.contentView.bounds.midX, y: scroll.contentView.bounds.midY), to: nil)
-        var candidates: [CGEvent] = []
-        if let display = NSScreen.screens.first,
-           let cgEvent = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0) {
-            let screenLocation = window.convertPoint(toScreen: location)
-            cgEvent.location = CGPoint(x: screenLocation.x, y: display.frame.maxY - screenLocation.y)
-            cgEvent.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
-            cgEvent.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
-            cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: 0)
-            candidates.append(cgEvent)
-        }
-        // The public mouse factory supplies native window context. Its CGEvent
-        // may retain that context when changed to a wheel, but AppKit does not
-        // promise this round trip, so this fallback gets the same strict guard.
-        if let mouse = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [],
-                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                          context: nil, eventNumber: 0, clickCount: 0, pressure: 0),
-           let cgEvent = mouse.cgEvent?.copy() {
-            cgEvent.type = .scrollWheel
-            cgEvent.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: 3)
-            cgEvent.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: 0)
-            cgEvent.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 3)
-            cgEvent.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: 0)
-            cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: 0)
-            candidates.append(cgEvent)
-        }
-        let event = candidates.lazy.compactMap { NSEvent(cgEvent: $0) }.first {
-            $0.type == .scrollWheel && $0.window === window && !$0.hasPreciseScrollingDeltas && $0.scrollingDeltaY > 0 &&
-                hypot($0.locationInWindow.x - location.x, $0.locationInWindow.y - location.y) < 1
-        }
-        guard let event else {
-            print("SKIP: AppKit cannot associate a real line-wheel CGEvent with the isolated window; ordinary wheel still needs manual review")
-            return
-        }
+        let mousePoint = centerInWindow(overflow)
+        let menu = try await trackedMenu(at: mousePoint, window: window)
+        try require(menuTitles(menu) == model.topLevelPages.map(\.title),
+                    "The native overflow menu must show all ordinary and pinned tabs in session order: \(menuTitles(menu))")
+        try require(activations.isEmpty && model.pages.map(\.id) == order && model.livePageCount == liveCount,
+                    "Opening and dismissing overflow must not reorder, activate or load hidden tabs")
 
         model.showWelcome()
-        defer { if model.welcomePresented { model.dismissWelcome() } }
-        try? await Task.sleep(for: .milliseconds(120))
+        try? await Task.sleep(for: .milliseconds(250))
         renderTabStrip(host)
-        try require(model.welcomePresented, "The real Welcome overlay must cover the tab row for the wheel guard fixture")
-        let coveredBefore = scroll.contentView.bounds.minX
-        let otherCoveredBefore = other.contentView.bounds.minX
-        NSApp.sendEvent(event)
-        try? await Task.sleep(for: .milliseconds(40))
-        renderTabStrip(host)
-        try require(abs(scroll.contentView.bounds.minX - coveredBefore) < 1 && abs(other.contentView.bounds.minX - otherCoveredBefore) < 1,
-                    "A mouse wheel over Welcome-covered tab coordinates must leave both native viewports unchanged")
+        try require(model.welcomePresented, "Welcome must cover the tab row during the input check")
+        let coveredMenu = try await trackedMenu(at: mousePoint, window: window)
+        try require(coveredMenu == nil && activations.isEmpty && model.livePageCount == liveCount,
+                    "Mouse input over a Welcome-covered row must not open overflow or load another tab")
         model.dismissWelcome()
-        try? await Task.sleep(for: .milliseconds(120))
-        renderTabStrip(host)
-        try require(!model.welcomePresented, "Dismissing Welcome must restore direct tab mouse access")
-        let before = scroll.contentView.bounds.minX
-        let otherBefore = other.contentView.bounds.minX
-        NSApp.sendEvent(event)
-        try? await Task.sleep(for: .milliseconds(40))
-        renderTabStrip(host)
-        try require(scroll.contentView.bounds.minX < before - 0.5,
-                    "An ordinary vertical wheel over the tab viewport must move its horizontal offset")
-        try require(abs(other.contentView.bounds.minX - otherBefore) < 1,
-                    "An ordinary wheel must leave the other tab group's native viewport in place")
-        print("PASS: a real nonprecise mouse wheel ignores Welcome-covered tabs and scrolls only its hovered native viewport after dismissal")
+
+        for (title, id, control) in [
+            ("Article 12", "mouse-page-12", "tab-select-mouse-page-12"),
+            ("Pinned 16", "mouse-pin-16", "pinned-mouse-pin-16")
+        ] {
+            try await awaitVisibleLayout(host) { findProbe("tab-overflow", in: host) != nil }
+            guard let button = findProbe("tab-overflow", in: host) else {
+                throw TestFailure(description: "Overflow must remain available after dismissing Welcome and switching tabs")
+            }
+            let choice = try await trackedMenu(at: centerInWindow(button), window: window)
+            let previous = activations
+            try require(menuTitles(choice).contains(title), "The native menu must expose the hidden \(title) tab")
+            let item = choice?.item(withTitle: title)
+            guard let item, item.isEnabled, let action = item.action else {
+                throw TestFailure(description: "The hidden \(title) tab must have an enabled native menu action")
+            }
+            try require(NSApp.sendAction(action, to: item.target, from: item), "The native menu item must dispatch")
+            try await awaitVisibleLayout(host) { findProbe(control, in: host) != nil }
+            _ = try tabControlFrame(control, in: host)
+            try require(model.activeID == id && activations == previous + [id] && !model.tabsPresented,
+                        "Selecting \(title) in overflow must activate exactly once and reveal the selected tab")
+            try require(model.pages.map(\.id) == order && model.livePageCount == liveCount + activations.count,
+                        "Overflow selection must retain session order and load only the page actually selected")
+        }
+
+        window.setContentSize(NSSize(width: 1600, height: 500))
+        try await awaitVisibleLayout(host) { findProbe("tab-overflow", in: host) == nil }
+        try require(findProbe("tab-overflow", in: host) == nil, "Growing the window must remove overflow when all tabs fit")
+        _ = try tabControlFrame("tab-select-mouse-page-12", in: host)
+        _ = try tabControlFrame("pinned-mouse-pin-16", in: host, width: 32)
+
+        window.setContentSize(NSSize(width: 700, height: 500))
+        try await awaitVisibleLayout(host) { findProbe("tab-overflow", in: host) != nil }
+        _ = try tabControlFrame("tab-overflow", in: host, width: 32)
+        _ = try tabControlFrame("pinned-mouse-pin-16", in: host, width: 32)
+        try require(activations == ["mouse-page-12", "mouse-pin-16"] && model.livePageCount == liveCount + 2,
+                    "Resize must retain the selected pin without loading or activating any other tabs")
+
+        model.pages = model.pages.filter { ["mouse-pin-16", "mouse-page-1", "mouse-page-12"].contains($0.id) }
+        try await awaitVisibleLayout(host) { findProbe("tab-overflow", in: host) == nil }
+        try require(findProbe("tab-overflow", in: host) == nil, "Fewer tabs must remove the overflow hit region")
+        _ = try tabControlFrame("pinned-mouse-pin-16", in: host, width: 32)
+        _ = try tabControlFrame("tab-select-mouse-page-12", in: host)
+        print("PASS: native mouse overflow accesses pinned and ordinary tabs without side effects; Welcome blocks it and resizing preserves usable tab bounds")
     }
 
-    @MainActor private static func checkReorderingKeepsScrollPosition(_ folder: URL) async throws {
-        let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("drag-scroll.sqlite3")), websiteDataStore: .nonPersistent())
+    @MainActor private static func tabControlFrame(_ name: String, in host: NSView, width: CGFloat? = nil) throws -> NSRect {
+        guard let strip = findProbe("tab-strip", in: host), let control = findProbe(name, in: host) else {
+            throw TestFailure(description: "Missing visible horizontal tab control: \(name)")
+        }
+        let frame = control.convert(control.bounds, to: host)
+        try require(control.enclosingScrollView == nil && abs(strip.bounds.height - 38) < 1 && abs(frame.height - 32) < 1,
+                    "Horizontal tabs must retain 32pt controls in one non-scrolling 38pt row")
+        if let width { try require(abs(frame.width - width) < 1, "\(name) must retain a \(width)pt-wide click target") }
+        try require(strip.convert(strip.bounds, to: host).insetBy(dx: -1, dy: -1).contains(frame),
+                    "\(name) must fit wholly within the visible row")
+        return frame
+    }
+
+    @MainActor private final class TabMenuProbe { var menu: NSMenu? }
+
+    @MainActor private static func centerInWindow(_ view: NSView) -> NSPoint {
+        view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
+
+    @MainActor private static func menuTitles(_ menu: NSMenu?) -> [String] {
+        menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+    }
+
+    @MainActor private static func trackedMenu(at location: NSPoint, window: NSWindow) async throws -> NSMenu? {
+        let probe = TabMenuProbe()
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                                                               object: nil, queue: nil) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                probe.menu = menu
+                // Let native tracking begin before cancelling. Cancelling from
+                // the notification itself can strand a SwiftUI Menu as open.
+                RunLoop.current.perform(inModes: [.eventTracking, .default]) {
+                    MainActor.assumeIsolated { menu.cancelTrackingWithoutAnimation() }
+                }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        for (type, offset, pressure) in [(NSEvent.EventType.leftMouseDown, 0.0, Float(1)), (.leftMouseUp, 0.001, Float(0))] {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                 timestamp: timestamp + offset, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 1, clickCount: 1, pressure: pressure) else {
+                throw TestFailure(description: "Could not construct the isolated overflow click")
+            }
+            NSApp.postEvent(event, atStart: false)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        return probe.menu
+    }
+
+    @MainActor private static func checkReorderingKeepsVisibleRow(_ folder: URL) async throws {
+        let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("drag-overflow.sqlite3")), websiteDataStore: .nonPersistent())
         await model.restore()
-        model.pages = (1...12).map { PageRecord(id: "drag-\($0)", title: "Article \($0)", url: "about:blank") }
+        model.pages = [PageRecord(id: "drag-pin", title: "Pinned article", url: "about:blank", pinned: true)]
+            + (1...25).map { PageRecord(id: "drag-\($0)", title: "Article \($0)", url: "about:blank") }
         model.activeID = "drag-1"
         let host = TabStripFixtureHost(rootView: BrowserRootView(model: model))
         let window = TabStripFixtureWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500),
@@ -313,25 +244,27 @@ import WebKit
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
-        try? await Task.sleep(for: .milliseconds(100))
-        renderTabStrip(host)
-        guard let last = findProbe("tab-select-drag-12", in: host), let scroll = last.enclosingScrollView,
-              let document = scroll.documentView else { throw TestFailure(description: "Overflow tabs must use a native scroll viewport") }
-        let offset = max(0, document.bounds.width - scroll.contentView.bounds.width)
-        try require(offset > 100, "The fixture must exercise real overflow")
-        scroll.contentView.scroll(to: NSPoint(x: offset, y: 0))
-        scroll.reflectScrolledClipView(scroll.contentView)
-        try? await Task.sleep(for: .milliseconds(80))
-        let before = scroll.contentView.bounds.origin.x
-        try require(model.movePage("drag-12", relativeTo: "drag-10", after: false), "The inactive tab must move within its group")
-        try? await Task.sleep(for: .milliseconds(100))
-        renderTabStrip(host)
-        guard let moved = findProbe("tab-select-drag-12", in: host) else { throw TestFailure(description: "The moved tab control must remain mounted") }
-        try require(moved.enclosingScrollView === scroll && abs(scroll.contentView.bounds.origin.x - before) < 1,
-                    "Reordering an inactive tab must retain the viewport instead of jumping to the active page: \(before) / \(scroll.contentView.bounds.origin.x)")
-        try require(model.activeID == "drag-1" && model.livePageCount == 1, "Reordering must not activate or load the dragged page")
-        print("PASS: reordering inactive overflow tabs preserves the native scroll viewport and active page")
+        try await awaitVisibleLayout(host) { findProbe("tab-overflow", in: host) != nil }
+        let active = try tabControlFrame("tab-select-drag-1", in: host)
+        let pin = try tabControlFrame("pinned-drag-pin", in: host, width: 32)
+        let visibleFirst = try tabControlFrame("tab-select-drag-2", in: host)
+        try require(findProbe("tab-select-drag-25", in: host) == nil && findProbe("tab-select-drag-23", in: host) == nil,
+                    "The reorder fixture must move two inactive tabs beyond the compressed row")
+        try require(model.movePage("drag-25", relativeTo: "drag-23", after: false), "The inactive tab must move within its group")
+        guard let button = findProbe("tab-overflow", in: host) else { throw TestFailure(description: "Reordering must retain overflow access") }
+        let menu = try await trackedMenu(at: centerInWindow(button), window: window)
+        let names = menuTitles(menu)
+        try require(names == model.topLevelPages.map(\.title) && Array(names.suffix(3)) == ["Article 25", "Article 23", "Article 24"],
+                    "Overflow must reflect the reordered hidden tabs in the new session order")
+        let activeAfter = try tabControlFrame("tab-select-drag-1", in: host)
+        let pinAfter = try tabControlFrame("pinned-drag-pin", in: host, width: 32)
+        let firstAfter = try tabControlFrame("tab-select-drag-2", in: host)
+        try require(frameDifference(active, activeAfter) < 1 && frameDifference(pin, pinAfter) < 1 && frameDifference(visibleFirst, firstAfter) < 1,
+                    "Reordering hidden tabs must not jump or disturb controls in the visible row")
+        try require(model.activeID == "drag-1" && model.livePageCount == 1, "Reordering must not activate or load the moved page")
+        print("PASS: reordering inactive overflow tabs updates the native menu without moving visible controls or loading pages")
     }
+
 
     @MainActor private static func checkMixedPinnedRow(_ folder: URL) async throws {
         let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("mixed-pins.sqlite3")), websiteDataStore: .nonPersistent())
@@ -378,19 +311,19 @@ import WebKit
             throw TestFailure(description: "Overflow must retain both the pinned group and selected ordinary tab")
         }
         try require(abs(persistentPin.convert(persistentPin.bounds, to: host).minX - 16) < 1,
-                    "Scrolling ordinary tabs must not scroll the pinned group away")
+                    "Selecting an ordinary overflow tab must not move the leading pin")
         try require(host.bounds.contains(selected.convert(selected.bounds, to: host)), "The selected ordinary overflow tab must remain visible beside pins")
         try require(model.livePageCount == 3, "Pin layout and overflow must not load unselected pages")
         model.pages += (1...15).map { PageRecord(id: "extra-pin-\($0)", title: "Pinned \($0)", url: "about:blank", pinned: true) }
         model.togglePagePin("mixed-15")
         try await awaitVisibleLayout(host) {
-            guard let selected = findProbe("pinned-mixed-15", in: host), let viewport = findProbe("pins", in: host) else { return false }
+            guard let selected = findProbe("pinned-mixed-15", in: host), let viewport = findProbe("tab-strip", in: host) else { return false }
             return viewport.convert(viewport.bounds, to: host).insetBy(dx: -1, dy: -1).contains(selected.convert(selected.bounds, to: host))
         }
-        guard let selectedPin = findProbe("pinned-mixed-15", in: host), let pinViewport = findProbe("pins", in: host) else {
+        guard let selectedPin = findProbe("pinned-mixed-15", in: host), let strip = findProbe("tab-strip", in: host) else {
             throw TestFailure(description: "Pinning the selected overflow page must move it into the icon group")
         }
-        try require(pinViewport.convert(pinViewport.bounds, to: host).insetBy(dx: -1, dy: -1).contains(selectedPin.convert(selectedPin.bounds, to: host)),
+        try require(strip.convert(strip.bounds, to: host).insetBy(dx: -1, dy: -1).contains(selectedPin.convert(selectedPin.bounds, to: host)),
                     "The active page must remain visible when moved into an overflowing pinned group")
         model.togglePagePin("mixed-15")
         try await awaitVisibleLayout(host) {
@@ -494,32 +427,37 @@ import WebKit
             guard let close = findProbe("tab-close-third", in: host) else { return false }
             return abs(close.convert(close.bounds, to: host).midX - vacatedCloseX) < 0.5
         }
+        // The layout probe can reach its destination before the motion
+        // bridge releases the old close hit region. This case tests a click
+        // on the settled row; TabMotionTests covers input during movement.
+        try await Task.sleep(for: .milliseconds(250))
         try clickTabProbe("tab-close-third", in: host, window: window)
-        try? await Task.sleep(for: .milliseconds(60))
-        renderTabStrip(host)
-        try require(model.pages.count == 1 && findProbe("tab-strip", in: host) == nil,
-                    "Closing down to one page must remove the extra row")
+        try await awaitVisibleLayout(host) { model.pages.map(\.id) == ["first"] && findProbe("tab-strip", in: host) == nil }
+        try require(model.pages.map(\.id) == ["first"] && model.activeID == "first",
+                    "One close click must leave the original page active; pages=\(model.pages.map(\.id)) active=\(model.activeID)")
+        try require(findProbe("tab-strip", in: host) == nil,
+                    "Closing to one unpinned tab must hide the extra row when Always show tabs is off")
 
         // Selecting an overflow page through the existing full list should
         // reveal its tab directly, without loading the other restored pages.
-        model.pages += (1...15).map { PageRecord(id: "overflow-\($0)", title: "Article \($0)", url: "about:blank") }
-        model.activatePage("overflow-15")
+        model.pages += (1...25).map { PageRecord(id: "overflow-\($0)", title: "Article \($0)", url: "about:blank") }
+        model.activatePage("overflow-25")
         try? await Task.sleep(for: .milliseconds(150))
         renderTabStrip(host)
-        guard let target = findProbe("tab-select-overflow-15", in: host),
+        guard let target = findProbe("tab-select-overflow-25", in: host),
               let viewport = findProbe("tab-strip", in: host) else {
             throw TestFailure(description: "Overflow selection must retain the visible strip and selected control")
         }
         let targetFrame = target.convert(target.bounds, to: host)
         let viewportFrame = viewport.convert(viewport.bounds, to: host)
         try require(viewportFrame.insetBy(dx: -1, dy: -1).contains(targetFrame),
-                    "The selected overflow tab must be visible immediately in its scrollable row: \(targetFrame) / \(viewportFrame)")
+                    "The selected overflow tab must be visible immediately in its compressed row: \(targetFrame) / \(viewportFrame)")
         try require(model.livePageCount == 2, "Showing an overflowing strip must not load inactive restored pages")
         window.setContentSize(NSSize(width: 1160, height: 780))
         try? await Task.sleep(for: .milliseconds(100))
         renderTabStrip(host)
-        try clickTabProbe("tab-select-overflow-15", in: host, window: window)
-        try require(model.activeID == "overflow-15", "Selected overflow tabs must remain clickable after resizing")
+        try clickTabProbe("tab-select-overflow-25", in: host, window: window)
+        try require(model.activeID == "overflow-25", "Selected overflow tabs must remain clickable after resizing")
         print("PASS: visible tabs activate by one native click, retain order, close to their neighbor, hide at one page and reveal overflow without loading inactive pages")
     }
 
@@ -563,7 +501,8 @@ import WebKit
         defer { window.orderOut(nil); window.contentView = nil }
         try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
-        try require(findProbe("pins", in: host) == nil, "A header with no pinned pages must not mount an empty strip")
+        try require(findProbe("pinned-" + model.activeID, in: host) == nil && findProbe("tab-overflow", in: host) == nil,
+                    "A header with one unpinned page must not expose pin or overflow controls")
         try require(model.livePageCount == 1 && model.searchText == "an unfinished pinned-page query" && model.searchEdited,
                     "An empty pinned header must preserve the search draft and load only its active page")
     }
@@ -615,28 +554,24 @@ import WebKit
 
     @MainActor private static func checkPinnedHeader(_ host: NSView, model: BrowserModel, failures: inout [String]) throws {
         host.layoutSubtreeIfNeeded()
-        guard let strip = findProbe("pins", in: host),
+        guard let strip = findProbe("tab-strip", in: host),
               let firstPage = model.pinnedPages.first, let firstPin = findProbe("pinned-" + firstPage.id, in: host) else {
             throw TestFailure(description: "Pinned pages must be visible in the real header without opening the popup")
         }
         let frame = strip.convert(strip.bounds, to: host)
         let pinFrame = firstPin.convert(firstPin.bounds, to: host)
         let context = "\(Int(host.bounds.width))px/\(model.pages.count) pins"
-        // The 38pt row now reserves 6pt beneath its unchanged 32pt controls
-        // for mouse scrolling, so controls start directly below the 58pt header.
-        if abs(frame.minX - 16) > 0.5 || abs(pinFrame.minX - 16) > 0.5 || abs(frame.minY - 58) > 0.5 {
-            failures.append("\(context): pins must begin at the left of the shared row below the toolbar: viewport=\(frame), pin=\(pinFrame)")
+        let topInset = host.isFlipped ? pinFrame.minY - frame.minY : frame.maxY - pinFrame.maxY
+        if abs(pinFrame.minX - 16) > 0.5 || abs(topInset) > 0.5 || abs(frame.height - 38) > 1 {
+            failures.append("\(context): pins must begin at the left of the shared tab row: row=\(frame), pin=\(pinFrame)")
         }
-        if frame.width < 31 || frame.maxX > host.bounds.width - 15.5 || abs(frame.height - 32) > 1 {
-            failures.append("\(context): pinned viewport must fit the row within the window: \(frame)")
-        }
-        if !frame.insetBy(dx: -1, dy: -1).contains(pinFrame) {
-            failures.append("\(context): the first pinned page must be visible and clickable: \(pinFrame)")
+        if abs(pinFrame.width - 32) > 1 || abs(pinFrame.height - 32) > 1 || !frame.insetBy(dx: -1, dy: -1).contains(pinFrame) {
+            failures.append("\(context): the first pin must keep a fully visible 32pt click target: \(pinFrame)")
         }
         try require(model.livePageCount == 1, "Displaying page pins must not instantiate inactive WebViews")
         try require(model.searchText == "an unfinished pinned-page query" && model.searchEdited,
                     "Displaying or resizing page pins must preserve an unfinished search draft")
-        print("PINS \(context) viewport=\(frame) first=\(pinFrame)")
+        print("PINS \(context) row=\(frame) first=\(pinFrame)")
     }
 
     /// SwiftUI can deliver a late transition frame under shared machine load.

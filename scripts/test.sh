@@ -3,6 +3,7 @@ set -euo pipefail
 AER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$AER_ROOT/scripts/toolchain.sh"
 cd "$AER_ROOT"
+source scripts/test-swift-sources.sh
 AER_DOWNLOAD_SERVER_PID=""
 AER_DOWNLOAD_PORT_FILE=""
 cleanup_download_fixture() {
@@ -47,15 +48,9 @@ compile_swift Sources/Theme.swift Sources/AerIcon.swift Sources/AddressField.swi
 .build/tests/morph-tests
 bash scripts/test-search-loading.sh
 bash scripts/test-spaces.sh
-xcrun swiftc -swift-version 5 -whole-module-optimization -parse-as-library \
-    -D AER_EXTERNAL_LINK_TESTING -D AER_RELEASE_FEATURES \
-    -module-cache-path "$AER_ROOT/.build/module-cache" -target "$(uname -m)-apple-macos14.0" \
-    -import-objc-header core/include/aer_core.h Sources/*.swift Tests/TestSupport.swift Tests/ToolbarMenuTests.swift \
-    -L core/target/release -laer_core -lsqlite3 -liconv \
-    -framework AppKit -framework SwiftUI -framework WebKit -framework Security -o .build/tests/menu-tests
+compile_aer_app_test .build/module-cache -D AER_RELEASE_FEATURES Tests/ToolbarMenuTests.swift -o .build/tests/menu-tests
 .build/tests/menu-tests
-compile_bridge Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Theme.swift Sources/AerIcon.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/DownloadsView.swift Sources/AerGlowButtonStyle.swift Sources/DownloadShelf.swift Tests/DownloadArrivalTests.swift \
-    -framework AppKit -framework SwiftUI -framework WebKit -framework QuartzCore -o .build/tests/download-arrival-tests
+compile_aer_app_test .build/module-cache Tests/DownloadArrivalTests.swift -o .build/tests/download-arrival-tests
 .build/tests/download-arrival-tests
 compile_bridge Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Theme.swift Sources/AerIcon.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/DownloadsView.swift Tests/DownloadsViewTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/downloads-view-tests
@@ -68,22 +63,22 @@ compile_swift Sources/Models.swift Sources/DownloadHistory.swift Sources/Theme.s
 .build/tests/welcome-tests
 compile_bridge Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Tests/CoreBridgeTests.swift -o .build/tests/bridge-tests
 .build/tests/bridge-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/BrowserStateTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/BrowserStateTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/state-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/TabLinkCopyTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/TabLinkCopyTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/tab-link-copy-tests
 .build/tests/tab-link-copy-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/ClosedTabsTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/ClosedTabsTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/closed-tabs-tests
 .build/tests/closed-tabs-tests
 .build/tests/state-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/SplitViewModelTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/SplitViewModelTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/split-model-tests
 .build/tests/split-model-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/BrowserStorageRecoveryTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/BrowserStorageRecoveryTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/storage-recovery-tests
 .build/tests/storage-recovery-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/BrowserSetupTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/BrowserSetupTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/setup-tests
 .build/tests/setup-tests
 bash scripts/test-import-access.sh
@@ -100,10 +95,10 @@ bash scripts/test-password-private-lifecycle.sh
 bash scripts/test-page-find.sh
 bash scripts/test-page-printing.sh
 bash scripts/test-page-tools.sh
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/AddressField.swift Sources/Theme.swift Sources/AerIcon.swift Sources/TabsDrawer.swift Tests/TabsDrawerTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AddressField.swift Sources/AerIcon.swift Sources/TabsDrawer.swift Tests/TabsDrawerTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/drawer-tests
 .build/tests/drawer-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/Theme.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Tests/TabDragTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AerIcon.swift Sources/TabsPopupLayout.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Tests/TabDragTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/drag-tests
 .build/tests/drag-tests
 compile_swift Sources/Models.swift Sources/DownloadHistory.swift Sources/SplitLayout.swift Tests/SplitLayoutPersistenceTests.swift -o .build/tests/split-layout-persistence-tests
@@ -121,20 +116,16 @@ bash scripts/test-tab-hover.sh
 compile_swift Sources/Models.swift Sources/DownloadHistory.swift Sources/SplitLayout.swift Sources/Theme.swift Sources/SplitPlacement.swift Tests/SplitPlacementTests.swift \
     -framework AppKit -framework SwiftUI -o .build/tests/split-placement-tests
 .build/tests/split-placement-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/Theme.swift Sources/AerIcon.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Tests/SplitWebContentTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AerIcon.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Tests/SplitWebContentTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/split-content-tests
 .build/tests/split-content-tests
-compile_bridge -D AER_LAYOUT_TESTING Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/AddressField.swift Sources/Theme.swift Sources/AerIcon.swift Sources/SearchMorph.swift Sources/CopyLinkButton.swift Sources/AerGlowButtonStyle.swift Sources/ToolbarMenu.swift Sources/TabsDrawer.swift Sources/TabHover.swift Sources/PinnedTabsResize.swift Sources/TabStrip.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Sources/TabsPopupLayout.swift Sources/PinnedHeaderLayout.swift Sources/KeyboardShortcuts.swift Sources/WelcomeView.swift Sources/BrowserImportSources.swift Sources/BrowserImportView.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Sources/DownloadsView.swift Sources/DownloadShelf.swift Sources/PageZoomControl.swift Sources/DefaultBrowser.swift Sources/PasswordViews.swift Sources/PageFindView.swift Sources/AerUI.swift Tests/TabsPopupLayoutTests.swift \
-    -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/popup-layout-tests
+compile_aer_app_test .build/module-cache -D AER_LAYOUT_TESTING Tests/TabsPopupLayoutTests.swift -o .build/tests/popup-layout-tests
 .build/tests/popup-layout-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/AddressField.swift Sources/Theme.swift Sources/AerIcon.swift Sources/SearchMorph.swift Sources/CopyLinkButton.swift Sources/AerGlowButtonStyle.swift Sources/ToolbarMenu.swift Sources/TabsDrawer.swift Sources/TabHover.swift Sources/PinnedTabsResize.swift Sources/TabStrip.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Sources/TabsPopupLayout.swift Sources/PinnedHeaderLayout.swift Sources/KeyboardShortcuts.swift Sources/WelcomeView.swift Sources/BrowserImportSources.swift Sources/BrowserImportView.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Sources/DownloadsView.swift Sources/DownloadShelf.swift Sources/PageZoomControl.swift Sources/DefaultBrowser.swift Sources/PasswordViews.swift Sources/PageFindView.swift Sources/AerUI.swift Tests/DownloadShelfTests.swift \
-    -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/download-shelf-tests
+compile_aer_app_test .build/module-cache Tests/DownloadShelfTests.swift -o .build/tests/download-shelf-tests
 .build/tests/download-shelf-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/AddressField.swift Sources/Theme.swift Sources/AerIcon.swift Sources/SearchMorph.swift Sources/CopyLinkButton.swift Sources/AerGlowButtonStyle.swift Sources/ToolbarMenu.swift Sources/TabsDrawer.swift Sources/TabHover.swift Sources/PinnedTabsResize.swift Sources/TabStrip.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Sources/TabsPopupLayout.swift Sources/PinnedHeaderLayout.swift Sources/KeyboardShortcuts.swift Sources/WelcomeView.swift Sources/BrowserImportSources.swift Sources/BrowserImportView.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Sources/DownloadsView.swift Sources/DownloadShelf.swift Sources/PageZoomControl.swift Sources/DefaultBrowser.swift Sources/PasswordViews.swift Sources/PageFindView.swift Sources/AerUI.swift Tests/WelcomeSearchIntegrationTests.swift \
-    -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/welcome-search-tests
+compile_aer_app_test .build/module-cache Tests/WelcomeSearchIntegrationTests.swift -o .build/tests/welcome-search-tests
 .build/tests/welcome-search-tests
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Sources/AddressField.swift Sources/Theme.swift Sources/AerIcon.swift Sources/SearchMorph.swift Sources/CopyLinkButton.swift Sources/AerGlowButtonStyle.swift Sources/ToolbarMenu.swift Sources/TabsDrawer.swift Sources/TabHover.swift Sources/PinnedTabsResize.swift Sources/TabStrip.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Sources/TabsPopupLayout.swift Sources/PinnedHeaderLayout.swift Sources/KeyboardShortcuts.swift Sources/WelcomeView.swift Sources/BrowserImportSources.swift Sources/BrowserImportView.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Sources/DownloadsView.swift Sources/DownloadShelf.swift Sources/PageZoomControl.swift Sources/DefaultBrowser.swift Sources/PasswordViews.swift Sources/PageFindView.swift Sources/AerUI.swift Tests/SplitDragIntegrationTests.swift \
-    -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/split-root-tests
+compile_aer_app_test .build/module-cache -D AER_LAYOUT_TESTING Tests/SplitDragIntegrationTests.swift -o .build/tests/split-root-tests
 .build/tests/split-root-tests
 mkdir -p .build/tests/DownloadsTests.app/Contents/MacOS
 cp Resources/Info.plist .build/tests/DownloadsTests.app/Contents/Info.plist
@@ -143,7 +134,7 @@ cp Resources/Info.plist .build/tests/DownloadsTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName aer download checks' .build/tests/DownloadsTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName aer download checks' .build/tests/DownloadsTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable download-checks' .build/tests/DownloadsTests.app/Contents/Info.plist
-compile_bridge Sources/BrowserImport.swift Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/ContentBlocker.swift Sources/TabMemory.swift Sources/BrowserImportTabs.swift Sources/BrowserImportSecrets.swift Sources/BrowserMigration.swift Sources/BrowserModel.swift Sources/PasswordStore.swift Sources/PasswordAutofill.swift Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift Sources/WebPage.swift Sources/SiteIcon.swift Tests/DownloadsTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Tests/DownloadsTests.swift \
     -framework AppKit -framework WebKit -o .build/tests/DownloadsTests.app/Contents/MacOS/download-checks
 AER_DOWNLOAD_PORT_FILE="$(mktemp "$AER_ROOT/.build/tests/download-port.XXXXXX")"
 python3 Tests/download_server.py "$AER_DOWNLOAD_PORT_FILE" > .build/tests/download-server.log 2>&1 &

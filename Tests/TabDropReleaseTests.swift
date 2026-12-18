@@ -2,6 +2,19 @@ import AppKit
 import SwiftUI
 import WebKit
 
+// Native nested tracking may consume mouse-up before a local event monitor sees
+// it. Observe dequeue as well, as in the interactive TabDragManualProbe.
+@MainActor private final class DropReleaseApplication: NSApplication {
+    var observedRelease: ((NSEvent) -> Void)?
+
+    override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
+                            inMode mode: RunLoop.Mode, dequeue flag: Bool) -> NSEvent? {
+        let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: flag)
+        if flag, let event, event.type == .leftMouseUp { observedRelease?(event) }
+        return event
+    }
+}
+
 @MainActor private final class DropReleaseWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
@@ -12,7 +25,10 @@ import WebKit
     @MainActor private static var watchdog: Timer?
 
     @MainActor static func main() {
-        let app = NSApplication.shared
+        setbuf(stdout, nil)
+        guard let app = DropReleaseApplication.shared as? DropReleaseApplication else {
+            reportTestFailure(TestFailure(description: "Drop tests must own their native application event queue"))
+        }
         app.setActivationPolicy(.accessory)
         watchdog = Timer(timeInterval: 20, repeats: false) { _ in
             reportTestFailure(TestFailure(description: "Queued native tab input stalled inside a tracking loop"))
@@ -169,6 +185,7 @@ import WebKit
         private var releaseMonitor: Any?
         private var expectedEventNumber = 0
         private var releaseAt: TimeInterval?
+        private var releaseSource = ""
 
         init(privateMode: Bool) async throws {
             folder = FileManager.default.temporaryDirectory.appendingPathComponent("aer-drop-release-" + UUID().uuidString)
@@ -181,12 +198,14 @@ import WebKit
             window = DropReleaseWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1000, height: 700),
                                        styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            // Install before the hosted bridge so consumed pane mouse-up is
-            // timestamped before its event owner returns nil.
-            releaseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                if let self, event.window === self.window, event.eventNumber == self.expectedEventNumber {
-                    self.releaseAt = ProcessInfo.processInfo.systemUptime
-                }
+            func recordRelease(_ event: NSEvent, source: String) {
+                guard self.releaseAt == nil, event.window === self.window, event.eventNumber == self.expectedEventNumber else { return }
+                self.releaseAt = ProcessInfo.processInfo.systemUptime
+                self.releaseSource = source
+            }
+            (NSApp as? DropReleaseApplication)?.observedRelease = { event in recordRelease(event, source: "dequeue") }
+            releaseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { event in
+                recordRelease(event, source: "monitor")
                 return event
             }
             window.contentView = host
@@ -197,6 +216,7 @@ import WebKit
         }
 
         func close() {
+            (NSApp as? DropReleaseApplication)?.observedRelease = nil
             if let releaseMonitor { NSEvent.removeMonitor(releaseMonitor) }
             model.shutdown()
             window.contentView = nil
@@ -208,6 +228,7 @@ import WebKit
             releaseAt = nil
             expectedEventNumber += 1
             let postedAt = ProcessInfo.processInfo.systemUptime
+            releaseSource = ""
             var events: [NSEvent] = []
             for step in 0...7 {
                 let amount = Double(min(step, 6)) / 6
@@ -224,20 +245,23 @@ import WebKit
             }
             for event in events { NSApp.postEvent(event, atStart: false) }
             try await wait("The queued drop must commit on its own original mouse-up, without a second click", timeout: 0.15, committed)
-            let elapsed = ProcessInfo.processInfo.systemUptime - (releaseAt ?? postedAt)
+            guard let releaseAt else { throw TestFailure(description: "Must see the actual queued mouse-up for sequence \(expectedEventNumber), never measure its queue submission") }
+            let elapsed = ProcessInfo.processInfo.systemUptime - releaseAt
+            print("DROP-COMMIT private=\(model.isPrivate) sequence=\(expectedEventNumber) release=\(releaseSource) queueMS=\(Int((releaseAt-postedAt)*1000)) commitMS=\(Int(elapsed*1000))")
             try require(elapsed < 0.15, "The queued drop model commit must not wait for decorative motion: \(elapsed)s")
-            if releaseAt == nil { releaseAt = postedAt }
         }
 
         func requireReleased(_ id: String) async throws {
-            let deadline = (releaseAt ?? ProcessInfo.processInfo.systemUptime) + 0.15
+            guard let start = releaseAt else { throw TestFailure(description: "Missing physical mouse-up timestamp") }
+            let deadline = start + 0.15
             while ProcessInfo.processInfo.systemUptime < deadline {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(5))
             }
             host.layoutSubtreeIfNeeded()
+            let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
             try require(find("pane-landing-" + id, in: host) == nil,
-                        "The completed drop must release its floating card within150ms of mouse-up so it no longer looks held or awaits another click")
+                        "The completed drop must release its floating card within150ms of mouse-up: id=\(id), private=\(model.isPrivate), observed=\(releaseSource), sampledMS=\(elapsedMS)")
         }
 
         func frame(_ name: String) throws -> CGRect {

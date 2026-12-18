@@ -37,15 +37,25 @@ import WebKit
         try await wait("A light page receives the darkening style") {
             (try? await first.evaluateJavaScript("document.querySelectorAll('style[data-aer-darken-light-pages]').length")) as? Int == 1
         }
-        _ = try await first.evaluateJavaScript("document.body.style.backgroundColor = 'rgb(20, 20, 20)'")
-        model.updatePreferences(darkPreferences)
+        let darkURL = url.deletingLastPathComponent().appendingPathComponent("dark")
+        model.navigate(darkURL)
         try await wait("A page with a dark background is left unchanged") {
-            (try? await first.evaluateJavaScript("document.querySelectorAll('style[data-aer-darken-light-pages]').length")) as? Int == 0
+            guard first.url == darkURL, !first.isLoading, !model.loading else { return false }
+            return (try? await first.evaluateJavaScript("""
+                location.pathname === '/dark' && document.readyState === 'complete'
+                    && getComputedStyle(document.body).backgroundColor === 'rgb(20, 20, 20)'
+                    && getComputedStyle(document.documentElement).filter === 'none'
+                    && !document.querySelector('style[data-aer-darken-light-pages]')
+                """)) as? Bool == true
         }
-        _ = try await first.evaluateJavaScript("document.body.style.backgroundColor = 'white'")
-        model.updatePreferences(darkPreferences)
+        model.navigate(url)
         try await wait("Returning to a light page restores darkening") {
-            (try? await first.evaluateJavaScript("document.querySelectorAll('style[data-aer-darken-light-pages]').length")) as? Int == 1
+            guard first.url == url, !first.isLoading, !model.loading else { return false }
+            return (try? await first.evaluateJavaScript("""
+                location.pathname === '/first' && document.readyState === 'complete'
+                    && document.querySelectorAll('style[data-aer-darken-light-pages]').length === 1
+                    && getComputedStyle(document.documentElement).filter !== 'none'
+                """)) as? Bool == true
         }
         darkPreferences.appearance.darkenLightPages = false
         model.updatePreferences(darkPreferences)

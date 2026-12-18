@@ -366,7 +366,7 @@ enum HomeChromeItem: String, Codable, CaseIterable, Identifiable {
         case .downloads: return "Downloads button"
         case .newTab: return "New tab button"
         case .menu: return "Browser menu"
-        case .bookmarksBar: return "Bookmarks bar on new tabs"
+        case .bookmarksBar: return "Bookmarks bar"
         }
     }
 }
@@ -413,6 +413,10 @@ struct BrowserAppearance: Codable, Equatable {
     var showPinnedUnreadCount = false
     var showSpaceButtons = false
     var hiddenHomeItems: [HomeChromeItem] = []
+    // Older profiles store the bar's master switch separately; rendering and Settings must agree.
+    func isToolbarItemEnabled(_ item: HomeChromeItem) -> Bool {
+        !hiddenHomeItems.contains(item) && (item != .bookmarksBar || showBookmarksBar)
+    }
     var shortcutOverrides: [String: String]?
 
     enum CodingKeys: String, CodingKey {

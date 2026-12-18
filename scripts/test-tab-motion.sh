@@ -29,5 +29,22 @@ if [[ "$AER_MOTION_MODE" != --run-only ]]; then
 fi
 if [[ "$AER_MOTION_MODE" != --compile-only ]]; then
     if [[ ! -x "$AER_MOTION_BINARY" ]]; then echo "FAIL: Compile tab motion checks before --run-only" >&2; exit 1; fi
-    "$AER_MOTION_BINARY"
+    AER_MOTION_PORT_FILE="$(mktemp "$AER_MOTION_ROOT/.build/tests/tab-motion-port.XXXXXX")"
+    python3 Tests/site_icon_persistence_server.py "$AER_MOTION_PORT_FILE" > .build/tests/tab-motion-server.log 2>&1 &
+    AER_MOTION_SERVER_PID=$!
+    cleanup_motion_fixture() {
+        kill "$AER_MOTION_SERVER_PID" 2>/dev/null || true
+        wait "$AER_MOTION_SERVER_PID" 2>/dev/null || true
+        rm -f "$AER_MOTION_PORT_FILE"
+    }
+    trap cleanup_motion_fixture EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    for _ in $(seq 1 50); do
+        [[ ! -s "$AER_MOTION_PORT_FILE" ]] || break
+        kill -0 "$AER_MOTION_SERVER_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    [[ -s "$AER_MOTION_PORT_FILE" ]] || { echo "FAIL: loopback tab motion fixture did not start" >&2; exit 1; }
+    AER_MOTION_ICON_PORT="$(cat "$AER_MOTION_PORT_FILE")" "$AER_MOTION_BINARY"
 fi

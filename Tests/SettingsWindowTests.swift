@@ -209,12 +209,14 @@ import Darwin
                     "Settings search must find the import row in General only for regular windows")
         try require(results("cache").first?.anchor == "website-data", "Search must find website data by its cache alias")
         try require(!results("show bookmarks bar").contains { $0.anchor == "bookmarks-bar" } &&
-                    results("панель закладок").first?.anchor == "home-bookmarksBar",
-                    "Search must omit the removed toolbar setting and still find the new-tab bookmarks bar")
+                    results("панель закладок").first?.anchor == "home-bookmarksBar" &&
+                    results("bookmarks bar").first?.anchor == "home-bookmarksBar",
+                    "Search must omit the removed toolbar setting and still find the shared bookmarks bar")
         try require(results("панель закладок на новой вкладке").first?.anchor == "home-bookmarksBar" &&
+                    results("bookmarks bar on new tabs").first?.anchor == "home-bookmarksBar" &&
                     results("bookmarks button").first?.anchor == "home-bookmarks" &&
                     results("bookmarks bar", privateWindow: true).isEmpty,
-                    "Search must distinguish the regular browser's new-tab bookmarks bar and toolbar button")
+                    "Search must distinguish the regular browser's bookmarks bar and toolbar button")
         for query in ["spaces", "пространства", "external links", "внешние ссылки"] {
             try require(!results(query).contains { ["home-spaces", "space-buttons", "space-link-rules"].contains($0.anchor) },
                         "Settings search must hide Spaces controls until a custom space exists")
@@ -1046,15 +1048,20 @@ import Darwin
         try require(!reopenedNavigation.canUndoHomeVisibility && regular.preferences.appearance == restoredAppearance &&
                     regular.preferences.confirmBeforeQuitting == intervening.confirmBeforeQuitting,
                     "Undo must restore the exact mixed visibility and preserve other edits")
+        reopenedNavigation.setHomeControlsVisible(true, in: regular)
+        try require(HomeChromeItem.allCases.allSatisfy(regular.preferences.appearance.isToolbarItemEnabled),
+                    "Show All must enable every toolbar control including a previously disabled bookmarks bar")
+        reopenedNavigation.undoHomeVisibility(in: regular)
+        try require(regular.preferences.appearance == restoredAppearance, "Undo Show All restores the original bar and buttons")
         reopenedNavigation.setHomeItemVisible(true, item: .bookmarksBar, in: regular)
         try require(regular.preferences.appearance.showBookmarksBar &&
                     !regular.preferences.appearance.hiddenHomeItems.contains(.bookmarksBar) &&
                     regular.preferences.appearance.hiddenHomeItems.contains(.bookmarks),
-                    "Enabling the new-tab bar must enable the global bar and preserve the separate button preference")
+                    "Enabling the bookmarks bar must enable its master switch and preserve the separate button preference")
         reopenedNavigation.setHomeItemVisible(false, item: .bookmarksBar, in: regular)
-        try require(regular.preferences.appearance.showBookmarksBar &&
-                    regular.preferences.appearance.hiddenHomeItems.contains(.bookmarksBar),
-                    "Hiding the bar on the new tab must leave it available on websites")
+        try require(!regular.preferences.appearance.showBookmarksBar &&
+                    !regular.preferences.appearance.isToolbarItemEnabled(.bookmarksBar),
+                    "The single bar switch must disable it on both Home and websites")
         reopenedNavigation.setHomeItemVisible(false, item: .downloads, in: regular)
         try require(regular.preferences.appearance.hiddenHomeItems.contains(.downloads),
                     "The Downloads control must use the shared new-tab visibility preference")

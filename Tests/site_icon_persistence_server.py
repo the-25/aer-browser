@@ -30,6 +30,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with self.lock:
             self.paths[self.path] = self.paths.get(self.path, 0) + 1
         path = self.path.split('?', 1)[0]
+        if path in ('/motion/C', '/motion/P'):
+            title = 'Pin P' if path.endswith('/P') else 'Page C'
+            doc = f'<!doctype html><title>{title}</title><link rel="icon" href="/motion/marker.png"><body>Motion fixture</body>'
+            return self.respond(doc.encode(), 'text/html; charset=utf-8')
+        if path == '/motion/marker.png':
+            return self.respond(png((255, 0, 255)), 'image/png')
         if path == '/favicon.ico':
             self.send_error(404)
             return

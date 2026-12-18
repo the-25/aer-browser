@@ -77,7 +77,7 @@ import WebKit
     @MainActor private static func checkRenderedClose(animationsDisabled: Bool, overflowingPins: Bool = false) async throws -> SettledTargets {
         let fixture = try await Fixture(animationsDisabled: animationsDisabled, overflowingPins: overflowingPins)
         defer { fixture.close() }
-        fixture.model.pageIcons["C"] = markerImage()
+        try seedMarker("C", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
         let initial = try markerX(in: fixture.host, capture: "tab-motion-before-\(animationsDisabled)")
         let remainingIDs = fixture.model.pages.map(\.id).filter { $0 != "B" }
@@ -112,7 +112,7 @@ import WebKit
     @MainActor private static func checkMovingClick(settledLabel: CGRect) async throws {
         let fixture = try await Fixture(animationsDisabled: false, ids: ["A", "B1", "B2", "B3", "C"])
         defer { fixture.close() }
-        fixture.model.pageIcons["C"] = markerImage()
+        try seedMarker("C", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
         let initial = try markerX(in: fixture.host)
         let target = try await movingMarker(in: fixture, initial: initial, settledMaxX: settledLabel.maxX)
@@ -126,7 +126,7 @@ import WebKit
     @MainActor private static func checkMovingClose(settledClose: CGRect, activateDuringMotion: Bool = false) async throws {
         let fixture = try await Fixture(animationsDisabled: false, ids: ["A", "B1", "B2", "B3", "C"], activeID: activateDuringMotion ? "A" : "C")
         defer { fixture.close() }
-        fixture.model.pageIcons["C"] = markerImage()
+        try seedMarker("C", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
         let initial = try markerX(in: fixture.host)
         guard let close = findAll("tab-close-C", in: fixture.host).first else { throw TestFailure(description: "Active C close target missing") }
@@ -157,7 +157,7 @@ import WebKit
     @MainActor private static func checkMovingDrag(settledLabel: CGRect) async throws {
         let fixture = try await Fixture(animationsDisabled: false, ids: ["A", "B1", "B2", "B3", "C"])
         defer { fixture.close() }
-        fixture.model.pageIcons["C"] = markerImage()
+        try seedMarker("C", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
         let initial = try markerX(in: fixture.host)
         guard let slot = findAll("tab-slot-C", in: fixture.host).first else { throw TestFailure(description: "Initial C slot missing") }
@@ -221,7 +221,7 @@ import WebKit
     @MainActor private static func checkStaleFinalClose(settledClose: CGRect) async throws {
         let fixture = try await Fixture(animationsDisabled: false, ids: ["A", "B1", "B2", "B3", "C"], activeID: "C")
         defer { fixture.close() }
-        fixture.model.pageIcons["C"] = markerImage()
+        try seedMarker("C", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
         let initial = try markerX(in: fixture.host)
         let marker = try await movingMarker(in: fixture, initial: initial, settledMaxX: settledClose.maxX, clearance: 30)
@@ -271,7 +271,7 @@ import WebKit
             throw TestFailure(description: "Pin transition needs the real tab controls")
         }
         let active = fixture.model.activeID
-        fixture.model.pageIcons["P"] = markerImage()
+        try seedMarker("P", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
         fixture.model.togglePagePin("P")
         try await Task.sleep(for: .milliseconds(20))
@@ -307,6 +307,14 @@ import WebKit
         let closeCount = findAll("tab-close-" + id, in: host).count
         try require(pinCount == (pinned ? 1 : 0) && ordinaryCount == (pinned ? 0 : 1) && closeCount == (pinned ? 0 : 1),
                     "Pin/unpin must tear down the old representation immediately and keep exactly one destination: id=\(id), pinned=\(pinCount), ordinary=\(ordinaryCount), close=\(closeCount)")
+    }
+
+    // Exercise the normal icon lifecycle: an inactive tab starts with its last
+    // cached icon, then WebKit reloads the identical icon from our loopback page.
+    @MainActor private static func seedMarker(_ id: String, in fixture: Fixture) throws {
+        fixture.model.setPageIcon(id, image: markerImage())
+        fixture.model.setPageIcon(id, image: nil)
+        try require(fixture.model.tabIcon(id) != nil, "The marked URL must have a cached icon before real navigation")
     }
 
     @MainActor private static func markerImage() -> NSImage {
@@ -421,8 +429,14 @@ import WebKit
             model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("fixture.sqlite3")), websiteDataStore: .nonPersistent())
             await model.restore()
             let pinIDs = overflowingPins ? ["P", "Q"] + (1...14).map { "pin-\($0)" } : (pins ? ["P", "Q"] : [])
-            model.pages = pinIDs.map { PageRecord(id: $0, title: "Pin " + $0, url: "about:blank", pinned: true) }
-                + ids.map { PageRecord(id: $0, title: "Page " + $0, url: "about:blank") }
+            guard let portText = ProcessInfo.processInfo.environment["AER_MOTION_ICON_PORT"],
+                  let port = UInt16(portText), port > 0 else { throw TestFailure(description: "Missing loopback motion-icon server port") }
+            let markerID = pins ? "P" : "C"
+            func fixtureURL(_ id: String) -> String {
+                id == markerID ? "http://127.0.0.1:\(port)/motion/\(id)" : "about:blank"
+            }
+            model.pages = pinIDs.map { PageRecord(id: $0, title: "Pin " + $0, url: fixtureURL($0), pinned: true) }
+                + ids.map { PageRecord(id: $0, title: "Page " + $0, url: fixtureURL($0)) }
             model.activeID = activeID
             host = TabMotionHost(rootView: TabMotionRoot(model: model, drag: drag, animationsDisabled: animationsDisabled))
             window = TabMotionWindow(contentRect: CGRect(x: 150, y: 150, width: 900, height: 70), styleMask: [.borderless], backing: .buffered, defer: false)
