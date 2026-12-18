@@ -16,6 +16,7 @@ struct AerToolbarMenu: NSViewRepresentable {
     var siteInformation: (() -> Void)? = nil
     var clearSiteData: (() -> Void)? = nil
     var createSpace: (() -> Void)? = nil
+    var savedTabSets: ((NSWindow) -> Void)? = nil
     var newPrivateWindow: () -> Void = {}
     var isPrivate = false
     var shortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)]?
@@ -38,6 +39,7 @@ struct AerToolbarMenu: NSViewRepresentable {
         button.siteInformation = siteInformation
         button.clearSiteData = clearSiteData
         button.createSpace = createSpace
+        button.savedTabSets = savedTabSets
         button.newPrivateWindow = newPrivateWindow
         button.isPrivate = isPrivate
         button.shortcuts = shortcuts
@@ -64,6 +66,7 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     var siteInformation: (() -> Void)?
     var clearSiteData: (() -> Void)?
     var createSpace: (() -> Void)?
+    var savedTabSets: ((NSWindow) -> Void)?
     var newPrivateWindow: () -> Void = {}
     var isPrivate = false
     var shortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)]?
@@ -103,6 +106,11 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         reopenItem.target = self
         reopenItem.isEnabled = false
         menu.addItem(reopenItem)
+        let savedTabSetsItem = NSMenuItem(title: AerL10n.string("Saved Tab Sets…"), action: #selector(openSavedTabSets(_:)), keyEquivalent: "")
+        savedTabSetsItem.target = self
+        savedTabSetsItem.isHidden = true
+        savedTabSetsItem.isEnabled = false
+        menu.addItem(savedTabSetsItem)
         let spaceItem = NSMenuItem(title: AerL10n.string("Create Space…"), action: #selector(openSpaceCreator(_:)), keyEquivalent: "")
         spaceItem.target = self
         menu.addItem(spaceItem)
@@ -249,6 +257,11 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
                 label = AerL10n.string("Reopen Closed Tab")
                 shortcutID = "reopen-page"
                 item.isEnabled = canReopenClosedPage
+            case #selector(openSavedTabSets(_:)):
+                label = AerL10n.string("Saved Tab Sets…")
+                shortcutID = nil
+                item.isHidden = isPrivate || savedTabSets == nil
+                item.isEnabled = !item.isHidden
             case #selector(openSpaceCreator(_:)):
                 label = AerL10n.string("Create Space…")
                 shortcutID = nil
@@ -276,6 +289,14 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     @objc private func openSettings(_ sender: NSMenuItem) { settings() }
     @objc private func openDownloads(_ sender: NSMenuItem) { downloads() }
     @objc private func reopenTab(_ sender: NSMenuItem) { if canReopenClosedPage { reopenClosedPage() } }
+    @objc private func openSavedTabSets(_ sender: NSMenuItem) {
+        guard !isPrivate, savedTabSets != nil, let window else { return }
+        // Attach the sheet to the button's own window after menu tracking.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, !self.isPrivate, let window, self.window === window else { return }
+            self.savedTabSets?(window)
+        }
+    }
     @objc private func openSpaceCreator(_ sender: NSMenuItem) { createSpace?() }
     @objc private func openSiteInformation(_ sender: NSMenuItem) { siteInformation?() }
     @objc private func clearSiteData(_ sender: NSMenuItem) { clearSiteData?() }

@@ -5,7 +5,7 @@ source "$AER_ROOT/scripts/toolchain.sh"
 cd "$AER_ROOT"
 AER_BUILD_FLAGS=()
 case "${1:-}" in
-    '') ;;
+    '') AER_BUILD_FLAGS=(-D AER_RELEASE_FEATURES) ;;
     --preview) AER_BUILD_FLAGS=(-D AER_BUILD_PREVIEW) ;;
     *) printf 'Usage: %s [--preview]\n' "$0" >&2; exit 2 ;;
 esac

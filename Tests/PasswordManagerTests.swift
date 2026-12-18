@@ -5,7 +5,8 @@ import WebKit
     @MainActor static func main() async {
         do {
             let store = RecordingPasswordStore()
-            let manager = PasswordManager(store: store, isPrivate: false)
+            let device = TestDeviceAuthorization()
+            let manager = PasswordManager(store: store, isPrivate: false, authorization: device)
             try require(manager.enabled, "An explicitly injected ordinary password manager must enable the feature")
             guard let origin = PasswordOrigin(url: URL(string: "https://accounts.test/")!),
                   let other = PasswordOrigin(url: URL(string: "https://other.test/")!) else {
@@ -54,6 +55,128 @@ import WebKit
             try await wait { manager.fillOffer != nil }
             try require(await store.reads == 0, "Account suggestions may read metadata but never password values")
             guard let account = manager.fillOffer?.accounts.first else { throw TestFailure(description: "expected saved account") }
+            let protected = try JSONDecoder().decode(PasswordOptions.self, from: Data(
+                #"{"offerSaving":true,"offerFilling":true,"saveExceptions":[],"requireFillConfirmation":true}"#.utf8))
+            let legacy = try JSONDecoder().decode(PasswordOptions.self, from: Data(
+                #"{"offerSaving":true,"offerFilling":true,"saveExceptions":[]}"#.utf8))
+            try require(!legacy.requireFillConfirmation && !PasswordOptions().requireFillConfirmation,
+                        "Profiles before confirmation and new profiles retain the original default")
+            manager.applyOptions(protected)
+            manager.offerFill(target, bridge: client)
+            try await wait { manager.fillOffer != nil }
+            try require(!device.pending, "Suggestions must not request authorization")
+            let denied = Task { await manager.choose(account) }
+            try await wait { device.pending || client.values != nil }
+            let unauthorizedReads = await store.reads
+            try require(unauthorizedReads == 0 && client.values == nil,
+                        "Without device authorization expected zero secret reads and fills, got \(unauthorizedReads) reads and \(client.values == nil ? 0 : 1) fills")
+            await manager.choose(account)
+            device.finish(false)
+            await denied.value
+            try require(await store.reads == 0 && client.values == nil && !manager.busy && manager.fillOffer != nil,
+                        "A denied or overlapping request must not access a secret, and a retry must remain possible")
+            let cancelled = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            cancelled.cancel()
+            device.finish(true)
+            await cancelled.value
+            try require(await store.reads == 0 && client.values == nil && !manager.busy,
+                        "A cancelled request cannot use a late authorization result")
+            let replaced = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            client.target = PasswordFillTarget(context: context, formToken: "replacement")
+            device.finish(true)
+            await replaced.value
+            try require(await store.reads == 0 && client.values == nil, "A changed form invalidates authorization before reading")
+            client.target = target
+            let wrongWindow = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            client.target.windowID = ObjectIdentifier(client)
+            device.finish(true)
+            await wrongWindow.value
+            try require(await store.reads == 0 && client.values == nil, "A reparented view cannot use another window’s approval")
+            client.target = target
+            let navigated = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            manager.invalidate(pageID: "page", closing: false)
+            device.finish(true)
+            await navigated.value
+            try require(await store.reads == 0 && client.values == nil && manager.fillOffer == nil,
+                        "Navigating the document invalidates an authorization in flight")
+            manager.offerFill(target, bridge: client)
+            try await wait { manager.fillOffer != nil }
+            let superseded = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            manager.setActivePageID("other")
+            manager.setActivePageID("page")
+            device.finish(true)
+            await superseded.value
+            try require(await store.reads == 0 && client.values == nil && manager.fillOffer == nil,
+                        "Returning to the same tab cannot revive an old authorization")
+            manager.offerFill(target, bridge: client)
+            try await wait { manager.fillOffer != nil }
+            let changed = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            var disabled = protected
+            disabled.offerFilling = false
+            manager.applyOptions(disabled)
+            device.finish(true)
+            await changed.value
+            try require(await store.reads == 0 && client.values == nil && manager.fillOffer == nil,
+                        "Turning off autofill must invalidate a pending confirmation")
+            manager.applyOptions(protected)
+            manager.offerFill(target, bridge: client)
+            try await wait { manager.fillOffer != nil }
+            let away = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            client.hasFocus = false
+            device.finish(true)
+            await away.value
+            client.hasFocus = true
+            try require(await store.reads == 0 && client.values == nil && !manager.busy,
+                        "A window that stays inactive cannot use the confirmation when it eventually returns")
+            let changedDuringReturn = Task { await manager.choose(account) }
+            try await wait { device.pending }
+            client.hasFocus = false
+            device.finish(true)
+            try await Task.sleep(for: .milliseconds(20))
+            manager.invalidate(pageID: "page", closing: false)
+            client.hasFocus = true
+            await changedDuringReturn.value
+            try require(await store.reads == 0 && client.values == nil && manager.fillOffer == nil,
+                        "A navigation during focus restoration invalidates the request")
+            for expected in 1...2 {
+                manager.offerFill(target, bridge: client)
+                try await wait { manager.fillOffer != nil }
+                let request = Task { await manager.choose(account) }
+                try await wait { device.pending || client.values != nil }
+                try require(await store.reads == expected - 1 && client.values == nil,
+                            "Each explicit fill must require fresh authorization")
+                // macOS can return from evaluatePolicy before the original window is key again.
+                if expected == 1 { client.hasFocus = false }
+                device.finish(true)
+                if expected == 1 {
+                    try await Task.sleep(for: .milliseconds(28))
+                    try require(await store.reads == 0 && client.values == nil,
+                                "A system sheet must not permit a read before focus returns")
+                    client.hasFocus = true
+                }
+                await request.value
+                try require(await store.reads == expected && client.values?.1 == "local-test-secret" && !manager.busy,
+                            "After the same window regains focus each accepted request must fill once")
+                client.values = nil
+            }
+            let removal = Task { await manager.confirmDisablingFillProtection() }
+            try await wait { device.pending }
+            device.finish(false)
+            try require(!(await removal.value), "Failed confirmation must not permit removing protection")
+            let approved = Task { await manager.confirmDisablingFillProtection() }
+            try await wait { device.pending }
+            device.finish(true)
+            try require(await approved.value, "An explicit device confirmation permits disabling protection")
+            manager.applyOptions(legacy)
+            manager.offerFill(target, bridge: client)
+            try await wait { manager.fillOffer != nil }
             await manager.choose(account)
             try require(client.values?.0 == "local-user" && client.values?.1 == "local-test-secret" && manager.fillOffer == nil,
                         "Choosing an account fills exactly the retained target without submission")
@@ -99,7 +222,7 @@ import WebKit
             try require(!privateManager.enabled && privateManager.savePrompt == nil && privateManager.accounts.isEmpty && privateCalls == 0,
                         "Private mode must not query or write a supplied password store")
             manager.shutdown()
-            print("PASS: password consent, metadata-only offers, explicit fill, stale result discard, save retry, deletion and private isolation")
+            print("PASS: password consent, metadata-only offers, device confirmation, cancellation, explicit fill, stale result discard, save retry, deletion and private isolation")
         } catch { reportTestFailure(error) }
     }
 
@@ -147,13 +270,35 @@ private actor RecordingPasswordStore: PasswordStore {
 }
 
 @MainActor private final class RecordingFillClient: PasswordFillClient {
-    let target: PasswordFillTarget
+    var target: PasswordFillTarget
     var values: (String, String)?
     init(_ target: PasswordFillTarget) { self.target = target }
-    func inspectFillTarget() async throws -> PasswordFillTarget? { target }
+    var hasFocus = true
+    func fillWindowState(for target: PasswordFillTarget) -> PasswordFillWindowState {
+        guard self.target.windowID == target.windowID else { return .invalid }
+        return hasFocus ? .ready : .returning
+    }
+    func inspectFillTarget() async throws -> PasswordFillTarget? { hasFocus ? target : nil }
     func fill(_ target: PasswordFillTarget, username: String, password: String) async throws -> Bool {
         guard target == self.target else { return false }
         values = (username, password)
         return true
+    }
+}
+
+// Replace only the physical authentication prompt. Deliver success even after
+// cancellation so that a late callback must be rejected by the manager itself.
+@MainActor private final class TestDeviceAuthorization: PasswordAuthorization {
+    private var waiter: CheckedContinuation<Bool, Never>?
+    var pending: Bool { waiter != nil }
+    func confirm(reason: String) async -> Bool {
+        guard waiter == nil else { return false }
+        return await withCheckedContinuation { waiter = $0 }
+    }
+    func cancel() {}
+    func finish(_ success: Bool) {
+        let pending = waiter
+        waiter = nil
+        pending?.resume(returning: success)
     }
 }

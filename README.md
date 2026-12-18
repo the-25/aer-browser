@@ -27,6 +27,8 @@ aer. is a native macOS browser built with Swift and the system WebKit. It gives 
 ## Features
 
 - **Spaces.** Keep separate sets of regular and pinned tabs.
+- **Tab Overview.** See your tabs at a glance and switch between them with a pinch or a keyboard shortcut.
+- **Saved tab sets.** Set tabs aside for later without closing them.
 - **Split view.** View pages side by side and resize each pane.
 - **Address bar search.** Find open tabs, bookmarks, and history in one place.
 - **Browser import.** Bring over supported data during setup or through **Settings → General → Import from another browser…**.
@@ -37,7 +39,7 @@ aer. is a native macOS browser built with Swift and the system WebKit. It gives 
 
 ## Install
 
-Download the DMG from [Releases](https://github.com/the-25/aer-browser/releases/latest). The current beta, `v0.1.0`, is **39.1 MB** and is **not notarized**. See the [installation guide](https://aer-browser.pages.dev/install) for first-launch steps and checksum verification.
+Download the DMG from [Releases](https://github.com/the-25/aer-browser/releases/latest). The beta is **not notarized**. See the [installation guide](https://aer-browser.pages.dev/install) for first-launch steps and checksum verification.
 
 ## Screenshots
 
@@ -60,7 +62,7 @@ History, settings, bookmarks, and tabs stay in local SQLite. WebKit stores site 
 
 ## Limitations
 
-This is a beta. Sync, browser extensions, and passkeys are unavailable. The beta is distributed without Apple notarization.
+This is a beta. Sync and passkeys are unavailable. Selected Chrome Web Store extensions work on macOS 15.4 or later; not every extension is supported. The beta is distributed without Apple notarization.
 
 ## Requirements and build
 

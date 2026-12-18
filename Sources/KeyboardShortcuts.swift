@@ -6,6 +6,7 @@ struct AerKeyBinding: Equatable {
     private static let symbols: [(NSEvent.ModifierFlags, Character)] = [
         (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")
     ]
+    private static let functionKeyCodes: [Int: UInt16] = [6: 97, 7: 98, 8: 100, 9: 101, 10: 109, 11: 103, 12: 111]
     let key: String
     let modifiers: NSEvent.ModifierFlags
 
@@ -17,11 +18,13 @@ struct AerKeyBinding: Equatable {
             remainder.removeFirst()
         }
         let key = remainder == "−" ? "-" : remainder.lowercased()
-        guard !flags.intersection([.command, .control]).isEmpty else { return nil }
         if key == "tab" {
-            guard flags == .control || flags == [.control, .shift] else { return nil }
+            guard flags == .control || flags == [.control, .shift] || flags == .option else { return nil }
+        } else if let number = Int(key.dropFirst()), key == "f\(number)", Self.functionKeyCodes[number] != nil {
+            guard flags.isEmpty else { return nil }
         } else {
-            guard key.count == 1, let character = key.first, character.isASCII,
+            guard !flags.intersection([.command, .control]).isEmpty,
+                  key.count == 1, let character = key.first, character.isASCII,
                   character.isLetter || character.isNumber || "[]\\;'/,.-=+`".contains(character) else { return nil }
         }
         self.key = key
@@ -29,12 +32,16 @@ struct AerKeyBinding: Equatable {
     }
 
     init?(event: NSEvent) {
-        guard !event.modifierFlags.intersection([.command, .control]).isEmpty else { return nil }
         let prefix = String(Self.symbols.compactMap { event.modifierFlags.contains($0.0) ? $0.1 : nil })
         if event.keyCode == 48 {
             self.init(prefix + "Tab")
             return
         }
+        if prefix.isEmpty, let fn = Self.functionKeyCodes.first(where: { $0.value == event.keyCode })?.key {
+            self.init("F\(fn)")
+            return
+        }
+        guard !event.modifierFlags.intersection([.command, .control]).isEmpty else { return nil }
         // AppKit uses the Command character for menu equivalents. Non-Latin
         // layouts can still produce a local glyph, so fall back to the Mac's
         // ASCII-capable layout for the same physical key.
@@ -68,6 +75,7 @@ struct AerKeyBinding: Equatable {
     }
     var storedValue: String { prefix + key }
     var displayValue: String { prefix + (key == "tab" ? "Tab" : key.uppercased()) }
+    var requiresOverviewWindowHandling: Bool { modifiers.isEmpty || (key == "tab" && modifiers == .option) }
     var menuKey: String {
         guard key == "tab" else { return key }
         return modifiers.contains(.shift) ? "\u{19}" : "\t"
@@ -97,11 +105,19 @@ struct AerKeyboardShortcutSection: Identifiable, Equatable {
 enum AerKeyboardShortcuts {
     static var title: String { AerText.keyboardShortcuts }
     static let reopenPageID = "reopen-page"
-    static let editableIDs: Set<String> = [
+    static let tabOverviewID = "tab-overview"
+    static var allowsOverviewKeyRecorder: Bool {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        true
+        #else
+        false
+        #endif
+    }
+    static let editableIDs: Set<String> = Set([
         "search", "tabs", "back", "forward", "reload", "history", "downloads", "new-page", "close-page",
         reopenPageID, "next-page", "previous-page", "zoom-in", "zoom-out", "zoom-reset",
         "regular-window", "new-private-window", "settings", "find-page", "find-next", "find-previous", "print-page"
-    ]
+    ] + (allowsOverviewKeyRecorder ? [tabOverviewID] : []))
 
     private static let commands = sections.flatMap(\.shortcuts)
 
@@ -111,12 +127,14 @@ enum AerKeyboardShortcuts {
     }
 
     static func bindings(for id: String, overrides: [String: String]?) -> [AerKeyBinding] {
-        if editableIDs.contains(id), let saved = overrides?[id], let binding = AerKeyBinding(saved) { return [binding] }
+        if editableIDs.contains(id), let saved = overrides?[id], let binding = AerKeyBinding(saved),
+           id == tabOverviewID || !binding.requiresOverviewWindowHandling { return [binding] }
         return commands.first { $0.id == id }.map(standardBindings(for:)) ?? []
     }
 
     static func displayKeys(for id: String, overrides: [String: String]?) -> String {
-        if editableIDs.contains(id), let saved = overrides?[id], let binding = AerKeyBinding(saved) {
+        if editableIDs.contains(id), let saved = overrides?[id], let binding = AerKeyBinding(saved),
+           id == tabOverviewID || !binding.requiresOverviewWindowHandling {
             return binding.displayValue
         }
         return commands.first { $0.id == id }?.keys ?? ""
@@ -130,6 +148,9 @@ enum AerKeyboardShortcuts {
         let usesDefault = binding == nil || binding == standard.first
         let proposed = usesDefault ? standard : [binding].compactMap { $0 }
         for key in proposed {
+            if key.requiresOverviewWindowHandling && id != tabOverviewID {
+                return .failure(AerShortcutConflict(action: AerL10n.string("Choose a combination with Command or Control for this action.")))
+            }
             if let owner = commands.first(where: { $0.id != id && bindings(for: $0.id, overrides: overrides).contains(key) }) {
                 return .failure(AerShortcutConflict(action: owner.action))
             }
@@ -166,7 +187,7 @@ enum AerKeyboardShortcuts {
             .init(id: "previous-page", actionKey: "Previous Tab", keys: "⌃⇧Tab"),
             .init(id: "numbered-page", actionKey: "Select Tab 1–8", keys: "⌘1–8"),
             .init(id: "last-page", actionKey: "Select Last Tab", keys: "⌘9")
-        ]),
+        ] + (allowsOverviewKeyRecorder ? [.init(id: tabOverviewID, actionKey: "Tab Overview", keys: "⇧⌘O")] : [])),
         .init(id: "zoom", title: AerL10n.string("Page zoom"), shortcuts: [
             .init(id: "zoom-in", actionKey: "Zoom In", keys: "⌘+ / ⌘="),
             .init(id: "zoom-out", actionKey: "Zoom Out", keys: "⌘−"),
@@ -212,10 +233,39 @@ struct KeyboardShortcutsView: View {
     let palette: AerPalette
     @Binding var overrides: [String: String]?
     let canEdit: Bool
+    var onlyShortcutID: String? = nil
     @State private var recording: AerKeyboardShortcut?
     @State private var resetConflict: String?
 
     var body: some View {
+        Group {
+            if let onlyShortcutID,
+               let shortcut = AerKeyboardShortcuts.sections.flatMap(\.shortcuts).first(where: { $0.id == onlyShortcutID }) {
+                HStack(spacing: 6) { shortcutControls(shortcut) }
+            } else if onlyShortcutID == nil {
+                allShortcuts
+            }
+        }
+        .sheet(item: $recording) { shortcut in
+            ShortcutRecorder(
+                action: shortcut.action,
+                currentKeys: AerKeyboardShortcuts.displayKeys(for: shortcut.id, overrides: overrides),
+                allowsStandaloneKey: shortcut.id == AerKeyboardShortcuts.tabOverviewID,
+                save: { change(shortcut.id, to: $0) },
+                dismiss: { recording = nil }
+            )
+        }
+        .alert(AerL10n.string("Shortcut already in use"), isPresented: Binding(
+            get: { resetConflict != nil },
+            set: { if !$0 { resetConflict = nil } }
+        )) {
+            Button(AerL10n.string("OK"), role: .cancel) {}
+        } message: {
+            Text(resetConflict ?? "")
+        }
+    }
+
+    private var allShortcuts: some View {
         LazyVStack(alignment: .leading, spacing: 26) {
             ForEach(AerKeyboardShortcuts.sections) { section in
                 VStack(alignment: .leading, spacing: 8) {
@@ -258,22 +308,6 @@ struct KeyboardShortcutsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(palette.ink)
         .accessibilityLabel(AerKeyboardShortcuts.title)
-        .sheet(item: $recording) { shortcut in
-            ShortcutRecorder(
-                action: shortcut.action,
-                currentKeys: AerKeyboardShortcuts.displayKeys(for: shortcut.id, overrides: overrides),
-                save: { change(shortcut.id, to: $0) },
-                dismiss: { recording = nil }
-            )
-        }
-        .alert(AerL10n.string("Shortcut already in use"), isPresented: Binding(
-            get: { resetConflict != nil },
-            set: { if !$0 { resetConflict = nil } }
-        )) {
-            Button(AerL10n.string("OK"), role: .cancel) {}
-        } message: {
-            Text(resetConflict ?? "")
-        }
     }
 
     @ViewBuilder private func shortcutControls(_ shortcut: AerKeyboardShortcut) -> some View {
@@ -321,6 +355,7 @@ struct KeyboardShortcutsView: View {
 private struct ShortcutRecorder: View {
     let action: String
     let currentKeys: String
+    let allowsStandaloneKey: Bool
     let save: (AerKeyBinding) -> String?
     let dismiss: () -> Void
     @State private var feedback: String?
@@ -328,7 +363,8 @@ private struct ShortcutRecorder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(action).font(.headline)
-            Text(AerL10n.string("Press a new combination with Command or Control."))
+            Text(AerL10n.string(allowsStandaloneKey ? "Press a shortcut, Option-Tab, or a function key F6–F12."
+                                  : "Press a new combination with Command or Control."))
                 .foregroundStyle(.secondary)
             Text(currentKeys).font(.system(.body, design: .monospaced))
             if let feedback {
@@ -347,7 +383,8 @@ private struct ShortcutRecorder: View {
     private func handle(_ event: NSEvent) {
         if event.keyCode == 53 { dismiss(); return }
         guard !event.isARepeat else { return }
-        guard let binding = AerKeyBinding(event: event) else {
+        guard let binding = AerKeyBinding(event: event),
+              allowsStandaloneKey || !binding.requiresOverviewWindowHandling else {
             feedback = AerL10n.string("This combination is unavailable. Try another.")
             return
         }

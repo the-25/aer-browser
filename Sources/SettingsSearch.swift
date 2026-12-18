@@ -26,16 +26,21 @@ struct SettingsSearchEntry: Identifiable {
 }
 
 enum SettingsSearchIndex {
-    static func results(for query: String, isPrivate: Bool, hasCustomSpaces: Bool = false,
+    static func results(for query: String, isPrivate: Bool, hasExtensions: Bool = false, hasCustomSpaces: Bool = false,
                         shortcutOverrides: [String: String]? = nil) -> [SettingsSearchEntry] {
         let terms = words(query)
         guard !terms.isEmpty else { return [] }
-        let sections = SettingsSection.available(isPrivate: isPrivate)
+        let sections = SettingsSection.available(isPrivate: isPrivate, hasExtensions: hasExtensions)
+        var options = entries + homeEntries(hasCustomSpaces: hasCustomSpaces)
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        options.append(.init(section: .tabs, titleKey: "Trackpad gestures", anchor: "trackpad-gestures",
+                             keywords: "trackpad gesture two fingers pinch tab overview жесты трекпада щипок сведение двух пальцев обзор вкладок"))
+        #endif
+        if hasCustomSpaces { options += spaceEntries }
+        options += shortcutEntries(overrides: shortcutOverrides)
         let candidates = sections.map {
             SettingsSearchEntry(section: $0, titleKey: $0.titleKey, keywords: sectionKeywords[$0] ?? "")
-        } + (entries + homeEntries(hasCustomSpaces: hasCustomSpaces) +
-             (hasCustomSpaces ? spaceEntries : []) + shortcutEntries(overrides: shortcutOverrides))
-            .filter { sections.contains($0.section) && !(isPrivate && $0.regularOnly) }
+        } + options.filter { sections.contains($0.section) && !(isPrivate && $0.regularOnly) }
         return candidates.enumerated().compactMap { index, entry in
             entry.rank(for: terms).map { (rank: $0, index: index, entry: entry) }
         }
@@ -55,6 +60,7 @@ enum SettingsSearchIndex {
         .tabs: "tab вкладка вкладок toolbar тулбар",
         .spaces: "manage edit rename reorder delete управление изменить переименовать порядок сортировать удалить",
         .passwords: "logins keychain логин вход связка ключей",
+        .extensions: "chrome web store add-ons расширение магазин",
         .shortcuts: "keyboard hotkeys горячие клавиши"
     ]
 
@@ -92,6 +98,8 @@ enum SettingsSearchIndex {
         .init(section: .passwords, titleKey: "Saved logins", anchor: "saved-logins", keywords: "password manager keychain менеджер паролей связка ключей", regularOnly: true),
         .init(section: .passwords, titleKey: "Offer to save passwords", anchor: "password-saving", keywords: "saving credentials сохранение паролей", regularOnly: true),
         .init(section: .passwords, titleKey: "Offer password autofill", anchor: "password-filling", keywords: "fill login автозаполнение паролей", regularOnly: true),
+        .init(section: .passwords, titleKey: "Confirm password autofill", anchor: "password-confirmation",
+              keywords: "touch id fingerprint biometrics биометрия отпечаток пальца подтверждать автозаполнение", regularOnly: true),
         .init(section: .passwords, titleKey: "Password save exceptions", anchor: "password-save-exceptions", keywords: "never ask site исключения не спрашивать", regularOnly: true),
 
         .init(section: .glass, titleKey: "Glass intensity", anchor: "glass-strength",

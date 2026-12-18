@@ -333,6 +333,17 @@ struct PasswordOptions: Codable, Equatable {
     var offerSaving = true
     var offerFilling = true
     var saveExceptions: [String] = []
+    var requireFillConfirmation = false
+}
+
+extension PasswordOptions {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        offerSaving = try values.decode(Bool.self, forKey: .offerSaving)
+        offerFilling = try values.decode(Bool.self, forKey: .offerFilling)
+        saveExceptions = try values.decode([String].self, forKey: .saveExceptions)
+        requireFillConfirmation = try values.decodeIfPresent(Bool.self, forKey: .requireFillConfirmation) ?? false
+    }
 }
 
 enum HomeChromeItem: String, Codable, CaseIterable, Identifiable {

@@ -90,7 +90,7 @@ struct SettingsWebsitesView: View {
                 .disabled(!model.canChangeContentBlocking)
                 .accessibilityIdentifier("aer-settings-content-blocking-enabled")
             }
-            Text(AerL10n.string("Reload pages to apply changes."))
+            Text(AerL10n.string("Filters known ad and tracking services. Reload open pages to apply changes."))
                 .font(.system(size: 11))
                 .foregroundStyle(palette.subtle)
                 .fixedSize(horizontal: false, vertical: true)
@@ -137,8 +137,8 @@ struct SettingsWebsitesView: View {
                     .accessibilityIdentifier("aer-settings-website-origin")
                 }
                 rule
-                settingRow(AerL10n.format("Block on %@", origin)) {
-                    Toggle(AerL10n.format("Block on %@", origin), isOn: Binding(get: {
+                settingRow(AerL10n.string("Block ads and trackers on this site")) {
+                    Toggle(AerL10n.string("Block ads and trackers on this site"), isOn: Binding(get: {
                         model.isContentBlockingEnabled(forOrigin: origin)
                     }, set: { enabled in
                         guard model.canChangeContentBlocking, model.preferences.blockAds, !origin.isEmpty else { return }

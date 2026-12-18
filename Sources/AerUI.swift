@@ -97,6 +97,33 @@ struct BrowserRootView: View {
     @StateObject private var importSession = BrowserImportSession(automaticallyImportProfiles: true)
     @StateObject private var tabDrag = TabDragState()
     @StateObject private var tabHover = TabHoverState()
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    @StateObject private var overviewSnapshots = TabOverviewSnapshots()
+    @StateObject private var overviewArrangement = TabOverviewArrangement()
+    @State private var overviewItems: [TabOverviewItem] = []
+    @State private var overviewFocusedID = ""
+    @State private var overviewContentBounds: CGRect = .zero
+    @State private var overviewLastContentSize = CGSize(width: 1000, height: 650)
+    @State private var overviewCanvasSize: CGSize = .zero
+    @State private var overviewWallpaper: NSImage?
+    @State private var overviewWallpaperRenderedKey: OverviewWallpaperKey?
+    @State private var overviewProgress: CGFloat = 0
+    @State private var overviewHoveredID: String?
+    @State private var overviewReverseID: String?
+    @State private var overviewSettling = false
+    @State private var overviewOpenAfterMount = false
+    @State private var overviewPinchBeforeMount: CGFloat?
+    @State private var overviewRevision = 0
+    @State private var overviewCaptureTask: Task<Void, Never>?
+    #endif
+
+    private var showsTabOverview: Bool {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        !overviewItems.isEmpty
+        #else
+        false
+        #endif
+    }
 
     private var toolbarHeight: CGFloat { 56 }
     private var appearance: BrowserAppearance { model.preferences.appearance }
@@ -126,7 +153,9 @@ struct BrowserRootView: View {
         showsBookmarksButton || showsDownloadsButton || showsHomeItem(.newTab) || showsHomeItem(.menu)
     }
     private var showsSpacesButton: Bool { model.hasCustomSpaces && showsHomeItem(.spaces) }
-    private var showsToolbar: Bool { showsNavigation || showsSpacesButton || showsToolbarActions }
+    private var showsToolbar: Bool {
+        showsNavigation || showsSpacesButton || showsToolbarActions || (!model.isPrivate && model.hasInstalledExtensions)
+    }
     private var centersHomeField: Bool {
         customizesNewTab && !appearance.showHomeLogo && !showsToolbar && !showsTabStrip && !showsBookmarksBar
     }
@@ -274,7 +303,7 @@ struct BrowserRootView: View {
     private var showsField: Bool { !model.isUtilityTabSelected && (model.isNewPage || model.searchExpanded) }
     private var showsToolbarAddress: Bool { model.persistentToolbarAddress != nil }
     private var suppressesTabHover: Bool {
-        model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
+        showsTabOverview || model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
         model.preparingWelcome || model.dataImportBusy || siteInformationLocation != nil || showingSpacesMenu ||
         tabDrag.draggingID != nil || tabDrag.landing != nil
     }
@@ -305,11 +334,14 @@ struct BrowserRootView: View {
             let width = sidebarWidth(in: geometry.size)
             let leftTabWidth = appearance.tabLayout == .right ? 0 : width
             let rightTabWidth = appearance.tabLayout == .right ? width : 0
-            let contentShift = (leftTabWidth - rightTabWidth) / 2
+            let room = max(0,geometry.size.width - width)
+            let panelWidth: CGFloat = model.extensionPanelOpen && !model.isPrivate && !model.isUtilityTabSelected
+                ? min(380,max(274,room * 0.34),room * 0.56) : 0
+            let contentShift = (leftTabWidth - rightTabWidth - panelWidth) / 2
             let toolbarAddress = model.persistentToolbarAddress
             let maximumSidebarWidth = TabSidebarWidth.maximum(in: geometry.size.width)
             let contentBounds = CGRect(x: leftTabWidth + pageCardInset, y: headerHeight + pageCardInset,
-                                       width: max(0, geometry.size.width - width - pageCardInset * 2),
+                                       width: max(0, geometry.size.width - width - panelWidth - pageCardInset * 2),
                                        height: max(0, geometry.size.height - headerHeight - pageCardInset * 2))
             ZStack(alignment: .top) {
                 (model.isNewPage ? palette.canvas : pageCanvas).ignoresSafeArea()
@@ -322,6 +354,10 @@ struct BrowserRootView: View {
                     HStack(spacing: 0) {
                         sideTabs(width: leftTabWidth, maximumWidth: maximumSidebarWidth, onRight: false)
                         pageSurface
+                        if #available(macOS 15.4, *), panelWidth > 0,
+                           let library = model.extensionHost as? ExtensionLibrary {
+                            StorePanelShelf(library:library).frame(width:panelWidth).clipped()
+                        }
                         sideTabs(width: rightTabWidth, maximumWidth: maximumSidebarWidth, onRight: true)
                     }
                 }
@@ -407,6 +443,9 @@ struct BrowserRootView: View {
                 .opacity(model.isUtilityTabSelected ? 0 : 1)
                 .allowsHitTesting(!model.isUtilityTabSelected)
                 .accessibilityHidden(model.isUtilityTabSelected)
+                #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+                .modifier(TabOverviewToolbarArrival(progress: showsField ? 0 : overviewToolbarProgress))
+                #endif
                 .zIndex(2)
                 statusMessages
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -422,9 +461,80 @@ struct BrowserRootView: View {
                     .zIndex(8)
                 TabDragPreviewLayer(state: tabDrag, model: model, palette: palette)
                     .zIndex(9)
+                #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+                if showsTabOverview {
+                    TabOverviewSurface(items: overviewItems, focusedID: overviewFocusedID,
+                                       progress: overviewProgress,
+                                       contentBounds: overviewContentBounds.isEmpty ? contentBounds : overviewContentBounds,
+                                       palette: palette, reduceMotion: !overviewAnimates,
+                                       wallpaper: overviewArtwork,
+                                       choose: { finishTabOverview(choosing: $0) },
+                                       dismiss: { finishTabOverview() },
+                                       hover: tabOverviewHover, arrangement: overviewArrangement,
+                                       returnBounds: overviewSettling || overviewReverseID != nil ? contentBounds : nil,
+                                       returnMatte: pageCanvas, returningHeaderHeight: headerHeight, applyWallpaperBlur: false)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .allowsHitTesting(!overviewSettling)
+                        .onAppear {
+                            overviewContentBounds = contentBounds
+                            guard overviewOpenAfterMount else { return }
+                            let revision = overviewRevision
+                            DispatchQueue.main.async {
+                                guard overviewRevision == revision else { return }
+                                overviewOpenAfterMount = false
+                                animateTabOverviewEntry()
+                            }
+                        }
+                        .onChange(of: geometry.size) { _, _ in
+                            if !overviewSettling { overviewContentBounds = contentBounds }
+                        }
+                        .zIndex(12)
+                }
+                #endif
             }
             .animation(layoutAnimation, value: appearance.tabLayout)
             .coordinateSpace(name: "aer-tabs")
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+            .onAppear {
+                overviewLastContentSize = contentBounds.size
+                overviewCanvasSize = geometry.size
+            }
+            .onChange(of: geometry.size) { _, size in overviewCanvasSize = size }
+            .onChange(of: contentBounds.size) { _, size in
+                if size.width > 0 && size.height > 0 { overviewLastContentSize = size }
+            }
+            .background {
+                TabOverviewInput(
+                    direction: { point, modifiers in
+                        overviewDirection(at: point, modifiers: modifiers, size: geometry.size)
+                    },
+                    progress: { direction, value, point in
+                        updateOverviewPinch(direction, value: value, at: point, size: geometry.size,
+                                            contentBounds: overviewContentBounds.isEmpty ? contentBounds : overviewContentBounds)
+                    },
+                    finish: finishOverviewPinch,
+                    escape: {
+                        guard showsTabOverview else { return false }
+                        finishTabOverview()
+                        return true
+                    },
+                    pointerTarget: { point in
+                        guard showsTabOverview, overviewProgress >= 0.99, !overviewSettling, overviewReverseID == nil else { return nil }
+                        return overviewTarget(at: point, size: geometry.size,
+                                              contentBounds: overviewContentBounds.isEmpty ? contentBounds : overviewContentBounds)
+                    },
+                    pointerDrag: { target, delta in
+                        overviewArrangement.drag(id: target.id, translation: delta, slots: target.slots)
+                    },
+                    pointerRelease: { target, delta, moved in
+                        if moved { overviewArrangement.finishDrag(id: target.id, translation: delta, slots: target.slots) }
+                        else { finishTabOverview(choosing: target.id) }
+                    },
+                    pointerCancel: overviewArrangement.cancelDrag
+                )
+                .accessibilityHidden(true)
+            }
+            #endif
             .coordinateSpace(name: "aer-toolbar-address")
             .onPreferenceChange(ToolbarAddressSlotKey.self) { toolbarAddressSlot = $0 }
             .onChange(of: canDockToolbar) { _, eligible in
@@ -442,8 +552,11 @@ struct BrowserRootView: View {
             .overlay { TabHoverLayer(state: tabHover, model: model, palette: palette) }
             .overlay(alignment: .topTrailing) {
                 if !model.isUtilityTabSelected && !model.searchExpanded && model.panel == nil {
-                    PageAccessoryView(find: model.pageFind, passwords: model.passwords, palette: palette, isPrivate: model.isPrivate)
-                        .padding(.top, headerHeight + 10).padding(.trailing, 18)
+                    PageAccessoryView(find: model.pageFind, passwords: model.passwords, palette: palette, isPrivate: model.isPrivate,
+                                      fillStyle: .init(glassStrength: glassStrength,
+                                                       animates: appearance.interfaceAnimations && !reduceMotion,
+                                                       requiresConfirmation: appearance.passwordOptions.requireFillConfirmation))
+                        .padding(.top, headerHeight + 10).padding(.trailing, 18 + panelWidth)
                 }
             }
             .overlayPreferenceValue(TabsPopupAnchorKey.self) { iconAnchor in
@@ -595,8 +708,37 @@ struct BrowserRootView: View {
             }
     }
 
-    private var browserWithObservers: some View {
+    @ViewBuilder private var browserWithOverviewObservers: some View {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
         browserWithHomeInk
+        .onAppear { scheduleOverviewCapture() }
+        .task(id: overviewWallpaperKey) { await warmOverviewWallpaper() }
+        .onChange(of: showsTabOverview) { _, shown in
+            if !shown { Task { await warmOverviewWallpaper() } }
+        }
+        .onDisappear { overviewCaptureTask?.cancel(); resetTabOverview() }
+        .onChange(of: model.tabOverviewRequest) { _, _ in
+            if showsTabOverview { finishTabOverview() }
+            else { startTabOverviewEntry() }
+        }
+        .onChange(of: model.activeID) { _, _ in
+            if showsTabOverview && !overviewSettling { resetTabOverview() }
+            scheduleOverviewCapture()
+        }
+        .onChange(of: model.loading) { _, loading in
+            if !loading { scheduleOverviewCapture() }
+        }
+        .onChange(of: model.visiblePageIDs) { _, _ in scheduleOverviewCapture() }
+        .onChange(of: model.previewSpaceID) { _, _ in resetTabOverview() }
+        .onChange(of: model.isUtilityTabSelected) { _, active in if active { resetTabOverview() } }
+        .onChange(of: model.panel) { _, panel in if panel != nil { resetTabOverview() } }
+        #else
+        browserWithHomeInk
+        #endif
+    }
+
+    private var browserWithObservers: some View {
+        browserWithOverviewObservers
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
         .preferredColorScheme(preferredScheme)
@@ -919,6 +1061,9 @@ struct BrowserRootView: View {
                     .inspectTabsLayout("bookmarks-bar")
             }
         }
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        .modifier(TabOverviewToolbarArrival(progress: overviewToolbarProgress))
+        #endif
         .background {
             if !model.isNewPage {
                 chromePalette.canvas
@@ -928,6 +1073,11 @@ struct BrowserRootView: View {
                         }
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: siteThemeColor)
+                    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+                    // The buttons move; their base stays flush with the page.
+                    .modifier(TabOverviewToolbarArrival(progress: overviewToolbarProgress, lift: 0))
+                    .background(pageCanvas)
+                    #endif
             }
         }
         .environment(\.colorScheme, chromeScheme)
@@ -963,6 +1113,12 @@ struct BrowserRootView: View {
                     }
                 if showsNavigation && !appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette) }
                 if model.isPrivate { privateBadge }
+                if #available(macOS 15.4, *), !model.isPrivate,
+                   let library = model.extensionHost as? ExtensionLibrary {
+                    StoreInstallButton(model: model, library: library,
+                                       id: StoreSite.extensionID(model.extensionPage?.webView.url),
+                                       palette: palette, animates: toolbarInteraction.animates)
+                }
                 if model.canZoomPage && model.hasPageZoomOverride {
                     PageZoomControl(model: model, palette: palette)
                 }
@@ -1326,12 +1482,19 @@ struct BrowserRootView: View {
         let siteInformation: (() -> Void)? = origin != nil ? { siteInformationLocation = .menu } : nil
         let clearSiteData: (() -> Void)? = model.canManageWebsites && origin != nil ? { requestSiteDataClear() } : nil
         let createSpace: (() -> Void)? = model.canOpenSpaceCreator ? { model.openSpaceCreator() } : nil
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
+        let savedTabSets: ((NSWindow) -> Void)? = model.canManageSavedTabSets ? { window in
+            SavedTabSetsSheet.present(for: model, in: window)
+        } : nil
+        #else
+        let savedTabSets: ((NSWindow) -> Void)? = nil
+        #endif
         return AerToolbarMenu(palette: palette, history: { present(.history) },
                               settings: { present(.settings) }, downloads: model.openDownloads,
                               reopenClosedPage: { model.reopenClosedPage() },
                               canReopenClosedPage: model.canReopenClosedPage,
                               siteInformation: siteInformation, clearSiteData: clearSiteData,
-                              createSpace: createSpace,
+                              createSpace: createSpace, savedTabSets: savedTabSets,
                               newPrivateWindow: model.newPrivateWindow,
                               isPrivate: model.isPrivate, shortcuts: toolbarMenuShortcuts,
                               animatesFeedback: toolbarInteraction.animates, controlWidth: controlWidth)
@@ -1514,7 +1677,7 @@ struct BrowserRootView: View {
                     selectedResult = nil
                 }),
                 focusToken: "\(model.activeID):\(model.searchFocusToken):\(fieldSessionToken)",
-                wantsFocus: showsField && model.panel == nil &&
+                wantsFocus: showsField && !showsTabOverview && model.panel == nil &&
                     !model.tabsPinned && !model.welcomePresented && !model.preparingWelcome &&
                     !model.setupGuidePresented && !showingSpacesMenu,
                 textColor: NSColor(searchPalette.ink),
@@ -1659,7 +1822,7 @@ struct BrowserRootView: View {
                         .onTapGesture { model.dismissTabs() }
                         .padding(.top, headerHeight)
                 }
-                TabsDrawer(model: model, palette: palette, dismiss: { model.dismissTabs() })
+                TabsDrawer(model: model, palette: palette, dismiss: { model.dismissTabs() }, openOverview: tabDrawerOverviewAction)
                     .frame(height: height)
                     .inspectTabsLayout("popup")
                     .shadow(color: palette.shadow, radius: 14, x: 0, y: 7)
@@ -1674,6 +1837,289 @@ struct BrowserRootView: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .animation(AerControlMotion.panel(reduceMotion: reduceMotion), value: model.tabsPresented)
     }
+
+    private var tabDrawerOverviewAction: (() -> Void)? {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        model.canOpenTabOverview ? { model.toggleTabOverview() } : nil
+        #else
+        nil
+        #endif
+    }
+
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    private var overviewAnimates: Bool { appearance.interfaceAnimations && !reduceMotion }
+
+    private struct OverviewWallpaperKey: Equatable {
+        let size: CGSize
+        let style: HomeBackground
+        let colors: HomeBackgroundColors
+        let dark: Bool
+        let image: ObjectIdentifier?
+    }
+
+    private var overviewWallpaperKey: OverviewWallpaperKey {
+        OverviewWallpaperKey(size: overviewCanvasSize, style: homeBackground, colors: appearance.homeColors,
+                             dark: (preferredScheme ?? systemScheme) == .dark, image: model.customHomeImage.map(ObjectIdentifier.init))
+    }
+
+    private var overviewArtwork: AnyView? {
+        guard !model.isPrivate, homeBackground != .none else { return nil }
+        if let overviewWallpaper, overviewWallpaperRenderedKey == overviewWallpaperKey {
+            return AnyView(Image(nsImage: overviewWallpaper).resizable().interpolation(.medium))
+        }
+        // On immediate first use, prefer the current artwork without blur to
+        // blocking the gesture or displaying a stale wallpaper.
+        return AnyView(homeArtworkSurface(appearance.homeColors))
+    }
+
+    private func warmOverviewWallpaper() async {
+        let key = overviewWallpaperKey
+        guard !model.isPrivate, key != overviewWallpaperRenderedKey, key.style != .none,
+              TabOverviewWallpaperRaster.targetSize(key.size) != nil else { return }
+        try? await Task.sleep(for: .milliseconds(220))
+        guard !Task.isCancelled, !showsTabOverview, key == overviewWallpaperKey,
+              key != overviewWallpaperRenderedKey else { return }
+        if let prepared = TabOverviewWallpaperRaster.make(artwork: homeArtworkSurface(key.colors), size: key.size) {
+            overviewWallpaper = prepared
+            overviewWallpaperRenderedKey = key
+        }
+    }
+
+    private var overviewToolbarProgress: CGFloat {
+        overviewAnimates && (overviewSettling || overviewReverseID != nil) ? overviewProgress : 0
+    }
+
+    private func overviewDirection(at point: CGPoint, modifiers: NSEvent.ModifierFlags,
+                                   size: CGSize) -> TabOverviewPinch.Direction? {
+        let scope = TabOverviewGesturePreference.scope
+        let modified: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        guard scope != .disabled, modifiers.intersection(modified).isEmpty, !overviewSettling, overviewArrangement.draggingID == nil,
+              CGRect(origin: .zero, size: size).contains(point) else { return nil }
+        if showsTabOverview { return overviewProgress >= 0.99 ? .closing : nil }
+        guard model.canOpenTabOverview, !suppressesTabHover, !showingSpaceAppearance else { return nil }
+        return .opening
+    }
+
+    private func tabOverviewHover(_ id: String, _ inside: Bool) {
+        guard overviewReverseID == nil, !overviewSettling else { return }
+        if inside { overviewHoveredID = id }
+        else if overviewHoveredID == id { overviewHoveredID = nil }
+    }
+
+    private func captureOverviewVisiblePages() {
+        guard !model.isPrivate, !model.isUtilityTabSelected, !showsTabOverview else { return }
+        for id in model.visiblePageIDs {
+            if let view = model.tabOverviewLiveWebView(for: id) { overviewSnapshots.capture(id: id, view: view) }
+        }
+    }
+
+    private func scheduleOverviewCapture() {
+        overviewCaptureTask?.cancel()
+        guard !model.isPrivate, !model.isUtilityTabSelected, !showsTabOverview else { return }
+        let ids = model.visiblePageIDs
+        overviewCaptureTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, !showsTabOverview, model.visiblePageIDs == ids else { return }
+            captureOverviewVisiblePages()
+        }
+    }
+
+    private func overviewItem(for page: PageRecord) -> TabOverviewItem {
+        let url = URL(string: page.url)
+        let name = TabOverviewLabels.title(url: url, fallback: page.title.isEmpty ? AerText.newPage : page.title)
+        let id = model.tabFocusedPageID(page.id)
+        if let split = model.tabOverviewSplitLayout(for: page.id) {
+            let members = Dictionary(uniqueKeysWithValues: model.pages.filter { split.pageIDs.contains($0.id) }.map { ($0.id, $0) })
+            let sites = split.pageIDs.map { memberID in
+                let member = members[memberID]
+                let url = member.flatMap { URL(string: $0.url) }
+                return TabOverviewLabels.title(url: url, fallback: AerText.newPage)
+            }
+            let title = sites.prefix(2).joined(separator: " · ") + (sites.count > 2 ? " +\(sites.count - 2)" : "")
+            let thumbnail = TabOverviewSplitPreview.make(layout: split, imageFor: { id in
+                guard !model.isPrivate, let member = members[id] else { return nil }
+                return overviewSnapshots.image(for: id, url: URL(string: member.url))
+            }, titleFor: { id in
+                guard let index = split.pageIDs.firstIndex(of: id) else { return AerText.newPage }
+                return sites[index]
+            }, canvas: overviewLastContentSize)
+            return TabOverviewItem(id: page.id, title: title, subtitle: "", image: thumbnail, icon: nil, paneCount: split.pageIDs.count)
+        }
+        let snapshot = model.isPrivate ? nil : overviewSnapshots.image(for: id, url: url)
+        return TabOverviewItem(id: page.id, title: name, subtitle: url?.host ?? "", image: snapshot, icon: model.tabIcon(page.id))
+    }
+
+    private func beginTabOverview() -> Bool {
+        guard model.canOpenTabOverview, !showsTabOverview, tabDrag.draggingID == nil else { return false }
+        let pages = model.topLevelPages
+        model.dismissTabs(restoreSearch: false)
+        model.dismissPageFind()
+        model.passwords.dismiss()
+        tabHover.cancel()
+        if model.searchExpanded { dismissSearch() }
+        overviewRevision += 1
+        overviewFocusedID = model.activeTabID
+        overviewArrangement.reduceMotion = !overviewAnimates
+        overviewArrangement.sync(ids: pages.map(\.id), scope: model.previewSpaceID)
+        overviewItems = pages.map { overviewItem(for: $0) }
+        model.tabOverviewLiveWebView(for: model.activeID)?.window?.makeFirstResponder(nil)
+        // Cached thumbnails are enough here. Do not start WebKit captures
+        // on the same frames that mount and animate the overview.
+        overviewCaptureTask?.cancel()
+        return showsTabOverview
+    }
+
+    private func overviewTarget(at point: CGPoint, size: CGSize, contentBounds: CGRect) -> TabOverviewInput.PointerTarget? {
+        guard !overviewItems.isEmpty else { return nil }
+        let layout = TabOverviewLayout(size: size, contentBounds: contentBounds, count: overviewItems.count)
+        let slots = overviewItems.indices.map { layout.frame(at: $0) }
+        let index: Int?
+        if layout.contentHeight <= size.height {
+            index = overviewItems.indices.first { index in
+                let slot = overviewArrangement.slot(for: overviewItems[index].id, fallback: index)
+                guard slots.indices.contains(slot) else { return false }
+                let frame = slots[slot]
+                return CGRect(x: frame.minX, y: frame.minY, width: frame.width,
+                              height: frame.height + TabOverviewLayout.captionHeight).contains(point)
+            }
+        } else {
+            index = overviewItems.firstIndex { $0.id == overviewHoveredID }
+        }
+        guard let index else { return nil }
+        return .init(id: overviewItems[index].id, slots: slots)
+    }
+
+    private func updateOverviewPinch(_ direction: TabOverviewPinch.Direction, value: CGFloat, at point: CGPoint,
+                                     size: CGSize, contentBounds: CGRect) {
+        guard !overviewSettling else { return }
+        switch direction {
+        case .opening:
+            if !showsTabOverview {
+                guard beginTabOverview() else { return }
+                // Mount at the resting size before handing control to the
+                // fingers, even if the first event covers the whole distance.
+                overviewPinchBeforeMount = value
+                overviewOpenAfterMount = true
+            } else if overviewOpenAfterMount {
+                overviewPinchBeforeMount = value
+            } else {
+                followOverviewPinch(value)
+            }
+        case .closing:
+            guard showsTabOverview else { return }
+            if overviewReverseID == nil {
+                let target = overviewTarget(at: point, size: size, contentBounds: contentBounds)?.id ?? model.activeTabID
+                overviewReverseID = target
+                overviewFocusedID = target
+            }
+            if value >= 1 {
+                // Commit at the physical end instead of parking near the
+                // destination until AppKit sends the eventual lift.
+                finishTabOverview(choosing: overviewReverseID, fromPinch: true)
+            } else {
+                followOverviewPinch(1 - value)
+            }
+        }
+    }
+
+    private func followOverviewPinch(_ value: CGFloat) {
+        guard overviewAnimates, value != overviewProgress else { return }
+        let jump = abs(value - overviewProgress)
+        // Coalesce rapid samples around the current presentation, but let a
+        // coarse device event still traverse the entire visual distance.
+        let smoothing = Animation.interactiveSpring(response: jump > 0.35 ? 0.32 : 0.15,
+                                                    dampingFraction: 1, blendDuration: 0.07)
+        withAnimation(smoothing) { overviewProgress = value }
+    }
+
+    private func finishOverviewPinch(_ direction: TabOverviewPinch.Direction, _ committed: Bool) {
+        guard !overviewSettling else { return }
+        switch (direction, committed) {
+        case (.opening, true):
+            if overviewOpenAfterMount { overviewPinchBeforeMount = 1 }
+            else { settleTabOverviewOpen() }
+        case (.opening, false): finishTabOverview(fromPinch: true)
+        case (.closing, true): finishTabOverview(choosing: overviewReverseID, fromPinch: true)
+        case (.closing, false): settleTabOverviewOpen(restoreFocus: true)
+        }
+    }
+
+    private func startTabOverviewEntry() {
+        guard !overviewSettling, beginTabOverview() else { return }
+        overviewOpenAfterMount = true
+    }
+
+    private func animateTabOverviewEntry() {
+        guard showsTabOverview, !overviewSettling else { return }
+        if let start = overviewPinchBeforeMount {
+            overviewPinchBeforeMount = nil
+            if overviewAnimates { followOverviewPinch(start) }
+            else if start >= 1 { overviewProgress = 1 }
+            return
+        }
+        withAnimation(overviewAnimates ? .timingCurve(0.27, 0.63, 0.22, 1, duration: 0.49) : nil) {
+            overviewProgress = 1
+        }
+    }
+
+    private func settleTabOverviewOpen(restoreFocus: Bool = false) {
+        guard showsTabOverview, !overviewSettling else { return }
+        let revision = overviewRevision
+        withAnimation(overviewAnimates ? .spring(response: 0.46, dampingFraction: 0.95) : nil,
+                      completionCriteria: .logicallyComplete) {
+            overviewProgress = 1
+        } completion: {
+            if restoreFocus && overviewRevision == revision && !overviewSettling {
+                overviewReverseID = nil
+                overviewFocusedID = model.activeTabID
+            }
+        }
+    }
+
+    private func finishTabOverview(choosing id: String? = nil, fromPinch: Bool = false) {
+        guard showsTabOverview, !overviewSettling else { return }
+        overviewSettling = true
+        if let id, overviewItems.contains(where: { $0.id == id }), model.topLevelPages.contains(where: { $0.id == id }) {
+            overviewFocusedID = id
+            model.activateTab(id)
+        }
+        let revision = overviewRevision
+        // Commit the target pane to the live surface before the hero uncovers it.
+        // A UI cycle here lets WebKit mount without an old-page flash on a click.
+        if overviewAnimates, id != nil {
+            DispatchQueue.main.async { animateTabOverviewExit(revision: revision, fromPinch: fromPinch) }
+        } else {
+            animateTabOverviewExit(revision: revision, fromPinch: fromPinch)
+        }
+    }
+
+    private func animateTabOverviewExit(revision: Int, fromPinch: Bool) {
+        guard overviewRevision == revision && overviewSettling else { return }
+        let duration = fromPinch ? 0.16 + 0.34 * Double(overviewProgress) : 0.44 + 0.13 * Double(overviewProgress)
+        withAnimation(overviewAnimates ? .timingCurve(0.22, 0.66, 0.21, 1, duration: duration) : nil,
+                      completionCriteria: .logicallyComplete) {
+            overviewProgress = 0
+        } completion: {
+            guard overviewRevision == revision else { return }
+            resetTabOverview()
+            scheduleOverviewCapture()
+            if !showsField { returnFocusToPage() }
+        }
+    }
+
+    private func resetTabOverview() {
+        overviewArrangement.cancelDrag()
+        overviewRevision += 1
+        overviewItems = []
+        overviewContentBounds = .zero
+        overviewProgress = 0
+        overviewHoveredID = nil
+        overviewReverseID = nil
+        overviewSettling = false
+        overviewOpenAfterMount = false
+        overviewPinchBeforeMount = nil
+    }
+    #endif
 
     private func tabsTransition(origin: UnitPoint) -> AnyTransition {
         let motion = AnyTransition.scale(scale: 0.96, anchor: origin)
@@ -1722,6 +2168,8 @@ struct BrowserRootView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 4)
             ForEach(items) { result in
+                let space = result.kind == .page ? model.searchResultSpaceName(for: result.id) : nil
+                let detail = [displayDomain(result.url), space].compactMap { $0 }.joined(separator: " · ")
                 HStack(spacing: 4) {
                     Button { activate(result) } label: {
                         HStack(spacing: 12) {
@@ -1731,7 +2179,7 @@ struct BrowserRootView: View {
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(searchPalette.ink)
                                     .lineLimit(1)
-                                Text(displayDomain(result.url))
+                                Text(detail)
                                     .font(.system(size: 11))
                                     .foregroundStyle(searchPalette.subtle)
                                     .lineLimit(1)
@@ -1747,19 +2195,21 @@ struct BrowserRootView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(displayTitle(result.title, result.url)), \(displayDomain(result.url))")
+                    .accessibilityLabel("\(displayTitle(result.title, result.url)), \(detail)")
                     .accessibilityValue(result.kind == .page && result.id == model.activeID ? AerL10n.string("Active tab") : "")
-                    if result.kind == .page {
+                    if result.kind == .page && space == nil {
                         AerIconButton(symbol: .close, label: "\(AerText.closePage): \(displayTitle(result.title, result.url))", palette: searchPalette) {
                             model.closePage(result.id)
                         }
                         .padding(.trailing, 6)
-                    } else {
+                    } else if result.kind != .page {
                         AerIcon(.externalArrow)
                             .frame(width: 12, height: 12)
                             .foregroundStyle(searchPalette.subtle)
                             .padding(.trailing, 16)
                             .accessibilityHidden(true)
+                    } else {
+                        Color.clear.frame(width: 12).accessibilityHidden(true)
                     }
                 }
                 .background((selectedResult == result.key ? searchPalette.accent.opacity(0.15) :
@@ -1861,7 +2311,8 @@ struct BrowserRootView: View {
     private func activate(_ result: SearchResult) {
         selectedResult = nil
         if result.kind == .page {
-            model.activatePage(result.id)
+            model.activateSearchPage(result.id)
+            if model.activeID == result.id { returnFocusToPage() }
         } else {
             openURL(result.url)
         }
@@ -1889,7 +2340,7 @@ struct BrowserRootView: View {
         // The selected WebView must first join its hosting window. Recheck the
         // destination so a rapid tab switch or reopened search keeps its focus.
         DispatchQueue.main.async {
-            guard model.activeID == pageID, !model.isUtilityTabSelected, !showsField, model.panel == nil, !model.tabsPinned, !model.welcomePresented, !model.preparingWelcome,
+            guard model.activeID == pageID, !model.isUtilityTabSelected, !showsField, !showsTabOverview, model.panel == nil, !model.tabsPinned, !model.welcomePresented, !model.preparingWelcome,
                   let webView = model.webView(for: pageID), let window = webView.window else { return }
             // A native pane click has already focused its DOM input. Preserve
             // that caret, while tab/keyboard selection must focus the new pane.
@@ -2357,6 +2808,7 @@ private func displayDomain(_ value: String) -> String {
     @ObservedObject var passwords: PasswordManager
     let palette: AerPalette
     let isPrivate: Bool
+    let fillStyle: PasswordPromptView.FillStyle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -2365,7 +2817,7 @@ private func displayDomain(_ value: String) -> String {
                 PageFindView(controller: find, palette: palette)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
             } else if !isPrivate {
-                PasswordPromptView(manager: passwords, palette: palette)
+                PasswordPromptView(manager: passwords, palette: palette, fillStyle: fillStyle)
             }
         }
         .animation(AerControlMotion.panel(reduceMotion: reduceMotion), value: find.presented)

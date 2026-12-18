@@ -346,11 +346,18 @@ struct PasswordOptions {
     offer_saving: bool,
     offer_filling: bool,
     save_exceptions: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_fill_confirmation: bool,
 }
 
 impl Default for PasswordOptions {
     fn default() -> Self {
-        Self { offer_saving: true, offer_filling: true, save_exceptions: Vec::new() }
+        Self {
+            offer_saving: true,
+            offer_filling: true,
+            save_exceptions: Vec::new(),
+            require_fill_confirmation: false,
+        }
     }
 }
 

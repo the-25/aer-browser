@@ -29,7 +29,7 @@ import WebKit
         let beforeInvalid = model.pages
         let active = model.activeID
         model.openExternalURLs([URL(string: "file:///tmp/a.html")!, URL(string: "javascript:alert(1)")!,
-                                URL(string: "mailto:nobody@example.net")!, URL(string: "https://name:password@links.invalid/")!,
+                                URL(string: "mailto:nobody@example.com")!, URL(string: "https://name:password@links.invalid/")!,
                                 URL(string: "https://links.invalid:99999/")!, URL(string: "relative/path")!])
         try require(model.pages == beforeInvalid && model.activeID == active,
                     "Unsupported, relative, credential-bearing and invalid-port links must not become searches or tabs")

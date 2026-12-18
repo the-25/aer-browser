@@ -1,5 +1,32 @@
 import Combine
 import Foundation
+import LocalAuthentication
+
+@MainActor protocol PasswordAuthorization: AnyObject {
+    func confirm(reason: String) async -> Bool
+    func cancel()
+}
+
+@MainActor private final class MacPasswordAuthorization: PasswordAuthorization {
+    private var current: LAContext?
+
+    func confirm(reason: String) async -> Bool {
+        guard current == nil, !Task.isCancelled else { return false }
+        let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return false }
+        current = context
+        defer { current = nil; context.invalidate() }
+        return await withTaskCancellationHandler {
+            let accepted = try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            return accepted == true && !Task.isCancelled
+        } onCancel: {
+            context.invalidate()
+        }
+    }
+
+    func cancel() { current?.invalidate() }
+}
 
 struct PasswordSavePrompt: Identifiable, Equatable {
     let id: UUID
@@ -14,6 +41,7 @@ struct PasswordFillOffer: Identifiable, Equatable {
 }
 
 @MainActor protocol PasswordFillClient: AnyObject {
+    func fillWindowState(for target: PasswordFillTarget) -> PasswordFillWindowState
     func inspectFillTarget() async throws -> PasswordFillTarget?
     func fill(_ target: PasswordFillTarget, username: String, password: String) async throws -> Bool
 }
@@ -33,6 +61,7 @@ extension PasswordDOMBridge: PasswordFillClient {}
     var onNeverSave: ((PasswordOrigin) -> Void)?
 
     private let store: (any PasswordStore)?
+    private let authorization: any PasswordAuthorization
     private var activePageID: String?
     // Only this private state owns a captured password. UI publications contain metadata.
     private var pendingSubmission: PasswordSubmission?
@@ -44,7 +73,8 @@ extension PasswordDOMBridge: PasswordFillClient {}
     private var listRevision = 0
     private var stopped = false
 
-    init(store: (any PasswordStore)?, isPrivate: Bool) {
+    init(store: (any PasswordStore)?, isPrivate: Bool, authorization: (any PasswordAuthorization)? = nil) {
+        self.authorization = authorization ?? MacPasswordAuthorization()
         self.store = isPrivate ? nil : store
         enabled = !isPrivate && store != nil
     }
@@ -59,12 +89,21 @@ extension PasswordDOMBridge: PasswordFillClient {}
     }
 
     func applyOptions(_ options: PasswordOptions) {
+        if options != self.options && (fillTarget != nil || busy) { clearFill() }
         self.options = options
         if let submission = pendingSubmission, !offersSaving(for: submission.context.origin) {
             clearPresentation()
-        } else if !offersFilling, fillTarget != nil {
-            clearFill()
         }
+    }
+
+    func confirmDisablingFillProtection() async -> Bool {
+        guard enabled, !stopped, !busy, options.requireFillConfirmation, !Task.isCancelled else { return false }
+        clearFill()
+        let token = revision
+        busy = true
+        defer { busy = false }
+        let reason = AerL10n.string("Turn off confirmation for password autofill in aer.")
+        return await authorization.confirm(reason: reason) && revision == token && !stopped && !Task.isCancelled
     }
 
     func neverSave() {
@@ -182,13 +221,41 @@ extension PasswordDOMBridge: PasswordFillClient {}
         busy = true
         error = nil
         defer { busy = false }
+        func current() -> Bool {
+            !Task.isCancelled && revision == token && offersFilling && activePageID == offer.target.context.pageID &&
+                fillOffer?.id == offer.id && fillClient === client
+        }
+        func sameForm() async throws -> Bool {
+            guard current() else { return false }
+            let target = try await client.inspectFillTarget()
+            guard current() else { return false }
+            if target == offer.target { return true }
+            error = "This form changed. Select the login field again."
+            return false
+        }
         do {
-            guard try await client.inspectFillTarget() == offer.target, revision == token else {
-                if revision == token { error = "This form changed. Select the login field again." }
-                return
+            guard try await sameForm() else { return }
+            let protected = options.requireFillConfirmation
+            if protected {
+                let reason = AerL10n.string("Fill the selected saved login in aer.")
+                guard await authorization.confirm(reason: reason) else {
+                    if current() { error = "Login not filled. Confirm your identity to try again." }
+                    return
+                }
+                // LocalAuthentication can reply before AppKit restores the key window.
+                // Do not activate the app, retry a changed form or wait for a different window.
+                let clock = ContinuousClock()
+                let deadline = clock.now.advanced(by: .milliseconds(200))
+                while current(), clock.now < deadline, client.fillWindowState(for: offer.target) == .returning {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                guard current(), clock.now < deadline, client.fillWindowState(for: offer.target) == .ready,
+                      try await sameForm() else { return }
             }
-            guard let secret = try await store.password(for: account.id), revision == token,
-                  !stopped, activePageID == offer.target.context.pageID else { return }
+            guard current(), let secret = try await store.password(for: account.id), current() else { return }
+            if protected {
+                guard try await sameForm() else { return }
+            }
             let filled = try await client.fill(offer.target, username: account.username, password: secret)
             guard revision == token else { return }
             if filled { clearPresentation() }
@@ -241,6 +308,7 @@ extension PasswordDOMBridge: PasswordFillClient {}
 
     private func clearFill() {
         revision &+= 1
+        authorization.cancel()
         lookupTask?.cancel()
         lookupTask = nil
         fillClient = nil

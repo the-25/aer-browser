@@ -26,6 +26,9 @@ import Darwin
                         print("PASS: in-browser Settings follows live tab layout and preserves the selected WebKit page")
                     } else {
                         try verifySettingsSearchIndex()
+                        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+                        try verifyTabOverviewGestureScope()
+                        #endif
                         try verifyInterfaceAnimationsPreference()
                         try verifyShortcutValidation()
                         try await run(delegate, profile: profile)
@@ -117,6 +120,28 @@ import Darwin
         try require(!restored.interfaceAnimations, "Disabling interface animations must survive a save and reload")
     }
 
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    private static func verifyTabOverviewGestureScope() throws {
+        let suite = "dev.aer.test.gesture-scope." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            throw TestFailure(description: "Could not isolate gesture defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = TabOverviewGesturePreference.self
+        try require(preference.scope(in: defaults) == .window, "New profiles should use the whole window")
+        defaults.set(true, forKey: preference.legacyEnabledKey)
+        try require(preference.scope(in: defaults) == .window, "Old enabled profiles should use the whole window")
+        defaults.set(false, forKey: preference.legacyEnabledKey)
+        try require(preference.scope(in: defaults) == .disabled, "Old explicit opt-outs must be preserved")
+        for scope in [TabOverviewGesturePreference.Scope.tabStrip, .disabled, .window] {
+            defaults.set(scope.rawValue, forKey: preference.scopeKey)
+            try require(preference.scope(in: defaults) == scope, "The chosen scope should take precedence")
+        }
+        defaults.set("invalid", forKey: preference.scopeKey)
+        try require(preference.scope(in: defaults) == .disabled, "Invalid values should not discard an opt-out")
+    }
+    #endif
+
     private static func verifySettingsSearchIndex() throws {
         func results(_ query: String, privateWindow: Bool = false) -> [SettingsSearchEntry] {
             SettingsSearchIndex.results(for: query, isPrivate: privateWindow)
@@ -146,6 +171,16 @@ import Darwin
                     "Search terms may combine the two languages")
         try require(results("вкладки").contains { $0.section == .tabs },
                     "A broad query must include the tabs section")
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        for query in ["trackpad gestures", "pinch", "жесты трекпада", "сведение двух пальцев", "tab overview", "обзор вкладок"] {
+            try require(results(query).contains { $0.anchor == "trackpad-gestures" } &&
+                        !results(query, privateWindow: true).contains { $0.anchor == "trackpad-gestures" },
+                        "Find the gesture switch in regular Tabs settings only: \(query)")
+        }
+        #else
+        try require(!results("pinch").contains { $0.anchor == "trackpad-gestures" },
+                    "The gesture switch must stay out of builds without Tab Overview")
+        #endif
         try require(results("домен активной вкладки").first?.anchor == "active-tab-domain" &&
                     results("active tab domain").first?.anchor == "active-tab-domain" &&
                     results("счётчик непрочитанных").first?.anchor == "pinned-unread-count" &&
@@ -160,6 +195,9 @@ import Darwin
                     "Search must match the new Downloads button label in both languages")
         try require(results("автозаполнение паролей").first?.anchor == "password-filling" &&
                     results("password save exceptions").first?.anchor == "password-save-exceptions" &&
+                    results("touch id").first?.anchor == "password-confirmation" &&
+                    results("подтверждать автозаполнение").first?.anchor == "password-confirmation" &&
+                    results("touch id", privateWindow: true).isEmpty &&
                     results("saved logins").first?.anchor == "saved-logins" &&
                     results("сохранённые аккаунты").first?.anchor == "saved-logins" &&
                     results("saved logins", privateWindow: true).isEmpty &&

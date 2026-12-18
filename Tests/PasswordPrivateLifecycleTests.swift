@@ -20,6 +20,7 @@ import Darwin
                           let origin = PasswordOrigin(url: url) else {
                         throw TestFailure(description: "A loopback password fixture port is required")
                     }
+                    try await preserveConfirmation()
                     try await privateModel(url: url, origin: origin)
                     for shutdown in [false, true] { try await ordinaryTeardown(url: url, origin: origin, shutdown: shutdown) }
                     print("PASS: private password isolation and enabled WebPage close/shutdown release")
@@ -29,6 +30,34 @@ import Darwin
         }
         withExtendedLifetime(observer) { app.run() }
         NotificationCenter.default.removeObserver(observer)
+    }
+
+    @MainActor private static func preserveConfirmation() async throws {
+        let store = CoreStore(inMemory: ())
+        let model = BrowserModel(store: store, websiteDataStore: .nonPersistent(), passwordStore: InMemoryPasswordStore())
+        await model.restore()
+        var preferences = model.preferences
+        preferences.appearance.passwordOptions.requireFillConfirmation = true
+        model.updatePreferences(preferences)
+        preferences.appearance.passwordOptions.requireFillConfirmation = false
+        preferences.appearance.passwordOptions.offerFilling = false
+        model.updatePreferences(preferences)
+        let snapshot = try await store.execute(["op": "snapshot"])
+        try require(model.preferences.appearance.passwordOptions.requireFillConfirmation &&
+                    snapshot.preferences.appearance.passwordOptions.requireFillConfirmation,
+                    "An unrelated preferences write cannot remove the device confirmation requirement")
+        model.shutdown()
+
+        let next = BrowserModel(store: store, websiteDataStore: .nonPersistent(), passwordStore: InMemoryPasswordStore())
+        defer { next.shutdown() }
+        var early = next.preferences
+        early.appearance.showTabNumbers.toggle()
+        next.updatePreferences(early)
+        await next.restore()
+        let reloaded = try await store.execute(["op": "snapshot"])
+        try require(next.preferences.appearance.passwordOptions.requireFillConfirmation &&
+                    reloaded.preferences.appearance.passwordOptions.requireFillConfirmation,
+                    "Startup appearance changes cannot erase saved fill protection")
     }
 
     @MainActor private static func privateModel(url: URL, origin: PasswordOrigin) async throws {
@@ -161,6 +190,7 @@ import Darwin
 }
 
 @MainActor private final class DisabledFillClient: PasswordFillClient {
+    func fillWindowState(for target: PasswordFillTarget) -> PasswordFillWindowState { .invalid }
     func inspectFillTarget() async throws -> PasswordFillTarget? { nil }
     func fill(_ target: PasswordFillTarget, username: String, password: String) async throws -> Bool { false }
 }

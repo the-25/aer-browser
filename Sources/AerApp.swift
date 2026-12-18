@@ -34,6 +34,9 @@ import WebKit
     private var restoresWindowDragging = false
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        if openOverviewForSpecialShortcut(event) { return true }
+        #endif
         if switchSpace(for: event) { return true }
         if cycleTabs(for: event) { return true }
         return super.performKeyEquivalent(with: event)
@@ -42,6 +45,9 @@ import WebKit
     override func sendEvent(_ event: NSEvent) {
         updateToolbarWindowDragging(for: event)
         if event.type == .flagsChanged { updateTabNumberModifier(event.modifierFlags) }
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        if openOverviewForSpecialShortcut(event) { return }
+        #endif
         if cycleTabs(for: event) { return }
         super.sendEvent(event)
     }
@@ -112,6 +118,21 @@ import WebKit
         model.previewShortcutRequest = model.previewSpaces[index].id
         return true
     }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    private func openOverviewForSpecialShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+              let model = tabModel, model.canOpenTabOverview, !model.searchExpanded, !model.pageFind.presented,
+              let binding = AerKeyBinding(event: event), binding.requiresOverviewWindowHandling,
+              AerKeyboardShortcuts.bindings(for: AerKeyboardShortcuts.tabOverviewID,
+                   overrides: model.preferences.appearance.shortcutOverrides).contains(binding) else { return false }
+        if firstResponder is NSTextView { return false }
+        if let responder = firstResponder as? NSTextInputClient,
+           responder.hasMarkedText() || responder.selectedRange().location != NSNotFound { return false }
+        if !event.isARepeat { model.toggleTabOverview() }
+        return true
+    }
+    #endif
+
     private func cycleTabs(for event: NSEvent) -> Bool {
         // AppKit dispatches Control key equivalents before sendEvent, where
         // WebKit otherwise consumes Tab as document focus traversal.
@@ -238,6 +259,17 @@ import WebKit
         let model = BrowserModel(store: store, websiteDataStore: websiteDataStore,
                                  automaticallyShowWelcome: automaticallyShowWelcome, passwordStore: passwordStore,
                                  automaticTabSession: automaticTabSession)
+        if #available(macOS 15.4, *), let root = store.extensionDirectory {
+            let library = ExtensionLibrary(root: root, dataStore: websiteDataStore ?? .default())
+            library.onPresenceChanged = { [weak model] present in
+                guard let model, model.hasInstalledExtensions != present else { return }
+                model.hasInstalledExtensions = present
+            }
+            library.panelPresenceChanged = { [weak model] shown in
+                model?.extensionPanelOpen = shown
+            }
+            model.extensionHost = library
+        }
         self.model = model
         let context = makeWindow(model: model, store: store)
         window = context.window
@@ -290,6 +322,9 @@ import WebKit
         window.delegate = self
         contexts[ObjectIdentifier(window)] = context
         model.onNewPrivateWindow = { [weak self] in self?.newPrivateWindow() }
+        model.onSelectExtensions = { [weak context] in
+            context?.settingsNavigation.selection = .extensions
+        }
         model.onOpenSettings = { [weak self, weak model] in
             guard let model else { return }
             self?.showSettings(for: model)
@@ -605,7 +640,8 @@ import WebKit
         func item(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String = "",
                   modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil, shortcutID: String? = nil) {
             let binding = shortcutID.flatMap { AerKeyboardShortcuts.bindings(for: $0, overrides: overrides).first }
-            let entry = NSMenuItem(title: AerL10n.string(title), action: action, keyEquivalent: binding?.menuKey ?? key)
+            let menuKey = binding?.requiresOverviewWindowHandling == true ? "" : binding?.menuKey ?? key
+            let entry = NSMenuItem(title: AerL10n.string(title), action: action, keyEquivalent: menuKey)
             entry.keyEquivalentModifierMask = binding?.modifiers ?? modifiers
             entry.target = target ?? self
             menu.addItem(entry)
@@ -626,6 +662,9 @@ import WebKit
         item(file, "Create Space…", #selector(createSpace))
         item(file, AerText.closePage, #selector(closePage), shortcutID: "close-page")
         item(file, "Reopen Closed Tab", #selector(reopenClosedPage), shortcutID: "reopen-page")
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
+        item(file, "Saved Tab Sets…", #selector(showSavedTabSets))
+        #endif
         file.addItem(.separator())
         item(file, "Print…", #selector(printPage), shortcutID: "print-page")
         item(file, "Downloads", #selector(downloads), shortcutID: "downloads")
@@ -641,6 +680,10 @@ import WebKit
         item(edit, "Next match", #selector(findNext), shortcutID: "find-next")
         item(edit, "Previous match", #selector(findPrevious), shortcutID: "find-previous")
         let view = section("View")
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        item(view, "Tab Overview", #selector(tabOverview), shortcutID: AerKeyboardShortcuts.tabOverviewID)
+        view.addItem(.separator())
+        #endif
         item(view, "Zoom In", #selector(zoomIn), shortcutID: "zoom-in")
         for binding in AerKeyboardShortcuts.bindings(for: "zoom-in", overrides: overrides).dropFirst() {
             let alias = NSMenuItem(title: AerL10n.string("Zoom In"), action: #selector(zoomIn), keyEquivalent: binding.menuKey)
@@ -685,6 +728,12 @@ import WebKit
 
     @objc private func newPage() { browsingModel?.newPage() }
     @objc private func createSpace() { browsingModel?.openSpaceCreator() }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
+    @objc private func showSavedTabSets() {
+        guard let model = browsingModel, let window = activeContext?.window else { return }
+        SavedTabSetsSheet.present(for: model, in: window)
+    }
+    #endif
     @objc private func closePage() {
         if let settings = focusedSettingsContext?.settingsWindow { settings.performClose(nil); return }
         guard let context = activeContext else { return }
@@ -695,6 +744,14 @@ import WebKit
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(checkForUpdatesFromMenu) { return didLaunch && !terminating && !updater.isBusy }
         if menuItem.action == #selector(createSpace) { return browsingModel?.canOpenSpaceCreator ?? false }
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
+        if menuItem.action == #selector(showSavedTabSets) {
+            return !terminating && (browsingModel?.canManageSavedTabSets ?? false) && activeContext?.window.attachedSheet == nil
+        }
+        #endif
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        if menuItem.action == #selector(tabOverview) { return browsingModel?.canOpenTabOverview ?? false }
+        #endif
         let browserActions = [#selector(newPage), #selector(search), #selector(tabs), #selector(back),
                               #selector(forward), #selector(reload), #selector(history), #selector(downloads),
                               #selector(reopenClosedPage), #selector(nextPage), #selector(previousPage),
@@ -739,6 +796,9 @@ import WebKit
     @objc private func downloads() { browsingModel?.openDownloads() }
     @objc private func search() { browsingModel?.openSearch() }
     @objc private func tabs() { browsingModel?.toggleTabs() }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    @objc private func tabOverview() { browsingModel?.toggleTabOverview() }
+    #endif
     @objc private func back() { browsingModel?.goBack() }
     @objc private func forward() { browsingModel?.goForward() }
     @objc private func reload() { browsingModel?.reloadOrStop() }

@@ -13,6 +13,8 @@ final class CoreStore {
     private let databaseURL: URL?
     private let protectsProfile: Bool
     let isInMemory: Bool
+    var savedTabSetsURL: URL? { databaseURL?.appendingPathExtension("tab-sets.json") }
+    var extensionDirectory: URL? { databaseURL?.appendingPathExtension("extensions") }
     var siteIconDirectory: URL? { databaseURL?.appendingPathExtension("icons") }
     var homeBackgroundURL: URL? { databaseURL?.appendingPathExtension("background.jpg") }
     var homeWallpapersDirectory: URL? { databaseURL?.appendingPathExtension("wallpapers") }

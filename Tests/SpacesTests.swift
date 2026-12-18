@@ -54,7 +54,23 @@ import WebKit
         try require(model.previewSpaces.map(\.id) == ["default", reading, work, travel],
                     "Moving a space must preserve the relative order of the other spaces")
         try require(model.topLevelPages.count == 1 && model.topLevelPages[0].id == workPage, "Only current space tabs must be visible")
-        model.previewSwitchSpace("default")
+        guard let searchIndex = model.pages.firstIndex(where: { $0.id == first }) else {
+            throw TestFailure(description: "Missing tab in the other space")
+        }
+        model.pages[searchIndex].title = "Research paper"
+        model.openSearch()
+        try require(!model.filteredPages.contains { $0.id == first },
+                    "Opening the island without a query must remain scoped to the current space")
+        model.searchText = "  RESEARCH  "
+        model.searchEdited = true
+        try require(model.filteredPages.map(\.id) == [first],
+                    "Typing in the island must find an existing tab in another space")
+        try require(model.searchResultSpaceName(for: first) == model.previewSpaces[0].name,
+                    "A result from another space must show its space name")
+        let pageCount = model.pages.count
+        model.activateSearchPage(first)
+        try require(model.previewSpaceID == "default" && model.activeID == first && !model.searchExpanded &&
+                    model.pages.count == pageCount, "Selecting a result must switch to that existing pane without opening a tab")
         try require(Set(model.visiblePageIDs) == Set([first, second]), "Split group must survive space switching")
         try require(model.webView(for: first) === firstView, "Switching spaces must keep live WebKit pages")
         model.previewSwitchSpace(work)

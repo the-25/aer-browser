@@ -4,13 +4,32 @@ import Darwin
 import Foundation
 import WebKit
 
+// Keep the macOS 15.4-only WebKit types out of the baseline browser model.
+@MainActor protocol BrowserExtensionHost: AnyObject {
+    func configure(_ configuration: WKWebViewConfiguration)
+    func updateActiveWebView(_ view: WKWebView?)
+    func prepareStyleNavigation(_ view: WKWebView?)
+    func restore() async
+    func shutdown()
+}
+
 @MainActor final class BrowserModel: ObservableObject {
     let isPrivate: Bool
+    var extensionHost: (any BrowserExtensionHost)?
+    @Published var hasInstalledExtensions = false
+    @Published var extensionPanelOpen = false
+    var extensionPage: WebPage? {
+        guard !isPrivate, !isShutDown, hasRestored, !browsingBlocked, !isUtilityTabSelected,
+              pageError == nil, !searchExpanded, panel == nil, let page = livePages[activeID],
+              page.secureSiteOrigin != nil, !page.showsNavigationLoading else { return nil }
+        return page
+    }
     let passwords: PasswordManager
     let pageFind = PageFindController()
     let pagePrint = PagePrintController()
     var onNewPrivateWindow: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onSelectExtensions: (() -> Void)?
     private var isShutDown = false
     private struct SavedSplitGroup {
         var id: String
@@ -51,11 +70,13 @@ import WebKit
         previewSpaces.append(BrowserSpace(id: id, name: name, symbol: symbol, color: color))
         if activate { previewSwitchSpace(id) } else { saveSession() }
     }
-    func previewSwitchSpace(_ id: String) {
+    func previewSwitchSpace(_ id: String, selecting pageID: String? = nil) {
         guard !browsingBlocked, hasRestored, previewSpaces.contains(where: { $0.id == id }), id != previewSpaceID else { return }
         previewLastPage[previewSpaceID] = activeID
         previewSpaceID = id
-        if let page = previewLastPage[id].flatMap({ candidate in pages.first { $0.id == candidate && previewIncludes($0.id) } }) ?? pages.first(where: { previewIncludes($0.id) }) {
+        let preferredPage = pageID ?? previewLastPage[id]
+        if let page = preferredPage.flatMap({ candidate in pages.first { $0.id == candidate && previewIncludes($0.id) } }) ??
+            pages.first(where: { previewIncludes($0.id) }) {
             activatePage(page.id)
         } else { newPage() }
     }
@@ -172,6 +193,7 @@ import WebKit
                 }
                 updateTabInactivity()
                 passwords.setActivePageID(activeID)
+                updateExtensionFocus()
             }
         }
     }
@@ -219,6 +241,16 @@ import WebKit
     @Published private(set) var pageBackgroundColor: NSColor?
     @Published var searchExpanded = false
     @Published var tabsPresented = false
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    @Published var tabOverviewRequest = 0
+    var canOpenTabOverview: Bool {
+        hasRestored && !tabCommandsBlocked && !isUtilityTabSelected && !setupGuidePresented && !topLevelPages.isEmpty
+    }
+    func toggleTabOverview() {
+        guard canOpenTabOverview else { return }
+        tabOverviewRequest += 1
+    }
+    #endif
     @Published var commandKeyDown = false
     @Published var tabsPinned = false
     enum UtilityTab: String, CaseIterable {
@@ -385,6 +417,12 @@ import WebKit
     func tabID(for pageID: String) -> String { splitGroup(containing: pageID)?.id ?? pageID }
     func tabFocusedPageID(_ id: String) -> String { splitGroup(containing: id)?.activeID ?? id }
     func tabPaneCount(_ id: String) -> Int { splitGroup(containing: id)?.layout.pageIDs.count ?? 1 }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    func tabOverviewSplitLayout(for tabID: String) -> SplitLayout? {
+        splitGroup(containing: tabID)?.layout
+    }
+    func tabOverviewLiveWebView(for id: String) -> WKWebView? { livePages[id]?.webView }
+    #endif
     func tabIcon(_ id: String) -> NSImage? { pageIcons[tabFocusedPageID(id)] }
     func tabResourceState(_ id: String) -> TabResourceState? { pageResourceState(tabFocusedPageID(id)) }
     func tabIsVisible(_ id: String) -> Bool { visiblePageIDs.contains(tabFocusedPageID(id)) }
@@ -598,9 +636,30 @@ import WebKit
     }
     var filteredPages: [PageRecord] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let searchablePages = pages.filter { previewIncludes($0.id) }
-        guard searchEdited, !query.isEmpty else { return searchablePages }
-        return searchablePages.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.url.localizedCaseInsensitiveContains(query) }
+        guard searchEdited, !query.isEmpty else { return pages.filter { previewIncludes($0.id) } }
+        var local: [PageRecord] = []
+        var otherSpaces: [PageRecord] = []
+        for page in pages where page.title.localizedCaseInsensitiveContains(query) || page.url.localizedCaseInsensitiveContains(query) {
+            if previewIncludes(page.id) { local.append(page) }
+            else if !isPrivate { otherSpaces.append(page) }
+        }
+        return local + otherSpaces
+    }
+
+    func searchResultSpaceName(for id: String) -> String? {
+        guard !isPrivate, !previewIncludes(id) else { return nil }
+        let spaceID = previewMembership[id] ?? "default"
+        return previewSpaces.first(where: { $0.id == spaceID })?.name
+    }
+
+    func activateSearchPage(_ id: String) {
+        guard pages.contains(where: { $0.id == id }) else { return }
+        let spaceID = previewMembership[id] ?? "default"
+        if spaceID == previewSpaceID {
+            activatePage(id)
+        } else if !isPrivate {
+            previewSwitchSpace(spaceID, selecting: id)
+        }
     }
 
     init(store: CoreStore, websiteDataStore: WKWebsiteDataStore? = nil, automaticallyShowWelcome: Bool = false,
@@ -676,6 +735,8 @@ import WebKit
         do {
             let snapshot = try await store.execute(["op": "snapshot"])
             guard !isShutDown else { return }
+            await extensionHost?.restore()
+            guard !isShutDown else { return }
             let earlyGroups = savedSplitGroups.map(\.state)
             history = snapshot.history
             bookmarks = snapshot.bookmarks
@@ -697,7 +758,11 @@ import WebKit
             if earlyPreferenceChanges.contains("downloadDirectory") { restoredPreferences.downloadDirectory = preferences.downloadDirectory }
             if earlyPreferenceChanges.contains("askDownloadLocation") { restoredPreferences.askDownloadLocation = preferences.askDownloadLocation }
             if earlyPreferenceChanges.contains("confirmBeforeQuitting") { restoredPreferences.confirmBeforeQuitting = preferences.confirmBeforeQuitting }
-            if earlyPreferenceChanges.contains("appearance") { restoredPreferences.appearance = preferences.appearance }
+            if earlyPreferenceChanges.contains("appearance") {
+                restoredPreferences.appearance = preferences.appearance
+                // The startup placeholder has not loaded the user's security choices yet.
+                restoredPreferences.appearance.passwordOptions = snapshot.preferences.appearance.passwordOptions
+            }
             preferences = restoredPreferences
             earlyPreferenceChanges.removeAll()
             if interactionRevision > 0 || searchEdited {
@@ -906,6 +971,12 @@ import WebKit
         onNewPrivateWindow?()
     }
 
+    func manageExtensions() {
+        guard !isPrivate, !browsingBlocked, hasInstalledExtensions else { return }
+        onSelectExtensions?()
+        openSettings()
+    }
+
     func openSettings() {
         guard !browsingBlocked, let onOpenSettings else { return }
         dismissPageFind()
@@ -1080,6 +1151,61 @@ import WebKit
         refreshActiveState()
         saveSession()
     }
+
+    var canManageSavedTabSets: Bool {
+        !isPrivate && hasRestored && !restoringStorage && !browsingBlocked && !isUtilityTabSelected &&
+            store.savedTabSetsURL != nil
+    }
+
+    private var currentTabSetPages: [PageRecord] {
+        guard canManageSavedTabSets else { return [] }
+        return pages.filter { previewIncludes($0.id) && SavedTabSet.webAddress($0.url) != nil }
+    }
+
+    var savableTabSetCount: Int { currentTabSetPages.count }
+
+    private var tabSetStorage: SavedTabSetStore? {
+        guard canManageSavedTabSets, let file = store.savedTabSetsURL else { return nil }
+        return SavedTabSetStore(file: file)
+    }
+
+    func savedTabSets() throws -> [SavedTabSet] { try tabSetStorage?.load() ?? [] }
+
+    func saveTabSet(named name: String) throws {
+        guard let storage = tabSetStorage else { throw SavedTabSetError.unavailable }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80, name.utf8.count <= 1_024,
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw SavedTabSetError.invalidName
+        }
+        let pages = currentTabSetPages
+        guard !pages.isEmpty else { throw SavedTabSetError.empty }
+        guard pages.count <= SavedTabSetStore.maximumTabs else { throw SavedTabSetError.limit }
+        let tabs = pages.map { SavedTabSet.Tab(title: String($0.title.unicodeScalars.prefix(256)), url: $0.url) }
+        let snapshot = SavedTabSet(id: UUID(), name: name, savedAt: Date(), tabs: tabs,
+                                   selectedIndex: pages.firstIndex(where: { $0.id == activeID }))
+        try storage.write([snapshot] + storage.load())
+    }
+
+    func restoreTabSet(_ id: UUID) throws -> Bool {
+        guard let storage = tabSetStorage, let set = try storage.load().first(where: { $0.id == id }) else { return false }
+        let restored = set.tabs.map { PageRecord(id: UUID().uuidString, title: $0.title, url: $0.url) }
+        guard let first = restored.first else { return false }
+        for page in restored { previewMembership[page.id] = previewSpaceID }
+        pages.append(contentsOf: restored)
+        let selected = set.selectedIndex.flatMap { restored.indices.contains($0) ? restored[$0] : nil } ?? first
+        activatePage(selected.id)
+        return true
+    }
+
+    func deleteTabSet(_ id: UUID) throws -> Bool {
+        guard let storage = tabSetStorage else { return false }
+        let sets = try storage.load()
+        guard sets.contains(where: { $0.id == id }) else { return false }
+        try storage.write(sets.filter { $0.id != id })
+        return true
+    }
+
 
     func newPage() {
         addNewPage()
@@ -1787,6 +1913,9 @@ import WebKit
         let page = WebPage(id: id, model: self, websiteDataStore: websiteDataStore)
         page.applyAppearance(effectiveDark: effectiveSiteDark)
         livePages[id] = page
+        if id == activeID, !isPrivate, !isUtilityTabSelected {
+            extensionHost?.prepareStyleNavigation(page.webView)
+        }
         let deferredRequest = deferredBackgroundRequests.removeValue(forKey: id)
         if let sleeping = sleepingPages.removeValue(forKey: id), sleeping.url == record.url {
             applySiteZoom(id, url: url)
@@ -1975,8 +2104,11 @@ import WebKit
         pageFind.shutdown()
         pagePrint.shutdown()
         passwords.shutdown()
+        extensionHost?.shutdown()
+        extensionHost = nil
         onNewPrivateWindow = nil
         onOpenSettings = nil
+        onSelectExtensions = nil
         cancelTabsHoverTask()
         tabSleepTimer?.invalidate()
         tabSleepTimer = nil
@@ -2390,6 +2522,24 @@ import WebKit
     }
 
     func updatePreferences(_ value: Preferences) {
+        // A stale settings snapshot must never silently remove fill protection.
+        var next = value
+        if preferences.appearance.passwordOptions.requireFillConfirmation {
+            next.appearance.passwordOptions.requireFillConfirmation = true
+        }
+        savePreferences(next)
+    }
+
+    func disableFillConfirmation() async -> Bool {
+        guard !isPrivate, hasRestored, !isShutDown, preferences.appearance.passwordOptions.requireFillConfirmation,
+              await passwords.confirmDisablingFillProtection(), !isShutDown, !Task.isCancelled else { return false }
+        var next = preferences
+        next.appearance.passwordOptions.requireFillConfirmation = false
+        savePreferences(next)
+        return true
+    }
+
+    private func savePreferences(_ value: Preferences) {
         guard !isShutDown else { return }
         let defaultZoomChanged = value.appearance.defaultPageZoom != defaultPageZoom
         let pageDarkeningChanged = value.appearance.darkenLightPages != preferences.appearance.darkenLightPages
@@ -2429,6 +2579,8 @@ import WebKit
         if blockingChanged { refreshContentBlocking() }
         synchronizeLanguage()
         if pageDarkeningChanged { updateWebAppearance(effectiveDark: effectiveSiteDark) }
+        // restore() merges early edits and submits them once the durable profile is known.
+        guard hasRestored else { return }
         do {
             send(["op": "preferences_save", "preferences": try jsonValue(value)], preferencesVersion: preferencesRevision)
         } catch { reportStorageError(error) }
@@ -2512,6 +2664,18 @@ import WebKit
         if let image, let url { siteIconCache?.store(image, for: url) }
     }
 
+    private func updateExtensionFocus() {
+        guard let extensionHost, !isPrivate, !isShutDown else { return }
+        let styleCandidate = !isUtilityTabSelected && pageError == nil ? livePages[activeID]?.webView : nil
+        extensionHost.prepareStyleNavigation(styleCandidate)
+        guard let page = livePages[activeID], !isUtilityTabSelected, pageError == nil,
+              page.secureSiteOrigin != nil, !page.showsNavigationLoading else {
+            extensionHost.updateActiveWebView(nil)
+            return
+        }
+        extensionHost.updateActiveWebView(page.webView)
+    }
+
     func webStateChanged(_ id: String) {
         guard let page = livePages[id],
               let index = pages.firstIndex(where: { $0.id == id }) else { return }
@@ -2539,11 +2703,12 @@ import WebKit
             }
         }
         if changed { scheduleSessionSave() }
-        if id == activeID { refreshActiveState() }
+        if id == activeID { refreshActiveState(); updateExtensionFocus() }
     }
 
     func navigationStarted(_ id: String) {
         guard !isShutDown else { return }
+        if id == activeID { extensionHost?.updateActiveWebView(nil) }
         readingProgress.removeValue(forKey: id)
         errors.removeValue(forKey: id)
         if id == activeID { pageError = nil }
@@ -2564,7 +2729,7 @@ import WebKit
     func navigationFailed(_ id: String, message: String) {
         guard !isShutDown, pages.contains(where: { $0.id == id }) else { return }
         errors[id] = message
-        if id == activeID { pageError = AerL10n.string(message); loading = false }
+        if id == activeID { pageError = AerL10n.string(message); loading = false; updateExtensionFocus() }
     }
 
     func appendDeferredBackgroundLink(_ request: URLRequest, openerID: String) -> Bool {

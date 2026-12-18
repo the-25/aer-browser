@@ -39,11 +39,14 @@ final class ContentBlocker {
 
     /// Isolated native fixtures can own a cache without touching the app's one.
     /// Its directory lives until an in-flight native compilation has completed.
-    static func temporary() -> ContentBlocker {
+    static func temporary(rulesSource: (() throws -> String)? = nil) -> ContentBlocker {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("aer-content-blocker-\(UUID().uuidString)", isDirectory: true)
-        return ContentBlocker(storeURL: directory, identifier: identifier,
-                              rulesSource: { try ruleJSON() }, ownedDirectory: directory)
+        // WebKit indexes active lists by identifier, even if their files
+        // live in different directories. PGL, a custom rule and the built-in
+        // blocker must be detachable without replacing each other.
+        return ContentBlocker(storeURL: directory, identifier: directory.lastPathComponent,
+                              rulesSource: rulesSource ?? { try ruleJSON() }, ownedDirectory: directory)
     }
 
     private let storeURL: URL
@@ -161,7 +164,7 @@ final class ContentBlocker {
     static func networkFilter(for domain: String) -> String {
         let escaped = NSRegularExpression.escapedPattern(for: domain)
         // Canonical HTTP(S) URLs have a slash after the host, or a port first.
-        // Keep the boundary so doubleclick.net.example.net remains untouched.
+        // Keep the boundary so doubleclick.net.example.com remains untouched.
         return "^https?://([^/:@]+\\.)?\(escaped)[:/]"
     }
 

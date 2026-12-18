@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, appearance, glass, tabs, spaces, search, websites, passwords, shortcuts
+    case general, appearance, glass, tabs, spaces, search, websites, passwords, extensions, shortcuts
 
     var id: String { rawValue }
     var title: String { AerL10n.string(titleKey) }
@@ -18,12 +18,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .search: return "New tab and search"
         case .websites: return "Websites"
         case .passwords: return "Passwords"
+        case .extensions: return "Extensions"
         case .shortcuts: return "Shortcuts"
         }
     }
 
-    static func available(isPrivate: Bool) -> [Self] {
-        isPrivate ? [.general, .search, .websites, .shortcuts] : allCases
+    static func available(isPrivate: Bool, hasExtensions: Bool = false) -> [Self] {
+        isPrivate ? [.general, .search, .websites, .shortcuts] : allCases.filter { $0 != .extensions || hasExtensions }
     }
 
     fileprivate var symbol: String {
@@ -36,6 +37,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .search: return "magnifyingglass"
         case .websites: return "globe"
         case .passwords: return "key"
+        case .extensions: return "puzzlepiece.extension"
         case .shortcuts: return "keyboard"
         }
     }
@@ -97,6 +99,9 @@ struct SettingsRootView: View {
     var embedded = false
     let showDownloads: () -> Void
     let showImport: () -> Void
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    @AppStorage(TabOverviewGesturePreference.scopeKey) private var overviewGestureScope = TabOverviewGesturePreference.defaultScope
+    #endif
     @State private var homeImageError: String?
     @State private var glassStrengthDraft: Double?
     @State private var sleepSiteDraft = ""
@@ -105,6 +110,8 @@ struct SettingsRootView: View {
     @State private var searchDestination: SearchDestination?
     @State private var homeControlsExpanded = false
     @State private var showsSavedLogins = false
+    @State private var disableConfirmationTask: Task<Void, Never>?
+    @State private var confirmationNotChanged = false
     @Namespace private var sidebarSelection
     @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var systemScheme
@@ -118,7 +125,7 @@ struct SettingsRootView: View {
     }
 
     private var sections: [SettingsSection] {
-        SettingsSection.available(isPrivate: model.isPrivate)
+        SettingsSection.available(isPrivate: model.isPrivate, hasExtensions: model.hasInstalledExtensions)
     }
 
     private var selection: SettingsSection {
@@ -133,7 +140,7 @@ struct SettingsRootView: View {
     }
     private var searchIsActive: Bool { searchFocused || isSearching }
     private var searchResults: [SettingsSearchEntry] {
-        SettingsSearchIndex.results(for: searchQuery, isPrivate: model.isPrivate,
+        SettingsSearchIndex.results(for: searchQuery, isPrivate: model.isPrivate, hasExtensions: model.hasInstalledExtensions,
                                     hasCustomSpaces: model.hasCustomSpaces,
                                     shortcutOverrides: model.preferences.appearance.shortcutOverrides)
     }
@@ -443,6 +450,10 @@ struct SettingsRootView: View {
         case .search: contentScroll { search }
         case .websites: contentScroll { SettingsWebsitesView(model: model, palette: palette) }
         case .passwords: contentScroll { passwordSettings }
+        case .extensions:
+            if #available(macOS 15.4, *), !model.isPrivate, let library = model.extensionHost as? ExtensionLibrary {
+                contentScroll { StoreExtensionSettings(library: library, palette: palette) }
+            }
         case .shortcuts: contentScroll {
             KeyboardShortcutsView(palette: palette, overrides: preferenceBinding(\.appearance.shortcutOverrides),
                                   canEdit: !model.isPrivate && !model.needsStorageRecovery)
@@ -670,6 +681,24 @@ struct SettingsRootView: View {
         }
     }
 
+    private var fillConfirmationBinding: Binding<Bool> {
+        Binding(get: { model.preferences.appearance.passwordOptions.requireFillConfirmation }, set: { required in
+            guard disableConfirmationTask == nil, !model.needsStorageRecovery,
+                  required != model.preferences.appearance.passwordOptions.requireFillConfirmation else { return }
+            confirmationNotChanged = false
+            if required {
+                preferenceBinding(\.appearance.passwordOptions.requireFillConfirmation).wrappedValue = true
+            } else {
+                disableConfirmationTask = Task { @MainActor in
+                    let changed = await model.disableFillConfirmation()
+                    guard !Task.isCancelled else { return }
+                    confirmationNotChanged = !changed
+                    disableConfirmationTask = nil
+                }
+            }
+        })
+    }
+
     private var passwordSettings: some View {
         let exceptions = preferenceBinding(\.appearance.passwordOptions.saveExceptions)
         return VStack(alignment: .leading, spacing: 24) {
@@ -690,6 +719,23 @@ struct SettingsRootView: View {
                 appearanceToggle("Offer password autofill", symbol: "text.cursor",
                                  detail: "Suggest saved logins when you select a login field.",
                                  key: \.passwordOptions.offerFilling, id: "password-filling", disabled: model.needsStorageRecovery)
+                rule
+                settingRow(AerL10n.string("Confirm password autofill"), symbol: "touchid",
+                           detail: AerL10n.string(confirmationNotChanged
+                               ? "Confirmation is still on. Verify your identity to turn it off."
+                               : "Use Touch ID or your Mac password each time you fill a saved login."),
+                           anchor: "password-confirmation") {
+                    Toggle(AerL10n.string("Confirm password autofill"), isOn: fillConfirmationBinding)
+                        .labelsHidden()
+                        .disabled(model.needsStorageRecovery || !model.passwords.enabled || disableConfirmationTask != nil)
+                        .accessibilityIdentifier("aer-settings-password-confirmation")
+                        .inspectTabsLayout("settings-password-confirmation")
+                        .onDisappear {
+                            disableConfirmationTask?.cancel()
+                            disableConfirmationTask = nil
+                            confirmationNotChanged = false
+                        }
+                }
             }
             SettingsGroup("Password save exceptions", palette: palette) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -731,6 +777,9 @@ struct SettingsRootView: View {
     private var tabsSettings: some View {
         VStack(alignment: .leading, spacing: 24) {
             tabBehaviorSettings
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+            trackpadGesturesSettings
+            #endif
             tabSleepSettings
             windowLayout
             SettingsGroup("Tabs", palette: palette) {
@@ -765,6 +814,33 @@ struct SettingsRootView: View {
             }
         }
     }
+
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    private var trackpadGesturesSettings: some View {
+        SettingsGroup("Tab Overview", palette: palette) {
+            settingRow(AerL10n.string("Trackpad gestures"), symbol: "hand.point.up.left",
+                       detail: AerL10n.string("Pinch to open Tab Overview. Spread two fingers to return."),
+                       anchor: "trackpad-gestures") {
+                Toggle(AerL10n.string("Trackpad gestures"), isOn: Binding(
+                    get: { overviewGestureScope != .disabled },
+                    set: { overviewGestureScope = $0 ? .window : .disabled }
+                ))
+                .labelsHidden()
+                .accessibilityIdentifier("aer-settings-overview-gestures")
+            }
+            if overviewGestureScope != .disabled {
+                rule
+                settingRow(AerL10n.string("Overview shortcut"), symbol: "keyboard",
+                           detail: AerL10n.string("Opens Tab Overview even when trackpad gestures are off."),
+                           anchor: "tab-overview-shortcut") {
+                    KeyboardShortcutsView(palette: palette, overrides: preferenceBinding(\.appearance.shortcutOverrides),
+                                          canEdit: !model.isPrivate && !model.needsStorageRecovery,
+                                          onlyShortcutID: AerKeyboardShortcuts.tabOverviewID)
+                }
+            }
+        }
+    }
+    #endif
 
     private var tabSleepSettings: some View {
         SettingsGroup("Sleep and automatic closing", palette: palette) {
@@ -806,7 +882,7 @@ struct SettingsRootView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.subtle)
                 HStack {
-                    TextField(AerL10n.string("Website address"), text: $sleepSiteDraft, prompt: Text("example.net"))
+                    TextField(AerL10n.string("Website address"), text: $sleepSiteDraft, prompt: Text("example.com"))
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(addSleepSite)
                         .onChange(of: sleepSiteDraft) { _, _ in sleepSiteError = false }

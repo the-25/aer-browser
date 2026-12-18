@@ -73,7 +73,7 @@ struct MediaCaptureOrigins {
     private var documentCommitted = false
     private var documentIsReady = false
     private var navigationIsPending = false
-    private var navigationGeneration = 0
+    private(set) var navigationGeneration = 0
     private var fetchedIconGeneration: Int?
     private var activeNavigation: WKNavigation?
     private var iconRequested = false
@@ -349,6 +349,7 @@ struct MediaCaptureOrigins {
         // Related popup configurations inherit the opener's controller. Each
         // page needs its own handler while preserving WebKit's related view.
         configuration.userContentController = WKUserContentController()
+        if !model.isPrivate { model.extensionHost?.configure(configuration) }
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         if !model.isPrivate, model.passwords.enabled {

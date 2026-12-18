@@ -172,7 +172,7 @@ private struct ExternalLaunchFailure: Error, CustomStringConvertible {
                 URL(string: "http://127.0.0.1:9/first?q=a%2Bb%20c&x=%26#part%2Fone")!,
                 URL(string: "https://links.invalid/second?text=%D1%82&literal=%2520#section%20two")!
             ]
-            let warmURL = URL(string: "https://links.invalid/third?url=https%3A%2F%2Fexample.net%2Fa%3Fb%3D1#tail")!
+            let warmURL = URL(string: "https://links.invalid/third?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1#tail")!
             for url in coldURLs {
                 let deadline = Date().addingTimeInterval(2)
                 var registered = false
@@ -283,7 +283,7 @@ private struct ExternalLaunchFailure: Error, CustomStringConvertible {
 
     private func defaultHandlers() -> [String: String] {
         Dictionary(uniqueKeysWithValues: ["http", "https"].map { scheme in
-            (scheme, NSWorkspace.shared.urlForApplication(toOpen: URL(string: "\(scheme)://example.net/")!)?.standardizedFileURL.path ?? "<none>")
+            (scheme, NSWorkspace.shared.urlForApplication(toOpen: URL(string: "\(scheme)://example.com/")!)?.standardizedFileURL.path ?? "<none>")
         })
     }
 

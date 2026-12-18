@@ -1,9 +1,17 @@
 import SwiftUI
+import Darwin
 
 @MainActor
 struct PasswordPromptView: View {
+    struct FillStyle {
+        let glassStrength: Double
+        let animates: Bool
+        let requiresConfirmation: Bool
+    }
+
     @ObservedObject var manager: PasswordManager
     let palette: AerPalette
+    let fillStyle: FillStyle
 
     var body: some View {
         Group {
@@ -31,9 +39,20 @@ struct PasswordPromptView: View {
                     }
                 }
             } else if let offer = manager.fillOffer {
-                card {
-                    HStack(alignment: .top, spacing: 12) {
-                        heading("Use a saved login", origin: offer.target.context.origin.value)
+                let origin = offer.target.context.origin
+                let single = offer.accounts.count == 1
+                card(isFill: true) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(width: 22, height: 22)
+                            .background(palette.accent.opacity(0.10), in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(AerL10n.string(single ? "Saved login" : "Saved logins"))
+                                .font(.system(size: 13, weight: .medium))
+                            if !single { siteLabel(origin) }
+                        }
                         Spacer(minLength: 0)
                         Button(action: manager.dismiss) {
                             Image(systemName: "xmark").font(.system(size: 10, weight: .medium))
@@ -46,23 +65,59 @@ struct PasswordPromptView: View {
                     ForEach(Array(offer.accounts.enumerated()), id: \.element.id) { index, account in
                         Button { Task { await manager.choose(account) } } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: "person.crop.circle").foregroundStyle(palette.subtle)
-                                Text(account.username).lineLimit(1)
+                                Image(systemName: "person.crop.circle").font(.system(size: single ? 19 : 15))
+                                    .foregroundStyle(palette.subtle).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: account.username).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                    if single { siteLabel(origin) }
+                                }
                                 Spacer(minLength: 0)
-                                if manager.busy { ProgressView().controlSize(.mini) }
-                                else { Image(systemName: "arrow.turn.down.left").font(.system(size: 10)).foregroundStyle(palette.subtle) }
+                                if manager.busy {
+                                    ProgressView().controlSize(.mini)
+                                } else if fillStyle.requiresConfirmation {
+                                    Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(palette.subtle)
+                                        .accessibilityLabel(AerL10n.string("Confirm password autofill"))
+                                        .inspectTabsLayout("login-lock")
+                                } else {
+                                    Image(systemName: "arrow.turn.down.left").font(.system(size: 10)).foregroundStyle(palette.subtle)
+                                }
                             }
                             .font(.system(size: 13)).padding(.vertical, 8).padding(.horizontal, 9)
                             .background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).disabled(manager.busy)
+                        .help(Text(verbatim: origin.value))
+                        .accessibilityHint(Text(verbatim: origin.value))
                         .accessibilityIdentifier("aer-password-fill-\(index)")
                     }
                     feedback
                 }
+                .inspectTabsLayout("login-picker")
+                .modifier(LoginPickerEntrance(animated: fillStyle.animates))
+                .id(offer.id)
+                .transition(.identity)
             }
         }
+    }
+
+    // Presentation only. Never shorten a hostname to a guessed registrable domain.
+    static func siteName(_ origin: PasswordOrigin) -> String {
+        guard let host = URL(string: origin.value)?.host else { return origin.value }
+        var address = in_addr()
+        let loopback = host.withCString { inet_pton(AF_INET, $0, &address) == 1 } && address.s_addr.bigEndian >> 24 == 127
+        if loopback || ["localhost", "localhost.", "[::1]", "::1"].contains(host) {
+            return AerL10n.string("Local page")
+        }
+        return host
+    }
+
+    private func siteLabel(_ origin: PasswordOrigin) -> some View {
+        Text(verbatim: Self.siteName(origin))
+            .font(.system(size: 11)).foregroundStyle(palette.subtle)
+            .lineLimit(1).truncationMode(.middle)
+            .help(Text(verbatim: origin.value))
+            .inspectTabsLayout("login-site")
     }
 
     private func heading(_ title: String, origin: String) -> some View {
@@ -81,15 +136,46 @@ struct PasswordPromptView: View {
         }
     }
 
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12, content: content)
-            .padding(16).frame(width: 300, alignment: .leading)
+    @ViewBuilder private func surface(isFill: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        if !isFill || fillStyle.glassStrength <= 0 {
+            shape.fill(palette.floating)
+                .overlay { shape.strokeBorder(palette.rule, lineWidth: 1) }
+        } else if #available(macOS 26.0, *) {
+            // Keep a light veil behind the text even over high-contrast web content.
+            shape.fill(palette.floating.opacity(0.28))
+                .glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - fillStyle.glassStrength))), in: shape)
+                .overlay { shape.strokeBorder(palette.rule.opacity(0.55), lineWidth: 0.5) }
+                .inspectTabsLayout("login-glass")
+        } else {
+            shape.fill(.regularMaterial)
+                .overlay { shape.fill(palette.floating.opacity(1 - fillStyle.glassStrength)) }
+                .overlay { shape.strokeBorder(palette.rule.opacity(0.75), lineWidth: 1) }
+        }
+    }
+
+    private func card<Content: View>(isFill: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: isFill ? 8 : 12, content: content)
+            .padding(isFill ? 12 : 16).frame(width: 300, alignment: .leading)
             .foregroundStyle(palette.ink)
-            .background(palette.floating, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.rule, lineWidth: 1) }
+            .background { surface(isFill: isFill) }
             .shadow(color: .black.opacity(0.10), radius: 16, y: 5)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("aer-password-prompt")
+    }
+}
+
+// Only animate insertion. A dismissed or superseded offer must not linger.
+private struct LoginPickerEntrance: ViewModifier {
+    let animated: Bool
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(animated && !visible ? 0 : 1)
+            .onAppear {
+                withAnimation(AerControlMotion.panel(reduceMotion: !animated)) { visible = true }
+            }
     }
 }
 

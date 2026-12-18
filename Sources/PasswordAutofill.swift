@@ -11,7 +11,10 @@ struct PasswordDocumentContext: Equatable {
 struct PasswordFillTarget: Equatable {
     let context: PasswordDocumentContext
     let formToken: String
+    var windowID: ObjectIdentifier? = nil
 }
+
+enum PasswordFillWindowState { case ready, returning, invalid }
 
 struct PasswordSubmission {
     let id: UUID
@@ -54,18 +57,29 @@ struct PasswordSubmission {
                                                forMainFrameOnly: true, in: Self.world))
     }
 
+    func fillWindowState(for target: PasswordFillTarget) -> PasswordFillWindowState {
+        guard !stopped, permitsFilling(), context == target.context, navigationEpoch == target.context.navigationEpoch,
+              let webView, !webView.isLoading, let window = webView.window, ObjectIdentifier(window) == target.windowID,
+              window.isVisible, !window.isMiniaturized, !NSApp.isHidden, window.attachedSheet == nil,
+              NSApp.keyWindow == nil || NSApp.keyWindow === window,
+              NSApp.mainWindow == nil || NSApp.mainWindow === window else { return .invalid }
+        if !NSApp.isActive || !window.isKeyWindow { return .returning }
+        return isActive() ? .ready : .invalid
+    }
+
     func inspectFillTarget() async throws -> PasswordFillTarget? {
         try await inspectFillTarget(expectedDocumentToken: nil, expectedFormToken: nil)
     }
 
     private func inspectFillTarget(expectedDocumentToken: String?, expectedFormToken: String?) async throws -> PasswordFillTarget? {
         guard !stopped, isActive(), permitsFilling(), let webView, !webView.isLoading,
-              let origin = webView.url.flatMap({ PasswordOrigin(url: $0) }) else { return nil }
+              let window = webView.window, let origin = webView.url.flatMap({ PasswordOrigin(url: $0) }) else { return nil }
         let epoch = navigationEpoch
         let value = try await webView.callAsyncJavaScript("return window.__aerPasswordBridge?.inspect(formToken);",
                                                           arguments: ["formToken": expectedFormToken as Any? ?? NSNull()],
                                                           in: nil, contentWorld: Self.world)
         guard !stopped, isActive(), permitsFilling(), navigationEpoch == epoch, !webView.isLoading,
+              webView.window === window,
               webView.url.flatMap({ PasswordOrigin(url: $0) }) == origin,
               let body = value as? [String: Any], let token = boundedString(body["documentToken"], maximum: 128),
               let formToken = boundedString(body["formToken"], maximum: 128), body["origin"] as? String == origin.value,
@@ -73,11 +87,12 @@ struct PasswordSubmission {
               expectedFormToken == nil || formToken == expectedFormToken else { return nil }
         let context = PasswordDocumentContext(pageID: pageID, navigationEpoch: epoch, documentToken: token, origin: origin)
         self.context = context
-        return PasswordFillTarget(context: context, formToken: formToken)
+        return PasswordFillTarget(context: context, formToken: formToken, windowID: ObjectIdentifier(window))
     }
 
     func fill(_ target: PasswordFillTarget, username: String, password: String) async throws -> Bool {
         guard !stopped, isActive(), permitsFilling(), let webView, !webView.isLoading, context == target.context,
+              let window = webView.window, ObjectIdentifier(window) == target.windowID,
               navigationEpoch == target.context.navigationEpoch,
               webView.url.flatMap({ PasswordOrigin(url: $0) }) == target.context.origin,
               !username.isEmpty, username.utf8.count <= 1024, !password.isEmpty, password.utf8.count <= 16384 else { return false }

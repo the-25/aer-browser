@@ -491,25 +491,25 @@ fn site_zoom_is_durable_and_reset_removes_only_the_selected_host() {
     let fixture = DatabaseFixture::new();
     let core = fixture.open();
     assert_eq!(core.snapshot()["siteZoom"], json!({}));
-    let saved = core.success(json!({"op":"site_zoom_set","host":"Example.NET","factor":1.25}));
-    assert_eq!(saved["siteZoom"], json!({"example.net":1.25}));
+    let saved = core.success(json!({"op":"site_zoom_set","host":"Example.COM","factor":1.25}));
+    assert_eq!(saved["siteZoom"], json!({"example.com":1.25}));
     core.success(json!({"op":"site_zoom_set","host":"other.test","factor":0.8}));
     assert_eq!(
-        core.success(json!({"op":"site_zoom_set","host":"EXAMPLE.NET.","factor":1.25}))["siteZoom"],
-        json!({"example.net":1.25,"other.test":0.8})
+        core.success(json!({"op":"site_zoom_set","host":"EXAMPLE.COM.","factor":1.25}))["siteZoom"],
+        json!({"example.com":1.25,"other.test":0.8})
     );
     drop(core);
     let reopened = fixture.open();
     assert_eq!(
         reopened.snapshot()["siteZoom"],
-        json!({"example.net":1.25,"other.test":0.8})
+        json!({"example.com":1.25,"other.test":0.8})
     );
-    let updated = reopened.success(json!({"op":"site_zoom_set","host":"example.net","factor":1.5}));
+    let updated = reopened.success(json!({"op":"site_zoom_set","host":"example.com","factor":1.5}));
     assert_eq!(
         updated["siteZoom"],
-        json!({"example.net":1.5,"other.test":0.8})
+        json!({"example.com":1.5,"other.test":0.8})
     );
-    let reset = reopened.success(json!({"op":"site_zoom_set","host":"example.net","factor":1.0}));
+    let reset = reopened.success(json!({"op":"site_zoom_set","host":"example.com","factor":1.0}));
     assert_eq!(reset["siteZoom"], json!({"other.test":0.8}));
     drop(reopened);
     assert_eq!(
@@ -534,13 +534,13 @@ fn site_zoom_validates_hosts_and_factors_without_mutating_existing_settings() {
     for host in [
         "",
         " ",
-        "example.net/path",
-        "example.net?x",
-        "example.net#x",
-        "user@example.net",
-        "https://example.net",
-        "example.net:8080",
-        "example.net\n",
+        "example.com/path",
+        "example.com?x",
+        "example.com#x",
+        "user@example.com",
+        "https://example.com",
+        "example.com:8080",
+        "example.com\n",
         "пример.рф",
         "[invalid]",
         "[]",
@@ -548,7 +548,7 @@ fn site_zoom_validates_hosts_and_factors_without_mutating_existing_settings() {
         "a..test",
         "-bad.test",
         "bad-.test",
-        "example.net\\path",
+        "example.com\\path",
     ] {
         assert_error(&core.call(json!({"op":"site_zoom_set","host":host,"factor":1.5})));
         assert_eq!(
@@ -2115,6 +2115,11 @@ fn password_prompt_preferences_survive_reopen() {
     invalid["appearance"]["passwordOptions"]["saveExceptions"] = json!(["https://login.example/path"]);
     assert_error(&core.call(json!({"op":"preferences_save","preferences":invalid})));
     drop(core);
+    let reopened = fixture.open();
+    assert_eq!(reopened.snapshot()["preferences"], prefs);
+    prefs["appearance"]["passwordOptions"]["requireFillConfirmation"] = json!(true);
+    reopened.success(json!({"op":"preferences_save","preferences":prefs}));
+    drop(reopened);
     assert_eq!(fixture.open().snapshot()["preferences"], prefs);
 }
 

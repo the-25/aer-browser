@@ -85,13 +85,16 @@ import SwiftUI
         let downloadsItem = try item("openDownloads:", in: menu)
         let reopenItem = try item("reopenTab:", in: menu)
         let createSpaceItem = try item("openSpaceCreator:", in: menu)
+        let savedTabSetsItem = try item("openSavedTabSets:", in: menu)
         let siteInfoItem = try item("openSiteInformation:", in: menu)
         let clearDataItem = try item("clearSiteData:", in: menu)
         let privateItem = try item("openPrivateWindow:", in: menu)
         try require(clearDataItem.isHidden, "Site data cleanup must be hidden when no website is active")
         try require(siteInfoItem.isHidden, "Site information must be hidden when no website is active")
-        try require(menu.items.filter { !$0.isSeparatorItem }.count == 8,
+        try require(menu.items.filter { !$0.isSeparatorItem }.count == 9,
                     "Native menu must retain both website actions alongside the browser commands")
+        try require(savedTabSetsItem.isHidden && !savedTabSetsItem.isEnabled,
+                    "Saved sets must stay hidden without a handler")
         try require(historyItem.isHidden == false && settingsItem.isHidden == false,
                     "Pull-down cell must not hide the History action as its title")
         perform(historyItem, in: menu)
@@ -148,7 +151,7 @@ import SwiftUI
         await settle()
         try require(findButton(in: host) === button && button.menu === menu,
                     "SwiftUI updates must retain the native button and an open menu")
-        try require(menu.items.filter { !$0.isSeparatorItem }.count == 8, "SwiftUI updates must retain all native menu items")
+        try require(menu.items.filter { !$0.isSeparatorItem }.count == 9, "SwiftUI updates must retain all native menu items")
         try require(menu.items.contains { $0 === historyItem } && menu.items.contains { $0 === settingsItem },
                     "SwiftUI updates must not replace menu items during native tracking")
         try require(button.accessibilityLabel() == "Меню" && button.toolTip == "Меню",
@@ -162,6 +165,8 @@ import SwiftUI
                     "Site information must localize and hide when the active website is gone")
         try require(menu.title == "Меню" && historyItem.title == "История" && settingsItem.title == "Настройки",
                     "Closing native tracking must apply the current language to the retained menu and items")
+        try require(savedTabSetsItem.isHidden && !savedTabSetsItem.isEnabled,
+                    "Private windows must not expose saved sets")
         try require(historyItem.isHidden && privateItem.title == "Новое приватное окно",
                     "Private windows hide history and localize the private-window action")
         perform(historyItem, in: menu)

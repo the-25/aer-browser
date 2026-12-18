@@ -6,6 +6,7 @@ import SwiftUI
     @ObservedObject var model: BrowserModel
     let palette: AerPalette
     let dismiss: () -> Void
+    var openOverview: (() -> Void)? = nil
     @State private var selectedID: String?
     @FocusState private var keyboardFocused: Bool
     private var tabIDs: [String] { model.topLevelPages.map(\.id) + model.openUtilityTabs.map(\.rawValue) }
@@ -22,6 +23,15 @@ import SwiftUI
                     .padding(.vertical, 3)
                     .background(palette.ink.opacity(0.045), in: Capsule())
                 Spacer()
+                if let openOverview {
+                    Button(action: openOverview) {
+                        Image(systemName: "square.grid.2x2").font(.system(size: 14, weight: .medium))
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AerL10n.string("Tab Overview"))
+                    .help(AerL10n.string("Tab Overview"))
+                }
                 Button(action: dismiss) {
                     AerIcon(.close)
                         .frame(width: 15, height: 15)

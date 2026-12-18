@@ -47,8 +47,12 @@ compile_swift Sources/Theme.swift Sources/AerIcon.swift Sources/AddressField.swi
 .build/tests/morph-tests
 bash scripts/test-search-loading.sh
 bash scripts/test-spaces.sh
-compile_swift Sources/Theme.swift Sources/ToolbarMenu.swift Tests/ToolbarMenuTests.swift \
-    -framework AppKit -framework SwiftUI -o .build/tests/menu-tests
+xcrun swiftc -swift-version 5 -whole-module-optimization -parse-as-library \
+    -D AER_EXTERNAL_LINK_TESTING -D AER_RELEASE_FEATURES \
+    -module-cache-path "$AER_ROOT/.build/module-cache" -target "$(uname -m)-apple-macos14.0" \
+    -import-objc-header core/include/aer_core.h Sources/*.swift Tests/TestSupport.swift Tests/ToolbarMenuTests.swift \
+    -L core/target/release -laer_core -lsqlite3 -liconv \
+    -framework AppKit -framework SwiftUI -framework WebKit -framework Security -o .build/tests/menu-tests
 .build/tests/menu-tests
 compile_bridge Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Theme.swift Sources/AerIcon.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/DownloadsView.swift Sources/AerGlowButtonStyle.swift Sources/DownloadShelf.swift Tests/DownloadArrivalTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -framework QuartzCore -o .build/tests/download-arrival-tests
