@@ -104,6 +104,9 @@ struct SettingsRootView: View {
     #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
     @AppStorage(TabOverviewGesturePreference.scopeKey) private var overviewGestureScope = TabOverviewGesturePreference.defaultScope
     #endif
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+    @AppStorage(ToolbarPageEdgeColor.enabledKey) private var softensToolbarEdge = ToolbarPageEdgeColor.enabledByDefault
+    #endif
     @State private var homeImageError: String?
     @State private var glassStrengthDraft: Double?
     @State private var sleepSiteDraft = ""
@@ -278,6 +281,7 @@ struct SettingsRootView: View {
                 .buttonStyle(.plain)
                 .disabled(writingImport && selection != section)
                 .accessibilityIdentifier("aer-settings-section-\(section.rawValue)")
+                .inspectTabsLayout("settings-nav-\(section.rawValue)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
@@ -830,6 +834,20 @@ struct SettingsRootView: View {
                 .labelsHidden()
                 .accessibilityIdentifier("aer-settings-overview-gestures")
             }
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+            rule
+            settingRow(AerL10n.string("Tab strip settings"), symbol: "rectangle.split.3x1",
+                       detail: AerL10n.string("Hide the strip and keep switching tabs in Tab Overview."),
+                       anchor: "overview-tab-strip-settings") {
+                Button(AerL10n.string("Open setting")) {
+                    reveal(SettingsSearchIndex.tabStripVisibility)
+                }
+                .controlSize(.small)
+                .disabled(writingImport)
+                .accessibilityIdentifier("aer-settings-overview-tab-strip-link")
+                .inspectTabsLayout("settings-overview-tab-strip-link")
+            }
+            #endif
             if overviewGestureScope != .disabled {
                 rule
                 settingRow(AerL10n.string("Overview shortcut"), symbol: "keyboard",
@@ -1011,6 +1029,17 @@ struct SettingsRootView: View {
                              detail: usesTopLayout ? "Keep the top tab strip visible with a single tab."
                                                    : "Choose the top layout to change this setting.",
                              key: \.alwaysShowTabs, id: "always-show-tabs", disabled: !usesTopLayout)
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+            rule
+            settingRow(AerL10n.string("Soften the toolbar edge"), symbol: "rectangle.bottomthird.inset.filled",
+                       detail: AerL10n.string("Blend into a solid page header when tabs and bookmarks bars are hidden."),
+                       anchor: "soften-toolbar-edge") {
+                Toggle(AerL10n.string("Soften the toolbar edge"), isOn: $softensToolbarEdge)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityIdentifier("aer-settings-soften-toolbar-edge")
+            }
+            #endif
         }
     }
 
@@ -1509,6 +1538,7 @@ struct SettingsRootView: View {
         }
         .toggleStyle(.switch)
         .font(.system(size: 13))
+        .inspectTabsLayout("settings-\(anchor)-switch")
         .padding(.horizontal, 14)
         .frame(minHeight: 34)
         .accessibilityLabel(AerL10n.string(titleKey))

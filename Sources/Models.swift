@@ -357,7 +357,12 @@ enum HomeChromeItem: String, Codable, CaseIterable, Identifiable {
 
     var titleKey: String {
         switch self {
-        case .tabs: return "Open tabs"
+        case .tabs:
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+            return "Show the tab strip"
+            #else
+            return "Open tabs"
+            #endif
         case .back: return "Back"
         case .forward: return "Forward"
         case .reload: return "Reload"

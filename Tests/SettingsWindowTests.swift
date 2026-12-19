@@ -19,6 +19,14 @@ import Darwin
         let observer = NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 do {
+                    #if AER_RELEASE_FEATURES || AER_TAB_OVERVIEW_TESTING
+                    if CommandLine.arguments.contains("--tab-strip-setting") {
+                        try await verifyTabStripSetting(delegate)
+                        try FileManager.default.removeItem(at: profile)
+                        RunLoop.main.perform { app.terminate(nil) }
+                        return
+                    }
+                    #endif
                     if CommandLine.arguments.contains("--home-color-only") {
                         try await verifyHomeColorEntry(delegate, embedded: usesSettingsTab)
                     } else if usesSettingsTab {
@@ -326,6 +334,70 @@ import Darwin
         try require(NSApp.sendAction(NSSelectorFromString("settings"), to: delegate, from: nil))
         try await verifyCreateSpaceFromSettings(in: browser, host: host, model: model)
     }
+
+    #if AER_RELEASE_FEATURES || AER_TAB_OVERVIEW_TESTING
+    @MainActor private static func verifyTabStripSetting(_ delegate: AerAppDelegate) async throws {
+        for query in ["Show the tab strip", "Показывать полосу вкладок", "Open tabs", "Открытые вкладки"] {
+            let results = SettingsSearchIndex.results(for: query, isPrivate: false).filter { $0.anchor == "home-tabs" }
+            try require(results.count == 1 && results.first?.titleKey == "Show the tab strip",
+                        "Both languages and the previous label must find the same tab strip setting: \(query)")
+            try require(!SettingsSearchIndex.results(for: query, isPrivate: true).contains { $0.anchor == "home-tabs" },
+                        "Private Settings cannot change the regular tab strip")
+        }
+        #if AER_RELEASE_FEATURES
+        for query in ["Soften the toolbar edge", "Смягчать границу панели"] {
+            let results = SettingsSearchIndex.results(for: query, isPrivate: false).filter { $0.anchor == "soften-toolbar-edge" }
+            try require(results.count == 1 && results.first?.section == .tabs, "The edge toggle must be searchable in both languages")
+            try require(!SettingsSearchIndex.results(for: query, isPrivate: true).contains { $0.anchor == "soften-toolbar-edge" },
+                        "The edge toggle is not offered in private Settings")
+        }
+        #endif
+        try await wait("The browser loads its isolated profile") { delegate.model?.needsStorageRecovery == false }
+        guard let model = delegate.model, let browser = browserWindow(for: model), let webHost = browser.contentView else {
+            throw TestFailure(description: "Native browser fixture required")
+        }
+        model.newPage()
+        model.navigate(URL(string: "https://example.test/")!)
+        var prefs = model.preferences
+        prefs.appearance.interfaceAnimations = false
+        prefs.appearance.alwaysShowTabs = true
+        model.updatePreferences(prefs)
+        try await wait("A normal website starts with visible tabs") {
+            !model.isNewPage && layoutView("tab-strip", in: webHost) != nil
+        }
+        let settings = try await openSettings(delegate, model: model, owner: browser)
+        guard let host = settings.contentView else { throw TestFailure(description: "Native settings view required") }
+        func tap(_ name: String, x: CGFloat = 0.5) async throws {
+            try await wait("Native settings target required: \(name)") { layoutView(name, in: host) != nil }
+            guard let probe = layoutView(name, in: host) else { throw TestFailure(description: "Missing target") }
+            if let scroll = probe.enclosingScrollView, let document = scroll.documentView {
+                let clip = scroll.contentView
+                let item = probe.convert(probe.bounds, to: document)
+                var bounds = clip.bounds
+                bounds.origin.y = item.midY - bounds.height / 2
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            let rect = probe.convert(probe.bounds, to: host)
+            try click(CGPoint(x: rect.minX + x * rect.width, y: rect.midY), in: host, window: settings)
+        }
+        try await tap("settings-nav-tabs")
+        try await tap("settings-overview-tab-strip-link")
+        try await tap("settings-home-tabs-switch", x: 0.98)
+        try await wait("The same Settings toggle hides the tab strip on websites") {
+            model.preferences.appearance.hiddenHomeItems.contains(.tabs) && layoutView("tab-strip", in: webHost) == nil
+        }
+        let request = model.tabOverviewRequest
+        model.toggleTabOverview()
+        try require(model.tabOverviewRequest == request + 1, "Overview must still open with the tab strip hidden")
+        try await tap("settings-home-tabs-switch", x: 0.98)
+        try await wait("Re-enabling the same switch restores the tab strip") {
+            !model.preferences.appearance.hiddenHomeItems.contains(.tabs) && layoutView("tab-strip", in: webHost) != nil
+        }
+        print("PASS: Tab Overview opens the single tab strip setting, searchable in both languages; hide/restore works on a website")
+    }
+    #endif
 
     @MainActor private static func verifyHomeColorEntry(_ delegate: AerAppDelegate, embedded: Bool) async throws {
         try await wait("The test browser restores with its isolated profile") { delegate.model?.needsStorageRecovery == false }

@@ -257,6 +257,43 @@ struct BrowserRootView: View {
         }
         return SearchPageColor.isDark(color) ? .dark : .light
     }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+    private struct EdgeRequest: Equatable {
+        let id: String
+        let url: URL
+        let scroll: PageScrollPosition?
+        let loading: Bool
+    }
+    @AppStorage(ToolbarPageEdgeColor.enabledKey) private var softensToolbarEdge = ToolbarPageEdgeColor.enabledByDefault
+    @State private var sampledToolbarEdge: (request: EdgeRequest, color: NSColor)?
+
+    private var edgeRequest: EdgeRequest? {
+        guard softensToolbarEdge, !showsTabStrip, !showsBookmarksBar, !model.isPrivate, !model.isUtilityTabSelected,
+              model.splitLayout == nil, !appearance.darkenLightPages,
+              let link = model.currentPageLink, let url = URL(string: link),
+              url.scheme == "http" || url.scheme == "https" else { return nil }
+        return EdgeRequest(id: model.activeID, url: url, scroll: model.activePage?.scrollPosition, loading: model.loading)
+    }
+
+    private var matchingToolbarEdge: NSColor? {
+        guard let request = edgeRequest, let sample = sampledToolbarEdge,
+              sample.request.id == request.id, sample.request.url == request.url else { return nil }
+        return sample.color
+    }
+
+    private func sampleToolbarEdge() async {
+        guard let request = edgeRequest else { sampledToolbarEdge = nil; return }
+        guard !request.loading else { return }
+        // Wait for navigation or scrolling to settle; no work during a drag.
+        try? await Task.sleep(for: .milliseconds(170))
+        guard !Task.isCancelled, edgeRequest == request, let web = model.webView(for: request.id),
+              web.url == request.url else { return }
+        let color = await ToolbarPageEdgeColor.read(from: web)
+        guard !Task.isCancelled, edgeRequest == request, web.url == request.url else { return }
+        sampledToolbarEdge = color.map { (request, $0) }
+    }
+    #endif
+
     private var siteThemeColor: NSColor? {
         guard !model.isNewPage, !model.isPrivate, !model.isDownloadsTabSelected,
               let color = model.pageThemeColor?.usingColorSpace(.sRGB), color.alphaComponent > 0.5 else { return nil }
@@ -370,7 +407,22 @@ struct BrowserRootView: View {
                     }
                 }
                 if !model.isNewPage {
+                    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+                    // Dim the existing browser chrome and page as one backdrop.
+                    // Keep the click target below the toolbar, independent of the drawing.
                     searchShade
+                        .opacity(model.searchExpanded ? 1 : 0)
+                        .animation(AerControlMotion.panel(reduceMotion: reduceMotion), value: model.searchExpanded)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    #endif
+                    Group {
+                        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+                        Color.clear
+                        #else
+                        searchShade
+                        #endif
+                    }
                         .contentShape(Rectangle())
                         .onTapGesture { dismissSearch() }
                         // The shade handles page clicks without passing them to WebKit.
@@ -602,6 +654,9 @@ struct BrowserRootView: View {
                 } else if model.preparingWelcome { palette.canvas }
             }
         }
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+        .task(id: edgeRequest) { await sampleToolbarEdge() }
+        #endif
         .dismissSearchOnOutsideClick(when: !model.isUtilityTabSelected && model.panel == nil &&
                                     !model.welcomePresented && !model.preparingWelcome && !model.setupGuidePresented &&
                                     !model.tabsPinned && (model.searchExpanded || (model.isNewPage && addressFocused))) { window in
@@ -1076,6 +1131,25 @@ struct BrowserRootView: View {
                         }
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: siteThemeColor)
+                    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+                    // Taper only the final points of the toolbar. The native web viewport remains untouched.
+                    .overlay(alignment: .bottom) {
+                        if let matchingToolbarEdge {
+                            let edge = Color(nsColor: matchingToolbarEdge)
+                            LinearGradient(stops: [
+                                .init(color: edge.opacity(0), location: 0),
+                                .init(color: edge.opacity(0.10), location: 0.20),
+                                .init(color: edge.opacity(0.50), location: 0.52),
+                                .init(color: edge.opacity(0.92), location: 0.83),
+                                .init(color: edge, location: 1)
+                            ], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 6)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: matchingToolbarEdge)
+                    #endif
                     #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
                     // The buttons move; their base stays flush with the page.
                     .modifier(TabOverviewToolbarArrival(progress: overviewToolbarProgress, lift: 0))

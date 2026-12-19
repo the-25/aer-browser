@@ -26,6 +26,14 @@ struct SettingsSearchEntry: Identifiable {
 }
 
 enum SettingsSearchIndex {
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    static let tabStripVisibility = SettingsSearchEntry(
+        section: .search, titleKey: HomeChromeItem.tabs.titleKey, anchor: "home-tabs",
+        keywords: "open tabs открытые вкладки hide tab strip tab bar скрыть полосу вкладок",
+        regularOnly: true
+    )
+    #endif
+
     static func results(for query: String, isPrivate: Bool, hasExtensions: Bool = false, hasCustomSpaces: Bool = false,
                         shortcutOverrides: [String: String]? = nil) -> [SettingsSearchEntry] {
         let terms = words(query)
@@ -35,6 +43,10 @@ enum SettingsSearchIndex {
         #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
         options.append(.init(section: .tabs, titleKey: "Trackpad gestures", anchor: "trackpad-gestures",
                              keywords: "trackpad gesture two fingers pinch tab overview жесты трекпада щипок сведение двух пальцев обзор вкладок"))
+        #endif
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
+        options.append(.init(section: .tabs, titleKey: "Soften the toolbar edge", anchor: "soften-toolbar-edge",
+                             keywords: "blend blur border seam граница размытие стык край", regularOnly: true))
         #endif
         if hasCustomSpaces { options += spaceEntries }
         options += shortcutEntries(overrides: shortcutOverrides)
@@ -169,7 +181,10 @@ enum SettingsSearchIndex {
 
     private static func homeEntries(hasCustomSpaces: Bool) -> [SettingsSearchEntry] {
         HomeChromeItem.available(hasCustomSpaces: hasCustomSpaces).map { item in
-            SettingsSearchEntry(section: .search, titleKey: item.titleKey, anchor: "home-\(item.rawValue)",
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+            if item == .tabs { return tabStripVisibility }
+            #endif
+            return SettingsSearchEntry(section: .search, titleKey: item.titleKey, anchor: "home-\(item.rawValue)",
                                 keywords: "hide toolbar new tab скрыть панель новая вкладка" +
                                     (item == .bookmarksBar ? " bookmarks bar on new tabs панель закладок на новой вкладке" : ""),
                                 regularOnly: true)

@@ -26,8 +26,22 @@ enum AerL10n {
     }
 
     static func translated(_ key: String, language: String) -> String {
-        language == "ru" ? russian[key] ?? key : key
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        if language == "ru", let preview = tabStripRussian[key] { return preview }
+        #endif
+        return language == "ru" ? russian[key] ?? key : key
     }
+
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    private static let tabStripRussian = [
+        "Show the tab strip": "Показывать полосу вкладок",
+        "Tab strip settings": "Настройки полосы вкладок",
+        "Hide the strip and keep switching tabs in Tab Overview.": "Скройте полосу и переключайте вкладки через обзор.",
+        "Open setting": "Открыть настройку",
+        "Soften the toolbar edge": "Смягчать границу панели",
+        "Blend into a solid page header when tabs and bookmarks bars are hidden.": "Плавный переход к однотонной шапке сайта, когда полосы вкладок и закладок скрыты."
+    ]
+    #endif
 
     private static let russian: [String: String] = [
         "Make aer. yours": "Настройте aer. под себя",
