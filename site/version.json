@@ -1,11 +1,11 @@
 {
-  "version": "1.3.1",
+  "version": "1.3.2",
   "date": "2026-12-19",
-  "dmgUrl": "https://aer-browser.pages.dev/download/aer-1.3.1.dmg",
-  "sha256": "272957451ed66134f153b3393142faee8a53da459c4234ab93e8c59a65635647",
-  "size": 40014201,
+  "dmgUrl": "https://aer-browser.pages.dev/download/aer-1.3.2.dmg",
+  "sha256": "01cdba51aeea11c9f1716b2c45dd0160605464a2ddc80454a6008a0d5069e103",
+  "size": 40003095,
   "minimumMacOS": "14.0",
   "architecture": "arm64",
   "platform": "Apple Silicon",
-  "sha256Url": "https://aer-browser.pages.dev/download/aer-1.3.1.dmg.sha256"
+  "sha256Url": "https://aer-browser.pages.dev/download/aer-1.3.2.dmg.sha256"
 }
