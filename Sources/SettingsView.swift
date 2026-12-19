@@ -501,6 +501,45 @@ struct SettingsRootView: View {
             .padding(.bottom, 14)
     }
 
+    @AppStorage("winterSnowEnabled") private var snowEnabled = true
+    @AppStorage("winterGarlandEnabled") private var garlandEnabled = true
+
+    private var winterCard: some View {
+        VStack(spacing: 0) {
+            winterToggle("Let it snow", detail: "Brush snow aside or hold to roll a ball. Flick to throw or stack three at the bottom.",
+                         symbol: "snowflake", color: .cyan, anchor: "winter-snow", enabled: $snowEnabled)
+            Divider().padding(.leading, 38)
+            winterToggle("String lights", detail: "Sweep across the lights for a wave. Click a bulb to change colors.",
+                         symbol: "lightbulb.max.fill", color: .orange, anchor: "winter-garland", enabled: $garlandEnabled)
+        }
+        .padding(.horizontal, 16)
+        .background(LinearGradient(colors: [.cyan.opacity(0.16), .blue.opacity(0.06)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.cyan.opacity(0.28)))
+    }
+
+    private func winterToggle(_ title: String, detail: String, symbol: String, color: Color,
+                              anchor: String, enabled: Binding<Bool>) -> some View {
+        Toggle(isOn: enabled) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 22)).foregroundStyle(color).frame(width: 26)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(AerL10n.string(title)).font(.system(size: 14, weight: .semibold))
+                    Text(AerL10n.string(detail))
+                        .font(.system(size: 12)).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .toggleStyle(.switch).tint(.blue)
+        .padding(.vertical, 12)
+        .accessibilityLabel(AerL10n.string(title))
+        .accessibilityHint(AerL10n.string(detail))
+        .accessibilityIdentifier(anchor)
+        .id(anchor)
+    }
+
     @ViewBuilder private var general: some View {
         if model.isPrivate {
             VStack(alignment: .leading, spacing: 14) {
@@ -516,6 +555,7 @@ struct SettingsRootView: View {
             .fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .leading, spacing: 24) {
+                winterCard
                 SettingsGroup("Your browser", palette: palette) {
                     DefaultBrowserRow(palette: palette)
                         .padding(.vertical, 12)
@@ -1310,8 +1350,7 @@ struct SettingsRootView: View {
     private func selectHomeBackground(_ background: HomeBackground) {
         model.commitHomeColors()
         var preferences = model.preferences
-        preferences.appearance.homeColors.mode = background.colorMode
-        if background.colorMode == .preset { preferences.homeBackground = background.rawValue }
+        background.select(in: &preferences)
         model.updatePreferences(preferences)
     }
 

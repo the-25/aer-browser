@@ -94,6 +94,9 @@ enum SettingsSearchIndex {
     }
 
     private static let entries: [SettingsSearchEntry] = [
+        .init(section: .general, titleKey: "Let it snow", anchor: "winter-snow", keywords: "зима снег winter", regularOnly: true),
+        .init(section: .general, titleKey: "String lights", anchor: "winter-garland",
+              keywords: "зима гирлянда огоньки лампочки winter garland", regularOnly: true),
         .init(section: .general, titleKey: "Default browser", anchor: "default-browser", regularOnly: true),
         .init(section: .general, titleKey: "Language", anchor: "language", keywords: "English русский перевод", regularOnly: true),
         .init(section: .general, titleKey: "Confirm before quitting", anchor: "confirm-quit", keywords: "exit выход", regularOnly: true),
@@ -117,7 +120,7 @@ enum SettingsSearchIndex {
         .init(section: .glass, titleKey: "Glass intensity", anchor: "glass-strength",
               keywords: "slider toolbar buttons search field address bar ползунок прозрачность стеклянные кнопки панели строка поиска адресная"),
         .init(section: .glass, titleKey: "Glass in Settings", anchor: "settings-glass", keywords: "sidebar menu боковая панель меню"),
-        .init(section: .appearance, titleKey: "Start page background", anchor: "home-background", keywords: "presets background готовые фоны обои", regularOnly: true),
+        .init(section: .appearance, titleKey: "Start page background", anchor: "home-background", keywords: "presets background winter holiday pearl polar night scarlet ribbon готовые фоны обои зима зимние новогодние жемчуг полярная ночь алая лента", regularOnly: true),
         .init(section: .appearance, titleKey: "My wallpapers", anchor: "home-wallpapers", keywords: "wallpaper add remove image обои добавить удалить изображение", regularOnly: true),
         .init(section: .appearance, titleKey: "Sidebar on custom wallpapers", anchor: "home-photo-sidebar-style",
               keywords: "liquid glass transparent sidebar photo боковая панель прозрачность стекло фотографии", regularOnly: true),

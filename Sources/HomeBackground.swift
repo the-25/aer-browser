@@ -146,7 +146,16 @@ extension HomeBackgroundColors {
 }
 
 enum HomeBackground: String, CaseIterable, Identifiable {
-    case none, dune, mist, twilight, sunrise, coast, solid, gradient, custom
+    case none, dune, mist, twilight, sunrise, coast, polarNight, satinRibbon, pearl, solid, gradient, custom
+    var isWinter: Bool { self == .polarNight || self == .satinRibbon || self == .pearl }
+
+    func select(in preferences: inout Preferences) {
+        preferences.appearance.homeColors.mode = colorMode
+        // Keep the legacy SQLite preset valid for versions without seasonal artwork.
+        preferences.appearance.winterWallpaper = isWinter ? rawValue : nil
+        if colorMode == .preset { preferences.homeBackground = isWinter ? Self.none.rawValue : rawValue }
+    }
+
     var id: String { rawValue }
     var colorMode: HomeBackgroundColors.Mode {
         switch self {
@@ -160,11 +169,16 @@ enum HomeBackground: String, CaseIterable, Identifiable {
         switch preferences.appearance.homeColors.mode {
         case .solid: return .solid
         case .gradient: return .gradient
-        case .preset: return Self(rawValue: preferences.homeBackground) ?? .none
+        case .preset:
+            if preferences.homeBackground == Self.none.rawValue,
+               let name = preferences.appearance.winterWallpaper,
+               let winter = Self(rawValue: name), winter.isWinter { return winter }
+            return Self(rawValue: preferences.homeBackground) ?? .none
         }
     }
 
     func colorScheme(for colors: HomeBackgroundColors, at fraction: CGFloat) -> ColorScheme? {
+        if isWinter { return self == .pearl ? .light : .dark }
         guard let sample = colors.resolvedColor(for: self, at: fraction) else { return nil }
         return sample.prefersLightInk(light: 0xF1F1F1, dark: 0x292929) ? .dark : .light
     }
@@ -175,6 +189,9 @@ enum HomeBackground: String, CaseIterable, Identifiable {
         case .mist: return AerL10n.string("Mist")
         case .twilight: return AerL10n.string("Twilight")
         case .sunrise: return AerL10n.string("Sunrise")
+        case .polarNight: return AerL10n.string("Polar night")
+        case .satinRibbon: return AerL10n.string("Scarlet ribbon")
+        case .pearl: return AerL10n.string("Pearl")
         case .coast: return AerL10n.string("Coast")
         case .solid: return AerL10n.string("Custom color")
         case .gradient: return AerL10n.string("Custom gradient")
@@ -222,6 +239,19 @@ struct HomeBackgroundView: View {
                 if background == .custom, let image = customImage {
                     Image(nsImage: image).resizable().scaledToFill()
                         .frame(width: size.width, height: size.height).clipped()
+                } else if background.isWinter {
+                    Canvas(opaque: true) { context, size in
+                        guard size.width > 0, size.height > 0 else { return }
+                        context.withCGContext { c in
+                            c.scaleBy(x: size.width / 1920, y: size.height / 1080)
+                            switch background {
+                            case .polarNight: drawPolarNight(c)
+                            case .satinRibbon: drawSatinRibbon(c)
+                            case .pearl: drawPearl(c, aspect: size.width / size.height)
+                            default: break
+                            }
+                        }
+                    }
                 } else if background == .solid {
                     Color(hex: customColors.resolvedSolid)
                 } else if background == .gradient {
@@ -270,7 +300,7 @@ struct HomeBackgroundView: View {
         case (.sunrise, true): return (Color(aerBackgroundHex: 0x432E40), Color(aerBackgroundHex: 0x543345), Color(aerBackgroundHex: 0x333047), Color(aerBackgroundHex: 0xA65E79), Color(aerBackgroundHex: 0x856070))
         case (.coast, false): return (Color(aerBackgroundHex: 0xD7E5F4), Color(aerBackgroundHex: 0xBCD3E8), Color(aerBackgroundHex: 0xB9DCD7), Color(aerBackgroundHex: 0x8DB4D0), Color(aerBackgroundHex: 0xE7F0F5))
         case (.coast, true): return (Color(aerBackgroundHex: 0x23344B), Color(aerBackgroundHex: 0x29445A), Color(aerBackgroundHex: 0x253F40), Color(aerBackgroundHex: 0x477493), Color(aerBackgroundHex: 0x516C83))
-        case (.none, _), (.custom, _), (.solid, _), (.gradient, _):
+        case (.polarNight, _), (.satinRibbon, _), (.pearl, _), (.none, _), (.custom, _), (.solid, _), (.gradient, _):
             return (palette.canvas, palette.canvas, palette.canvas, .clear, .clear)
         }
     }

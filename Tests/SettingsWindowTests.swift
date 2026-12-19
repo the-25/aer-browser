@@ -34,6 +34,9 @@ import Darwin
                         print("PASS: in-browser Settings follows live tab layout and preserves the selected WebKit page")
                     } else {
                         try verifySettingsSearchIndex()
+                        try verifySnowBanks()
+                        try verifySnowPlay()
+                        try verifyGarland()
                         #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
                         try verifyTabOverviewGestureScope()
                         #endif
@@ -150,10 +153,201 @@ import Darwin
     }
     #endif
 
+    @MainActor private static func verifyGarland() throws {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 450, height: 86),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let view = WinterGarland.GarlandView(frame: window.frame)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        guard let lamp = view.layer?.sublayers?.last, let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: view.convert(CGPoint(x: lamp.position.x, y: lamp.position.y + 12), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 0, pressure: 0) else {
+            throw TestFailure(description: "Garland lamp and pointer event")
+        }
+        view.mouseMoved(with: event)
+        try require(lamp.animation(forKey: "glow") != nil && lamp.animation(forKey: "swing") != nil,
+                    "Passing over a light triggers glow and swing")
+        try require(view.layer?.sublayers?.dropLast().last?.animation(forKey: "glow") != nil,
+                    "The glow travels to the next bulb")
+        view.changePalette(at: CGPoint(x: lamp.position.x, y: lamp.position.y + 12))
+        try require(lamp.sublayers?.contains { $0.animation(forKey: "palette") != nil } == true,
+                    "A click sends a palette change along the wire")
+        let below = view.convert(CGPoint(x: lamp.position.x, y: 100), to: nil)
+        let above = view.convert(CGPoint(x: lamp.position.x, y: -10), to: nil)
+        try require(WinterGarland.GarlandView.strike(in: window, from: below, to: below, radius: 4) == nil,
+                    "A near miss leaves the wire alone")
+        try require(WinterGarland.GarlandView.strike(in: window, from: below, to: above, radius: 4) != nil &&
+                    lamp.animation(forKey: "bounce") != nil &&
+                    lamp.sublayers?.first?.animation(forKey: "halo") != nil,
+                    "A fast crossing hits the light, swings the wire and flashes the halo")
+        view.animated = false
+        try require(lamp.animation(forKey: "swing") == nil && view.hitTest(.zero) == nil,
+                    "Reduced motion stops swinging and the garland leaves controls accessible")
+    }
+
+    @MainActor private static func verifySnowPlay() throws {
+        let size = CGSize(width: 600, height: 420)
+        let host = CALayer()
+        let visitor = WinterVisitor()
+        visitor.show(in: host, size: size, fromLeft: true)
+        try require(host.sublayers?.first?.sublayers?.count == 2, "Visitor and gift share a scene")
+        visitor.show(in: host, size: size, fromLeft: false)
+        try require(host.sublayers?.count == 1, "Repeated visits replace the previous scene")
+        visitor.clear()
+        try require(host.sublayers?.isEmpty != false, "Visitor cleanup releases all layers")
+        let floor = SnowBank(CGRect(x: 0, y: 420, width: 600, height: 1), kind: .floor)
+        var banks = ["floor": floor]
+        var play = SnowPlay()
+        var skim = SnowPlay()
+        var thin = floor
+        thin.depth = Array(repeating: 3, count: thin.depth.count)
+        var thinBanks = ["floor": thin]
+        let base = CGPoint(x: 20, y: 419)
+        try require(skim.begin(base, time: 0, onSnow: thin.containsSnow(base)), "Press on thin snow")
+        _ = skim.drag(CGPoint(x: 190, y: 413), time: 0.09, banks: &thinBanks)
+        let rolledY = skim.ball?.point.y
+        skim.release(time: 0.09)
+        guard let track = thinBanks["floor"] else { throw TestFailure(description: "Missing rolled track") }
+        for _ in 0..<30 { _ = skim.advance(1/60, size: size, floor: track) }
+        try require(abs((skim.stacks.first?.first?.point.y ?? 0) - (rolledY ?? -100)) < 1, "No hop on release")
+        try require(skim.stacks.count == 1, "Rolling along the bottom places the ball even on depleted snow")
+        let start = CGPoint(x: 60, y: 414)
+        try require(floor.containsSnow(start) && !floor.containsSnow(CGPoint(x: 60, y: 210)),
+                    "Only the visible drift starts a roll")
+        try require(!play.begin(.zero, time: 0, onSnow: false), "Empty space keeps normal clicks")
+        for part in 0...2 {
+            let t = Double(part) * 3
+            try require(play.begin(start, time: t, onSnow: true), "Begin rolling")
+            let changed = play.drag(CGPoint(x: 240, y: 414), time: t+0.5, banks: &banks)
+            try require(changed.contains("floor") && (play.ball?.radius ?? 0) > 5, "Collect snow along the drag")
+            _ = play.drag(CGPoint(x: part == 2 ? 270 : 260, y: 255), time: t+0.6, banks: &banks)
+            play.release(time: t+1)
+            for _ in 0..<60 { _ = play.advance(1/60, size: size, floor: floor) }
+            try require(play.stacks.first?.last?.part == part, "Set down each part of the snowman")
+            try require(SnowballArt.make(part: part).sublayers?.first?.contents != nil, "Render ball artwork")
+        }
+        let original = play.stacks[0]
+        let resized = SnowBank(CGRect(x: 0, y: 560, width: 900, height: 1), kind: .floor)
+        play.resize(to: resized)
+        let moved = play.stacks[0]
+        try require(moved.count == 3 && abs(moved[0].point.x - original[0].point.x * 1.5) < 0.001 &&
+                    moved[2].angle == original[2].angle && moved[2].angle > 0 &&
+                    moved[2].point.x > moved[1].point.x && moved[0].point.y > original[0].point.y,
+                    "Resize keeps the snowman grounded with the same pose")
+        play.resize(to: floor)
+        guard let head = play.stacks.first?.last else { throw TestFailure(description: "Missing head") }
+        try require(play.begin(head.point, time: 10, onSnow: false), "Lift the head back off")
+        _ = play.drag(CGPoint(x: 370, y: 240), time: 10.06, banks: &banks)
+        play.release(time: 10.06)
+        var aimed = play
+        let target = CGPoint(x: 380, y: 230)
+        let impact = aimed.advance(1/60, size: size, floor: floor) { _, _, _ in target }
+        try require(impact?.point == target && aimed.ball == nil, "A light intercepts a throw before the window edge")
+        var burst: SnowPlay.Impact?
+        for _ in 0..<90 {
+            burst = play.advance(1/60, size: size, floor: floor)
+            if burst != nil { break }
+        }
+        try require(burst != nil && play.ball == nil && play.stacks.first?.count == 2,
+                    "A fast throw bursts on the boundary and leaves the other parts intact")
+    }
+
+    private static func verifySnowBanks() throws {
+        let frame = CGRect(x: 70, y: 40, width: 100, height: 36)
+        let middle = CGPoint(x: frame.midX, y: frame.minY)
+        var bar = SnowBank(frame, kind: .toolbar)
+        let center = bar.depth.count / 2
+        let original = bar.depth
+        try require(bar.base[0] > bar.base[center] && bar.base.last == bar.base.first,
+                    "Snow follows both rounded toolbar corners")
+        try require(bar.brush(from: middle, to: middle, budget: 8).isEmpty && bar.depth == original,
+                    "Hover leaves snow in place")
+        try require(!bar.brush(from: CGPoint(x: 114, y: 40), to: middle, budget: 12).isEmpty &&
+                    bar.depth[center] < original[center], "Brush lifts powder")
+        let startingHeight = bar.height(center)
+        var overflow: CGPoint?
+        for _ in 0..<500 {
+            if case let .spill(point) = bar.land(middle, from: 0) {
+                overflow = point
+                break
+            }
+        }
+        try require(bar.height(center) > startingHeight && bar.depth.allSatisfy { $0 <= bar.limit },
+                    "Snow builds up to a bounded height")
+        guard let spill = overflow else { throw TestFailure(description: "Full toolbar should shed snow") }
+        try require(abs(spill.x - middle.x) < 12, "Overflow begins sliding near contact instead of teleporting")
+        var search = SnowBank(CGRect(x: 20, y: 110, width: 200, height: 64), kind: .search)
+        let landing = CGPoint(x: spill.x, y: 110)
+        let before = search.depth.indices.map { search.height($0) }.reduce(0, +)
+        try require(!search.brush(from: CGPoint(x: 90, y: 110), to: landing, budget: 6).isEmpty, "Brush search snow")
+        let after = search.depth.indices.map { search.height($0) }.reduce(0, +)
+        try require(after < before && after > before * 0.85, "Only loose powder leaves the search bar")
+        guard case .miss = search.land(CGPoint(x: 10, y: 110), from: 80) else {
+            throw TestFailure(description: "Snow outside the search bar must miss")
+        }
+        guard case .settled = search.land(landing, from: spill.y) else {
+            throw TestFailure(description: "Snow from the toolbar should land on the search bar")
+        }
+
+        var floor = SnowBank(CGRect(x: 0, y: 300, width: 240, height: 1), kind: .floor)
+        for _ in 0..<500 {
+            if case .spill = floor.land(CGPoint(x: 120, y: 300), from: 230) {
+                throw TestFailure(description: "Snow cannot spill below the window")
+            }
+        }
+        try require(floor.depth.allSatisfy { $0 <= floor.limit }, "The bottom drift must stay bounded")
+        try verifySnowImpacts()
+    }
+
+    private static func verifySnowImpacts() throws {
+        let size = CGSize(width: 600, height: 640)
+        let floor = SnowBank(CGRect(x: 0, y: 640, width: 600, height: 1), kind: .floor)
+        let search = SnowBank(CGRect(x: 100, y: 270, width: 400, height: 64), kind: .search)
+        func drop(y: CGFloat, onto ledge: SnowBank? = nil) throws -> SnowPlay.Impact {
+            var play = SnowPlay()
+            var banks = ["floor": floor]
+            try require(play.begin(CGPoint(x: 150, y: 635), time: 0, onSnow: true))
+            _ = play.drag(CGPoint(x: 300, y: 635), time: 0.5, banks: &banks)
+            _ = play.drag(CGPoint(x: 300, y: y), time: 1, banks: &banks)
+            play.release(time: 1.3)
+            for _ in 0..<100 {
+                if let hit = play.advance(1/60, size: size, floor: floor, search: ledge) {
+                    try require((hit.kind == .soft) == !play.stacks.isEmpty, "Only gentle drops stay intact")
+                    return hit
+                }
+            }
+            throw TestFailure(description: "Missing impact")
+        }
+        let soft = try drop(y: 520)
+        let hard = try drop(y: 120)
+        let ledge = try drop(y: 120, onto: search)
+        try require(soft.kind == .soft && hard.kind == .floor && ledge.kind == .search, "Drop height and surface")
+        var packed = floor
+        packed.compress(soft)
+        let shallow = packed.surface(at: 300)
+        packed = floor
+        packed.compress(hard)
+        try require(packed.surface(at: 300) > shallow && shallow > floor.surface(at: 300) &&
+                    hard.count > soft.count, "Deeper crater and more powder for harder landings")
+        let wall = SnowPlay.Impact(kind: .wall, point: .zero, radius: 24,
+                                   velocity: CGPoint(x: -900, y: 350), normal: CGPoint(x: 1, y: 0))
+        for t: CGFloat in [0, 0.5, 1] {
+            try require(wall.fragment(fraction: t, grain: 0.5).x > 0 &&
+                        hard.fragment(fraction: t, grain: 0.5).y < 0, "Debris travels back inside the window")
+        }
+    }
+
     private static func verifySettingsSearchIndex() throws {
         func results(_ query: String, privateWindow: Bool = false) -> [SettingsSearchEntry] {
             SettingsSearchIndex.results(for: query, isPrivate: privateWindow)
         }
+        try require(results("гирлянда").first?.anchor == "winter-garland" &&
+                    results("garland").first?.anchor == "winter-garland" &&
+                    results("гирлянда", privateWindow: true).isEmpty, "Garland switch search and privacy")
+        try require(results("снег").first?.anchor == "winter-snow" &&
+                    results("snow").first?.anchor == "winter-snow" &&
+                    results("snow", privateWindow: true).isEmpty, "Seasonal switch search and privacy")
         try require(results("  ПОИСкОВая система  ").first?.anchor == "search-engine",
                     "Russian names must match regardless of case and surrounding whitespace")
         try require(results("Анимации интерфейса").first?.anchor == "interface-animations" &&

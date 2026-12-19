@@ -77,6 +77,17 @@ import SwiftUI
                     ["g00","abcdef00","##f00","12","1234","+fff","１２３"].allSatisfy { HomeColorRGB.parseHex($0) == nil },
                     "Input supports exact short and long ASCII HEX without accepting alpha, signs or malformed text")
         var options = model.preferences
+        for wallpaper in [HomeBackground.polarNight, .satinRibbon, .pearl] {
+            wallpaper.select(in: &options)
+            model.updatePreferences(options)
+            let restored = try await store.execute(["op": "snapshot"]).preferences
+            try require(HomeBackground.selected(in: restored) == wallpaper &&
+                        wallpaper.colorScheme(for: restored.appearance.homeColors, at: 0.5) == (wallpaper == .pearl ? .light : .dark),
+                        "Winter artwork must persist with contrasting controls")
+        }
+        HomeBackground.none.select(in: &options)
+        try require(HomeBackground.selected(in: options) == .none && options.appearance.winterWallpaper == nil,
+                    "Plain must clear the seasonal selection")
         colors.brightness = -28
         colors.saturation = 38
         colors.contrast = 69

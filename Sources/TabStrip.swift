@@ -401,6 +401,7 @@ enum TabEntranceMotion {
             .frame(width: width, height: rowHeight)
             .id(page.id)
             .reorderableTab(page, width: width, height: rowHeight, state: dragState, model: model, palette: palette)
+            .anchorPreference(key: SnowEdges.self, value: .bounds) { layout.isVertical ? [:] : [page.id: $0] }
             .anchorPreference(key: TabSelectionAnchorKey.self, value: .bounds) { [page.id: $0] }
             .zIndex(page.pinned ? 1 : 0)
     }

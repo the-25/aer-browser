@@ -245,7 +245,7 @@ struct BrowserRootView: View {
         model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && homeBackground == .custom && model.customHomeImage != nil
     }
     private var showsCustomHomeColors: Bool {
-        model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && homeBackground.colorMode != .preset
+        model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && (homeBackground.colorMode != .preset || homeBackground.isWinter)
     }
     private var showsCustomHomeSurface: Bool { showsCustomHomeImage || showsCustomHomeColors }
     private var chromeScheme: ColorScheme {
@@ -368,6 +368,9 @@ struct BrowserRootView: View {
         }
         return items
     }
+
+    @AppStorage("winterGarlandEnabled") private var garlandEnabled = true
+    @AppStorage("winterSnowEnabled") private var snowEnabled = true
 
     private var browserCanvas: some View {
         GeometryReader { geometry in
@@ -604,6 +607,33 @@ struct BrowserRootView: View {
             }
             .background { TabDragWindowBridge(state: tabDrag, model: model, contentBounds: model.isUtilityTabSelected ? .zero : contentBounds) }
             .background { TabHoverWindowBridge(state: tabHover) }
+            .overlay(alignment: .top) {
+                if garlandEnabled && customizesNewTab && !showsTabOverview && !model.tabsPresented &&
+                    !model.welcomePresented && !model.preparingWelcome {
+                    WinterGarland(animated: appearance.interfaceAnimations && !reduceMotion)
+                        .frame(height: 86)
+                        .padding(.top, headerHeight)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlayPreferenceValue(SnowEdges.self) { anchors in
+                if snowEnabled && !model.isPrivate && !showsTabOverview && !model.tabsPresented &&
+                    !model.welcomePresented && (customizesNewTab || headerHeight > 0) {
+                    GeometryReader { proxy in
+                        let w = searchWidth(in: geometry.size)
+                        let search = CGRect(x: (geometry.size.width - w) / 2 + contentShift + 21,
+                                            y: searchCenterY(in: geometry.size) - 32, width: w - 42, height: 64)
+                        let edges = WinterSnow.surfaces(anchors, in: proxy, search: customizesNewTab ? search : nil)
+                        WinterSnow(edges: edges,
+                                   animated: appearance.interfaceAnimations && !reduceMotion)
+                            .frame(width: proxy.size.width, height: customizesNewTab ? proxy.size.height : headerHeight)
+                            .clipped()
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .overlay { TabHoverLayer(state: tabHover, model: model, palette: palette) }
             .overlay(alignment: .topTrailing) {
                 if !model.isUtilityTabSelected && !model.searchExpanded && model.panel == nil {
@@ -1177,7 +1207,7 @@ struct BrowserRootView: View {
         let palette = chromePalette
         return GeometryReader { _ in
             HStack(spacing: model.isPrivate ? 4 : 6) {
-                if showsNavigation && appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette) }
+                if showsNavigation && appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette).anchorPreference(key: SnowEdges.self, value: .bounds) { ["navigation": $0] } }
                 if showsSpacesButton { headerToolbarItem(.spaces, palette: palette) }
                 Spacer(minLength: showsToolbarAddress ? 106 : nil)
                     .background {
@@ -1202,7 +1232,7 @@ struct BrowserRootView: View {
                 if let updateControl {
                     ToolbarUpdateButton(control: updateControl, palette: palette, reduceMotion: reduceMotion)
                 }
-                if showsToolbarActions { headerToolbarItem(.actions, palette: palette) }
+                if showsToolbarActions { headerToolbarItem(.actions, palette: palette).anchorPreference(key: SnowEdges.self, value: .bounds) { ["actions": $0] } }
             }
             .padding(.leading, 112)
             .padding(.trailing, 24)

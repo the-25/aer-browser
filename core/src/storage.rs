@@ -178,6 +178,10 @@ enum TabLayout { Top, Left, Right, Icons }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum WinterWallpaper { PolarNight, SatinRibbon, Pearl }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AppearanceOptions {
     tab_layout: TabLayout,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +249,8 @@ struct AppearanceOptions {
     home_colors: HomeBackgroundColors,
     #[serde(default, rename = "homeWallpaperID", skip_serializing_if = "Option::is_none")]
     home_wallpaper_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    winter_wallpaper: Option<WinterWallpaper>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     home_photo_sidebar_liquid_glass: bool,
     #[serde(default, skip_serializing_if = "is_default")]

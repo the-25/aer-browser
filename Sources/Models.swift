@@ -409,6 +409,7 @@ struct BrowserAppearance: Codable, Equatable {
     var downloadButtonVisibility: DownloadButtonVisibility = .always
     var downloadsPresentation: DownloadsPresentation = .panel
     var homeColors = HomeBackgroundColors()
+    var winterWallpaper: String?
     var homeWallpaperID: UUID?
     var homePhotoSidebarLiquidGlass = false
     var passwordOptions = PasswordOptions()
@@ -433,7 +434,7 @@ struct BrowserAppearance: Codable, Equatable {
         case defaultPageZoom
         case tabSleepInterval, tabSleepExceptions, dimSleepingTabs, tabAutoCloseInterval
         case downloadButtonVisibility, tabDensity, showTabNumbers, hiddenHomeItems, shortcutOverrides
-        case showActiveTabDomain, showPinnedUnreadCount, showSpaceButtons, downloadsPresentation, homeColors, homeWallpaperID, homePhotoSidebarLiquidGlass
+        case showActiveTabDomain, showPinnedUnreadCount, showSpaceButtons, downloadsPresentation, homeColors, winterWallpaper, homeWallpaperID, homePhotoSidebarLiquidGlass
         case passwordOptions
     }
 
@@ -484,6 +485,7 @@ struct BrowserAppearance: Codable, Equatable {
         guard homeColors.hasValidColors else {
             throw DecodingError.dataCorruptedError(forKey: .homeColors, in: values, debugDescription: "Expected 24-bit RGB colors.")
         }
+        winterWallpaper = try values.decodeIfPresent(String.self, forKey: .winterWallpaper)
         homeWallpaperID = try values.decodeIfPresent(UUID.self, forKey: .homeWallpaperID)
         homePhotoSidebarLiquidGlass = try values.decodeIfPresent(Bool.self, forKey: .homePhotoSidebarLiquidGlass) ?? false
         passwordOptions = try values.decodeIfPresent(PasswordOptions.self, forKey: .passwordOptions) ?? PasswordOptions()

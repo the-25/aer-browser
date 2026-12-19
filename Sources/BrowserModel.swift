@@ -2604,8 +2604,7 @@ import WebKit
         }
         commitHomeColors()
         var next = preferences
-        next.homeBackground = HomeBackground.custom.rawValue
-        next.appearance.homeColors.mode = .preset
+        HomeBackground.custom.select(in: &next)
         next.appearance.homeWallpaperID = id
         updatePreferences(next)
         refreshHomeWallpaper()
