@@ -57,7 +57,6 @@ struct UpdateManifest: Decodable, Sendable {
 
 struct UpdateCheck {
     private static let defaultManifestURL = "https://aer-browser.pages.dev/version.json"
-    private static let lastCheckKey = "AerLastAutomaticUpdateCheck"
     static let releasePage = URL(string: "https://aer-browser.pages.dev/releases.html")
 
     let currentVersion: String
@@ -70,15 +69,6 @@ struct UpdateCheck {
     var allowsLoopbackHTTP: Bool {
         guard let override = manifestURLOverride, let url = URL(string: override) else { return false }
         return Self.isLoopback(url)
-    }
-
-    static func beginAutomaticCheck(defaults: UserDefaults, now: Date = Date()) -> Bool {
-        if let last = defaults.object(forKey: lastCheckKey) as? Date,
-           now.timeIntervalSince(last) < 24 * 60 * 60 {
-            return false
-        }
-        defaults.set(now, forKey: lastCheckKey)
-        return true
     }
 
     static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult? {

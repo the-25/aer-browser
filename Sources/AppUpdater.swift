@@ -17,7 +17,6 @@ import AppKit
                restart: @escaping @MainActor () -> Void) {
         guard !isBusy, let identifier = Bundle.main.bundleIdentifier,
               let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }
-        if request == .automatic && !UpdateCheck.beginAutomaticCheck(defaults: .standard) { return }
         let check = UpdateCheck(currentVersion: version)
         let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
         operation = Task { [weak window] in
@@ -31,6 +30,8 @@ import AppKit
                     manifest = try await check.latestVersion()
                     try Task.checkCancellation()
                     availableUpdate = manifest
+                    // Launch only updates the toolbar. The menu still offers an explicit confirmation.
+                    if request == .automatic { return }
                 }
                 try Task.checkCancellation()
                 guard let window, window.isVisible else { return }

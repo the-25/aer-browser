@@ -6,8 +6,7 @@ import Foundation
             try checkVersions()
             try checkManifest()
             try checkImage()
-            try checkAutomaticSchedule()
-            print("PASS: Update versions, manifest, compatibility, DMG size and SHA-256, 24-hour schedule")
+            print("PASS: Update versions, manifest, compatibility, DMG size and SHA-256")
         } catch {
             reportTestFailure(error)
         }
@@ -50,18 +49,6 @@ import Foundation
         try requireRejection(.imageChecksum) {
             try manifest(sha256: String(repeating: "0", count: 64)).validateImage(at: image)
         }
-    }
-
-    private static func checkAutomaticSchedule() throws {
-        let suite = "aer.update-test.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else {
-            throw TestFailure(description: "Could not create update test defaults")
-        }
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let start = Date(timeIntervalSince1970: 1_700_000_000)
-        try require(UpdateCheck.beginAutomaticCheck(defaults: defaults, now: start))
-        try require(!UpdateCheck.beginAutomaticCheck(defaults: defaults, now: start.addingTimeInterval(86_399)))
-        try require(UpdateCheck.beginAutomaticCheck(defaults: defaults, now: start.addingTimeInterval(86_400)))
     }
 
     private static let checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
