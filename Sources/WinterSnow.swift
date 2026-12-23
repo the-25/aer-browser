@@ -116,6 +116,7 @@ struct WinterSnow: NSViewRepresentable {
     }
 
     let edges: [String: CGRect]
+    let enabled: Bool
     let animated: Bool
     func makeNSView(context: Context) -> SnowView {
         let view = SnowView()
@@ -123,7 +124,7 @@ struct WinterSnow: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: SnowView, context: Context) {
-        view.configure(edges, animated)
+        view.configure(edges, animated, enabled: enabled)
     }
 }
 
@@ -148,6 +149,8 @@ final class SnowView: NSView {
     private let ice = NSColor(srgbRed: 0.39, green: 0.68, blue: 0.91, alpha: 0.55).cgColor
     private var timer: Timer?
     private var animated = false
+    private var enabled: Bool?
+    private var cleanup: Task<Void, Never>?
     private var pointer: CGPoint?
     private var play = SnowPlay()
     private var toys: [(part: Int, facing: Int, art: CALayer)] = []
@@ -160,8 +163,32 @@ final class SnowView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func configure(_ edges: [String: CGRect], _ animate: Bool) {
-        guard animate != animated || edges != banks.mapValues({ $0.edge }) else { return }
+    func configure(_ edges: [String: CGRect], _ animate: Bool, enabled: Bool) {
+        let changed = self.enabled != enabled
+        let entering = self.enabled == false && enabled && animate
+        guard changed || animate != animated || (enabled && edges != banks.mapValues({ $0.edge })) else { return }
+        self.enabled = enabled
+        cleanup?.cancel()
+        cleanup = nil
+        if !enabled {
+            animated = animate
+            updateTimer()
+            visitor.clear()
+            if animate && changed && !banks.isEmpty {
+                sweepAway()
+                cleanup = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(560)) } catch { return }
+                    self?.clearSnow()
+                }
+            } else {
+                clearSnow()
+            }
+            return
+        }
+        if entering && !banks.isEmpty { clearSnow() }
+        if changed || !animate {
+            for item in snowLayers { item.removeAnimation(forKey: "winter") }
+        }
         let resizing = banks["floor"]?.edge != edges["floor"]
         if resizing || !animate { visitor.clear() }
         if edges["floor"] == nil && edges["search"] == nil { play = SnowPlay(); garlandHits = 0 }
@@ -184,7 +211,97 @@ final class SnowView: NSView {
         dirty = Set(keys)
         animated = animate
         updateTimer()
+        if entering { fillSky() }
         render()
+        if entering { fallIn() }
+    }
+
+    private var snowLayers: [CALayer] {
+        particles + Array(surfaces.values) + toys.map { $0.art }
+    }
+
+    private func clearSnow() {
+        for item in snowLayers { item.removeFromSuperlayer() }
+        particles.removeAll()
+        flakes.removeAll()
+        toys.removeAll()
+        surfaces.removeAll()
+        banks.removeAll()
+        contacts.removeAll()
+        keys.removeAll()
+        dirty.removeAll()
+        play = SnowPlay()
+        garlandHits = 0
+    }
+
+    // Core Animation keeps running while Settings owns keyboard focus and physics is paused.
+    private func fallIn() {
+        for dot in particles {
+            let depth = dot.position.y / max(1, bounds.height)
+            let fall = CABasicAnimation(keyPath: "position.y")
+            fall.isAdditive = true
+            fall.fromValue = -dot.position.y - 6
+            fall.toValue = 0
+            fall.duration = 0.45 + 0.85 * depth + Double.random(in: 0...0.22)
+            fall.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.5, 0.36, 1)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = dot.opacity
+            fade.duration = 0.32
+            let group = CAAnimationGroup()
+            group.animations = [fall, fade]
+            group.duration = fall.duration
+            dot.add(group, forKey: "winter")
+        }
+        for (key, surface) in surfaces {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.beginTime = CACurrentMediaTime() + (key == "floor" ? 0.66 : key == "search" ? 0.3 : 0)
+            fade.fillMode = .backwards
+            fade.duration = 0.45
+            surface.add(fade, forKey: "winter")
+        }
+    }
+
+    private func sweepAway() {
+        // Lift a little powder from the ledges before the packed snow fades.
+        for bank in banks.values {
+            for i in stride(from: 0, to: bank.depth.count, by: 6) where bank.height(i) > 1 && flakes.count < 240 {
+                let point = CGPoint(x: bank.edge.minX + CGFloat(i) * bank.step, y: bank.base[i] - bank.height(i))
+                flakes.append(Flake(point: point, speed: 0, radius: .random(in: 1...2.6), source: "powder"))
+            }
+        }
+        render()
+        for item in snowLayers {
+            let visible = item.presentation() ?? item
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = visible.opacity
+            fade.toValue = 0
+            fade.duration = 0.22
+            fade.fillMode = .forwards
+            let group = CAAnimationGroup()
+            group.animations = [fade]
+            group.duration = 0.22
+            if !(item is CAShapeLayer) {
+                let start = visible.position
+                let side: CGFloat = start.x < bounds.midX ? -1 : 1
+                let end = CGPoint(x: side < 0 ? -50 : bounds.width + 50, y: start.y + .random(in: -90...75))
+                let path = CGMutablePath()
+                path.move(to: start)
+                path.addQuadCurve(to: end, control: CGPoint(x: start.x + side * 55, y: start.y - .random(in: 22...150)))
+                let gust = CAKeyframeAnimation(keyPath: "position")
+                gust.path = path
+                gust.duration = .random(in: 0.36...0.52)
+                gust.timingFunction = CAMediaTimingFunction(controlPoints: 0.26, 0, 0.55, 1)
+                fade.beginTime = gust.duration - fade.duration
+                group.animations = [gust, fade]
+                group.duration = gust.duration
+            }
+            group.isRemovedOnCompletion = false
+            group.fillMode = .forwards
+            item.add(group, forKey: "winter")
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -219,7 +336,7 @@ final class SnowView: NSView {
 
     @objc private func updateTimer() {
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-        guard animated, let window, window.isKeyWindow, window.occlusionState.contains(.visible) else {
+        guard enabled == true, animated, let window, window.isKeyWindow, window.occlusionState.contains(.visible) else {
             timer?.invalidate()
             timer = nil
             if play.held { play.release(time: .infinity) }
@@ -249,6 +366,20 @@ final class SnowView: NSView {
         clock.tolerance = 0.001
         RunLoop.main.add(clock, forMode: .common)
         timer = clock
+    }
+
+    private func fillSky() {
+        let initial = flakes.isEmpty
+        let count = min(135, Int(bounds.width * bounds.height / 7600))
+        if flakes.count > count + 12 && !flakes.contains(where: { $0.source != nil }) {
+            flakes.removeFirst(flakes.count - count)
+        }
+        while flakes.count < count {
+            let size = CGFloat.random(in: 0.9...3.1)
+            flakes.append(Flake(point: CGPoint(x: CGFloat.random(in: 0...bounds.width),
+                                              y: initial ? CGFloat.random(in: 0...bounds.height) : 0),
+                                speed: 0.55 + size * 0.46, radius: size))
+        }
     }
 
     private func tick() {
@@ -295,7 +426,6 @@ final class SnowView: NSView {
             }
         }
         let mouse = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let initial = flakes.isEmpty
         if !play.held, mouse != pointer, let previous = pointer {
             let gust = min(3, max(-3, (mouse.x-previous.x) / max(1, dt*220)))
             for key in keys {
@@ -309,16 +439,7 @@ final class SnowView: NSView {
             }
         }
         pointer = mouse
-        let count = min(135, Int(bounds.width * bounds.height / 7600))
-        if flakes.count > count + 12 && !flakes.contains(where: { $0.source != nil }) {
-            flakes.removeFirst(flakes.count - count)
-        }
-        while flakes.count < count {
-            let size = CGFloat.random(in: 0.9...3.1)
-            flakes.append(Flake(point: CGPoint(x: CGFloat.random(in: 0...bounds.width),
-                                              y: initial ? CGFloat.random(in: 0...bounds.height) : 0),
-                                speed: 0.55 + size * 0.46, radius: size))
-        }
+        fillSky()
         for i in flakes.indices {
             var f = flakes[i]
             let oldY = f.point.y

@@ -35,6 +35,7 @@ import Darwin
                     } else {
                         try verifySettingsSearchIndex()
                         try verifySnowBanks()
+                        try await verifySnowTransitions()
                         try verifySnowPlay()
                         try verifyGarland()
                         #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
@@ -152,6 +153,35 @@ import Darwin
         try require(preference.scope(in: defaults) == .disabled, "Invalid values should not discard an opt-out")
     }
     #endif
+
+    @MainActor private static func verifySnowTransitions() async throws {
+        let view = SnowView(frame: CGRect(x: 0, y: 0, width: 640, height: 400))
+        view.wantsLayer = true
+        let edges = ["floor": CGRect(x: 0, y: 400, width: 640, height: 1)]
+        view.configure(edges, true, enabled: false)
+        view.configure(edges, true, enabled: true)
+        guard let dot = view.layer?.sublayers?.first(where: { !($0 is CAShapeLayer) }),
+              let arrival = dot.animation(forKey: "winter") as? CAAnimationGroup,
+              let drop = arrival.animations?.first as? CABasicAnimation,
+              let offset = drop.fromValue as? CGFloat else {
+            throw TestFailure(description: "Snow must animate even while Settings has focus")
+        }
+        try require(drop.isAdditive && dot.position.y + offset < 0, "Snow enters from above the viewport")
+        view.configure(edges, true, enabled: false)
+        let gust = (dot.animation(forKey: "winter") as? CAAnimationGroup)?.animations?.first as? CAKeyframeAnimation
+        try require(gust?.path.map { !view.bounds.contains($0.currentPoint) } == true, "Gust carries flakes off screen")
+        view.configure(edges, true, enabled: true)
+        try await Task.sleep(for: .milliseconds(620))
+        try require(view.layer?.sublayers?.isEmpty == false, "A cancelled exit cannot remove new snow")
+        view.configure(edges, true, enabled: false)
+        try await Task.sleep(for: .milliseconds(620))
+        try require(view.layer?.sublayers?.isEmpty != false, "Finished exit releases the snow layers")
+        view.configure(edges, false, enabled: true)
+        try require(view.layer?.sublayers?.first?.animation(forKey: "winter") == nil, "Respect reduced motion")
+        view.configure(edges, false, enabled: false)
+        try require(view.layer?.sublayers?.isEmpty != false, "Reduced motion hides snow immediately")
+        print("PASS: snowfall entrance, gust, rapid toggles, cleanup and reduced motion")
+    }
 
     @MainActor private static func verifyGarland() throws {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 450, height: 86),

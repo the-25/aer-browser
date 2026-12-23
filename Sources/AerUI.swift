@@ -608,24 +608,34 @@ struct BrowserRootView: View {
             .background { TabDragWindowBridge(state: tabDrag, model: model, contentBounds: model.isUtilityTabSelected ? .zero : contentBounds) }
             .background { TabHoverWindowBridge(state: tabHover) }
             .overlay(alignment: .top) {
-                if garlandEnabled && customizesNewTab && !showsTabOverview && !model.tabsPresented &&
+                if customizesNewTab && !showsTabOverview && !model.tabsPresented &&
                     !model.welcomePresented && !model.preparingWelcome {
-                    WinterGarland(animated: appearance.interfaceAnimations && !reduceMotion)
+                    let motion = appearance.interfaceAnimations && !reduceMotion
+                    ZStack {
+                        Color.clear
+                        if garlandEnabled {
+                            WinterGarland(animated: motion)
+                                .transition(.offset(y: -86))
+                        }
+                    }
                         .frame(height: 86)
+                        .clipped()
+                        .animation(motion ? (garlandEnabled ? .spring(duration: 0.58, bounce: 0.22)
+                                                             : .easeIn(duration: 0.32)) : nil, value: garlandEnabled)
                         .padding(.top, headerHeight)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
             .overlayPreferenceValue(SnowEdges.self) { anchors in
-                if snowEnabled && !model.isPrivate && !showsTabOverview && !model.tabsPresented &&
+                if !model.isPrivate && !showsTabOverview && !model.tabsPresented &&
                     !model.welcomePresented && (customizesNewTab || headerHeight > 0) {
                     GeometryReader { proxy in
                         let w = searchWidth(in: geometry.size)
                         let search = CGRect(x: (geometry.size.width - w) / 2 + contentShift + 21,
                                             y: searchCenterY(in: geometry.size) - 32, width: w - 42, height: 64)
                         let edges = WinterSnow.surfaces(anchors, in: proxy, search: customizesNewTab ? search : nil)
-                        WinterSnow(edges: edges,
+                        WinterSnow(edges: edges, enabled: snowEnabled,
                                    animated: appearance.interfaceAnimations && !reduceMotion)
                             .frame(width: proxy.size.width, height: customizesNewTab ? proxy.size.height : headerHeight)
                             .clipped()
