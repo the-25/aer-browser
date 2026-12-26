@@ -61,7 +61,7 @@ function playDemoClips() {
   const video = $('#demo-clip');
   const controls = $('.demo-clips');
   const buttons = [...controls.querySelectorAll('button')];
-  const mediaVersion = '?v=3';
+  const mediaVersion = '?v=4';
   let current = 0;
   let inView = false;
   let failed = false;
