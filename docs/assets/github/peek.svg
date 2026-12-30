@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 110" width="960" height="110">
+  <title>Back to the top</title>
+  <defs>
+    <linearGradient id="feathers" x1="65%" y1="0%" x2="35%" y2="100%">
+      <stop stop-color="#ffcbe6"/>
+      <stop offset=".27" stop-color="#fff1d7"/>
+      <stop offset=".54" stop-color="#aff4e9"/>
+      <stop offset=".8" stop-color="#acc8ff"/>
+      <stop offset="1" stop-color="#8c8cf4"/>
+    </linearGradient>
+    <linearGradient id="trail" gradientUnits="userSpaceOnUse" x1="0" x2="960">
+      <stop stop-color="#8c8cf4" stop-opacity="0"/>
+      <stop offset=".47" stop-color="#92b6ff"/>
+      <stop offset=".78" stop-color="#90e3db"/>
+      <stop offset="1" stop-color="#f3afd6"/>
+    </linearGradient>
+    <radialGradient id="pearl" cx=".36" cy=".27" r=".76">
+      <stop stop-color="#fffcf5"/>
+      <stop offset=".65" stop-color="#ffcde7"/>
+      <stop offset="1" stop-color="#e0a9eb"/>
+    </radialGradient>
+  </defs>
+  <path fill="none" stroke="url(#trail)" stroke-width="2" d="M0 109H960"/>
+  <path fill="url(#feathers)" d="M667 110C723 97 727 49 786 36C827 26 857 47 872 72L909 82Q913 84 908 85L855 99Q851 100 852 102L861 110Z"/>
+  <rect x="820" y="56" width="19" height="34" rx="9.5" transform="rotate(-21 829 73)" fill="#141414"/>
+  <circle cx="885" cy="29" r="21" fill="url(#pearl)"/>
+  <path d="M885 38V20m-8 8 8-8 8 8" stroke="#282131" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

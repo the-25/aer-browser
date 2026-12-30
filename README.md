@@ -1,14 +1,14 @@
-<p align="center">
-  <a href="https://aer.beauty/"><img src="site/media/aer.svg" width="84" alt="aer."></a>
+<p align="center"><a name="aer-top"></a>
+  <a href="https://aer.beauty/"><img src="site/media/aer.svg" width="72" alt="aer."></a>
 </p>
 
 <h1 align="center">A breath of fresh aer.</h1>
 
-<p align="center">A free, open-source browser for Mac. Built with Swift and WebKit.</p>
+<p align="center">A native, open-source browser for Mac.</p>
 
 <p align="center">
   <strong><a href="https://github.com/the-25/aer-browser/releases/latest">Download for Mac</a></strong>
-  &nbsp; · &nbsp; <a href="https://aer.beauty/">Website</a>
+  &nbsp; · &nbsp; <a href="https://aer.beauty/">aer.beauty</a>
   &nbsp; · &nbsp; <a href="https://aer.beauty/releases">Updates</a>
 </p>
 
@@ -19,40 +19,31 @@
   </picture>
 </p>
 
-## Install
+<p align="center"><sub>Apple silicon · macOS 14+ · Free beta</sub></p>
 
-The beta runs on **Apple silicon Macs with macOS 14 or later**. Download the DMG from the [latest release](https://github.com/the-25/aer-browser/releases/latest), verify its checksum, then drag aer. into Applications.
+Keep tabs on top or along either side. Group them into Spaces, open two pages in Split View and choose your own wallpaper.
 
-Apple hasn’t notarized the beta yet. If macOS blocks the first launch, follow the [installation guide](https://aer.beauty/install).
+**First launch** · Apple hasn’t notarized this beta yet. [Verify and install aer.](https://aer.beauty/install)
 
-## Browsing with aer.
+## Requirements and build
 
-- **Tabs** — Keep them on top or move them to either side. Pinch to see all your tabs at once.
-- **Spaces** — Switch between sets of open and pinned tabs for different projects.
-- **Split View** — Open two pages side by side and drag the divider to resize them.
-- **New Tab** — Pick a wallpaper or bring your own. Search tabs, bookmarks and history from one field.
-
-[Explore the interactive demo](https://aer.beauty/#tour) · [Русское руководство](docs/guide.ru.md)
+Install Xcode and stable Rust on an Apple silicon Mac running macOS 14 or later. Run `bash scripts/build.sh` from the repository root to build `build/aer.app`.
 
 <details>
 <summary>Privacy and beta limitations</summary>
 
-History, bookmarks and settings stay on your Mac. WebKit manages site data, and macOS Keychain stores saved passwords. Private windows use a separate temporary session. Built-in content blocking supports per-site exceptions.
+History and bookmarks stay on your Mac. WebKit manages site data. Saved passwords go in Keychain. There’s no account, telemetry or cloud sync.
 
-There’s no account, telemetry or cloud sync. Passkeys are unavailable. Selected Chrome Web Store extensions work on macOS 15.4 or later.
-
-[Privacy policy](https://aer.beauty/privacy)
+Passkeys are unavailable. Selected Chrome Web Store extensions work on macOS 15.4 or later. [Privacy policy](https://aer.beauty/privacy)
 
 </details>
 
-## Requirements and build
+<p align="center">
+  <a href="docs/guide.ru.md">Русское руководство</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="LICENSE">MIT License</a> ·
+  <a href="THIRD_PARTY_NOTICES.md">Notices</a>
+</p>
 
-On an Apple silicon Mac running macOS 14 or later, install Xcode and stable Rust. From the repository root, run
-
-```sh
-bash scripts/build.sh
-```
-
-The build is saved to `build/aer.app`. SwiftUI and AppKit provide the interface. The Rust core handles SQLite storage through a C ABI.
-
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+<a href="#aer-top"><img src="docs/assets/github/peek.svg" width="100%" alt="Back to the top"></a>
