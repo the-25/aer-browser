@@ -2,24 +2,41 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#fafaf8">
-<meta name="description" content="Install aer. on an Apple Silicon Mac with macOS 14 or later.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Install the beta — aer.</title>
-<link rel="canonical" href="https://aer-browser.pages.dev/install">
+<meta name="description" content="Install and verify aer. on a Mac with Apple silicon and macOS 14 or later.">
+<link rel="canonical" href="https://aer.beauty/install">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://aer.beauty/install">
+<meta property="og:title" content="Install the beta — aer.">
+<meta property="og:description" content="Install and verify aer. on a Mac with Apple silicon and macOS 14 or later.">
+<meta property="og:image" content="https://aer.beauty/media/og.png?v=bird-1">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="32x32" href="media/favicon-32.png?v=bird-1">
 <link rel="icon" type="image/svg+xml" href="media/aer.svg?v=bird-1">
-<link rel="stylesheet" href="landing.css?v=11">
+<link rel="apple-touch-icon" sizes="180x180" href="media/apple-touch-icon.png?v=bird-1">
+<link rel="stylesheet" href="/landing.css?v=motion-1">
+<script defer src="/landing.js?v=motion-1"></script>
 </head>
-<body>
-<main class="info-page">
-  <header class="install-top">
+<body id="home"><div class="page">
+<header class="wrap">
+<a href="/#home" class="brand" aria-label="aer home">aer.</a>
+<nav aria-label="Main"><a href="/#tour">Browser</a><a href="/#glass">aer Island</a><a href="/releases">Updates</a><a href="/#faq">FAQ</a></nav>
+<div class="tools"><a href="https://github.com/the-25/aer-browser">GitHub <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M3 3h10v10"/></svg></a>
+<button id="theme" aria-label="Dark mode" aria-pressed="false" title="Toggle light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" stroke="none" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
+</header>
+<noscript><p class="wrap"><a class="pill" href="/download/aer-1.3.4.dmg" download>Download beta 1.3.4</a> · <a href="/install">Installation guide</a></p></noscript>
+<main class="wrap guide">
+  <div class="install-top">
     <a href="./">Back to aer.</a>
     <nav class="lang-switch" aria-label="Language" hidden>
       <button type="button" data-lang="en" aria-pressed="true" lang="en">EN</button>
       <span aria-hidden="true">·</span>
       <button type="button" data-lang="ru" aria-pressed="false" lang="ru">RU</button>
     </nav>
-  </header>
+  </div>
   <h1>Install the beta</h1>
   <p>Beta 1.3.4 · Apple Silicon · macOS 14+ · 40.1 MB</p>
   <div data-lang-block="en" lang="en">
@@ -28,6 +45,7 @@
     <p>Open the <strong>Apple menu → About This Mac</strong>. The <strong>Chip</strong> field should show an Apple M-series chip, such as Apple M1 or M2. Check that the macOS version is 14 or later.</p>
     <ol>
       <li>Download the <a href="/download/aer-1.3.4.dmg" download>DMG</a>.</li>
+      <li>In Terminal, run the command below and compare the result with <a href="/download/aer-1.3.4.dmg.sha256" download>SHA-256</a>. If they differ, stop and discard the DMG.<code>shasum -a 256 ~/Downloads/aer-1.3.4.dmg</code></li>
       <li>Open the DMG in Finder and drag <strong>aer.app</strong> into <strong>Applications</strong>.</li>
     </ol>
 
@@ -41,16 +59,12 @@
       <li>Confirm only if you trust the download. Enter your Mac login password when prompted. If the dialog asks for administrator credentials, use an administrator account.</li>
       <li>Confirm opening <strong>aer.app</strong> and follow the welcome screens. Importing browsing data is optional.</li>
     </ol>
-    <p>Before trying the fallback in <strong>Advanced (optional)</strong>, verify the DMG’s SHA-256. If aer. still won’t open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
+    <p>If aer. still won’t open, email <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
     <p lang="ru"><strong>На русской macOS:</strong> Системные настройки → Конфиденциальность и безопасность → Всё равно открыть.</p>
     <p>You may need to approve aer. again after each update while the beta is not notarized.</p>
     <p><a href="https://support.apple.com/en-gb/guide/mac-help/mh40617/mac">Apple’s guide to Open Anyway</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Build from source</a></p>
 
-    <details>
-      <summary>Advanced (optional)</summary>
-      <p>Use this only if the DMG’s SHA-256 matches <code>da54558605d5e986dc00960d8fb97a03a240ea11235bccb327e5d01a337ecece</code>.</p>
-      <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
-    </details>
+
   </div>
   <div data-lang-block="ru" lang="ru" hidden>
     <p>Бета-версия не прошла нотариальную проверку Apple, поэтому macOS может заблокировать первый запуск.</p>
@@ -58,6 +72,7 @@
     <p>Откройте меню Apple → <strong>Об этом Mac</strong>. В поле <strong>«Чип»</strong> должен быть указан чип Apple серии M, например M1 или M2. Проверьте также версию macOS: нужна 14 или новее.</p>
     <ol>
       <li>Скачайте <a href="/download/aer-1.3.4.dmg" download>образ DMG</a>.</li>
+      <li>Выполните команду в Терминале и сверьте результат с файлом <a href="/download/aer-1.3.4.dmg.sha256" download>SHA-256</a>. Если суммы различаются, удалите образ и не открывайте его.<code>shasum -a 256 ~/Downloads/aer-1.3.4.dmg</code></li>
       <li>Откройте образ в Finder и перетащите <strong>aer.app</strong> в папку <strong>«Программы»</strong>.</li>
     </ol>
 
@@ -71,17 +86,12 @@
       <li>Подтвердите действие, только если доверяете скачанному файлу. Если появится запрос, введите пароль для входа на Mac. Если система запросит данные администратора, используйте учётную запись администратора.</li>
       <li>Подтвердите открытие <strong>aer.app</strong> и следуйте подсказкам на экране. Импорт данных из другого браузера можно пропустить.</li>
     </ol>
-    <p>Перед тем как использовать способ из раздела <strong>«Дополнительно»</strong>, проверьте контрольную сумму SHA-256 образа DMG. Если приложение по-прежнему не открывается, напишите на <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
+    <p>Если приложение по-прежнему не открывается, напишите на <a href="mailto:aer.browser@gmail.com">aer.browser@gmail.com</a>.</p>
     <p>Пока бета-версия не прошла нотариальную проверку Apple, после каждого обновления macOS может снова попросить разрешение на запуск aer.</p>
     <p><a href="https://support.apple.com/ru-ru/guide/mac-help/mh40617/mac">Инструкция Apple по открытию заблокированного приложения</a> · <a href="https://github.com/the-25/aer-browser#requirements-and-build">Сборка из исходного кода</a></p>
 
-    <details>
-      <summary>Дополнительно (необязательно)</summary>
-      <p>Сверьте SHA-256 образа DMG с <code>da54558605d5e986dc00960d8fb97a03a240ea11235bccb327e5d01a337ecece</code>. Если сумма совпала, откройте «Терминал» и выполните команду:</p>
-      <pre><code>xattr -dr com.apple.quarantine /Applications/aer.app</code></pre>
-    </details>
+
   </div>
-</main>
 <script>
   const picker = document.querySelector('.lang-switch');
   const valid = value => value === 'en' || value === 'ru';
@@ -116,5 +126,40 @@
     if (button) selectLanguage(button.dataset.lang, true);
   });
 </script>
-</body>
-</html>
+</main></div><footer id="end">
+<div class="wrap columns">
+<nav><strong>Explore</strong><a href="/#tour">Inside aer</a><a href="/releases">Updates</a><a href="/#faq">Questions</a></nav>
+<nav><strong>Get aer.</strong><button class="get" aria-haspopup="dialog">Download</button><a href="/install">Installation</a><a href="https://github.com/the-25/aer-browser/releases">All releases</a></nav>
+<nav><strong>Follow</strong><a href="https://x.com/unlead166295">X ↗</a><a href="https://www.threads.com/@danya.maksimov_">Threads ↗</a><a href="https://github.com/the-25/aer-browser">GitHub ↗</a></nav>
+</div>
+<div class="wrap credit"><span>Made by 25</span><a href="mailto:aer.browser@gmail.com">Contact</a><a href="/privacy">Privacy</a></div>
+<div class="word-mask"><div class="word"><span aria-hidden="true">aer</span><a class="period" href="#home" aria-label="Back to top"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 34V6M7 19 20 6l13 13"/></svg></a></div></div>
+</footer>
+<dialog id="platform" aria-labelledby="choose">
+<button class="close" aria-label="Close">×</button>
+<svg class="crest" viewBox="74 43 177 147" aria-hidden="true"><linearGradient id="feather" x1="52%" y1="5%" x2="19%" y2="100%"><stop offset="0" stop-color="#ffd2e9"/><stop offset="0.25" stop-color="#fff2da"/><stop offset="0.5" stop-color="#bcf6eb"/><stop offset="0.75" stop-color="#afcaff"/><stop offset="1" stop-color="#797bec"/></linearGradient>
+<radialGradient id="pearl" cx="42%" cy="34%" r="66%"><stop stop-color="#fff"/><stop offset="1" stop-color="#ffbadf"/></radialGradient>
+<path fill="url(#feather)" d="M1 175 C39 156 52 89 108 76 C151 66 181 87 196 112 L233 122 Q237 124 232 125 L179 139 Q175 140 176 142 L186 147 C160 164 139 206 145 255 L128 255 C88 255 69 256 51 251 C27 245 11 229 5 205 Q2 193 1 175Z"/>
+<path d="M2 175 C39 156 52 89 108 76 C151 66 181 87 196 112 L233 122" stroke="#fff" stroke-width="2.5" fill="none"/>
+
+<g transform="rotate(-21 153 113)"><rect  x="144" y="96" width="19" height="34" rx="9.5" fill="#141414"/></g>
+<circle cx="209" cy="69" r="13" fill="url(#pearl)"/>
+</svg><h2 id="choose" tabindex="-1" autofocus>Get aer.</h2>
+<div class="platforms" role="group" aria-label="Platform"><button aria-pressed="true">Mac</button><button aria-pressed="false">Windows</button></div>
+<div class="systems">
+<div id="mac">
+<p>Beta 1.3.4 · 40.1 MB<br>Apple silicon · macOS 14 or later</p>
+<a class="pill" href="/download/aer-1.3.4.dmg" download>Download DMG</a>
+<div class="steps">
+<div><div class="illustration"><img src="media/aer.svg?v=bird-1" alt="">→<svg viewBox="0 0 80 66" aria-hidden="true"><path d="M1 8Q1 2 7 2H29L38 10H72Q79 10 79 16V57Q79 63 72 63H7Q1 63 1 57Z" fill="#56b8ee"/><rect x="1" y="15" width="78" height="48" rx="6" fill="#8cd6fc"/><path d="M31 51 45 26M37 26 51 51M26 44H55" stroke="#247ebc" stroke-width="4" stroke-linecap="round"/></svg></div>
+<h3>1. Move to Applications</h3><p>Verify the DMG, open it and drag aer into Applications.</p></div>
+<div><div class="illustration"><div class="notice"><img src="media/aer.svg?v=bird-1" alt="">“aer” Not Opened<span>Done</span></div></div>
+<h3>2. First launch</h3><p>Apple hasn’t notarized this beta. If macOS blocks it, check the <a href="/install">installation guide ↗</a>.</p></div>
+</div><details class="checksum"><summary>Verify the download</summary>Run this command in the folder containing the disk image and compare the result with the SHA-256 below.
+<code>shasum -a 256 aer-1.3.4.dmg</code>
+<code>da54558605d5e986dc00960d8fb97a03a240ea11235bccb327e5d01a337ecece</code><a href="/download/aer-1.3.4.dmg.sha256" download>Download SHA-256</a></details></div>
+<div id="windows" inert><div class="mystery">?</div><h3>Windows?</h3><p>For now, aer is only available on Mac.<br>There’s no Windows build or release date.</p><a href="/releases">See updates →</a></div>
+</div>
+
+</dialog>
+</body></html>
