@@ -19,8 +19,9 @@ struct AerToolbarMenu: NSViewRepresentable {
     var savedTabSets: ((NSWindow) -> Void)? = nil
     var newPrivateWindow: () -> Void = {}
     var isPrivate = false
-    var shortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)]?
+    var shortcuts: [String: AerKeyBinding]?
     var animatesFeedback = true
+    var showPanel: (NSMenu) -> Void = { _ in }
     var controlWidth: CGFloat = 32
 
     func makeNSView(context: Context) -> AerToolbarMenuButton {
@@ -30,7 +31,7 @@ struct AerToolbarMenu: NSViewRepresentable {
     }
 
     func updateNSView(_ button: AerToolbarMenuButton, context: Context) {
-        // Keep the NSMenu and its items alive during AppKit's tracking loop.
+        button.showPanel = showPanel
         button.history = history
         button.settings = settings
         button.downloads = downloads
@@ -69,13 +70,15 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     var savedTabSets: ((NSWindow) -> Void)?
     var newPrivateWindow: () -> Void = {}
     var isPrivate = false
-    var shortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)]?
+    var shortcuts: [String: AerKeyBinding]?
 
+    var showPanel: (NSMenu) -> Void = { _ in }
     private var isPresenting = false
     private var isMenuTracking = false
     private var hoverArea: NSTrackingArea?
     private var hovered = false
     private var animatesFeedback = true
+    private let mark = CAShapeLayer()
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
@@ -86,10 +89,15 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         target = self
         action = #selector(openFromButton(_:))
         title = ""
-        image = Self.menuImage()
         wantsLayer = true
         layer?.cornerRadius = 16
         layer?.cornerCurve = .continuous
+        mark.name = "aer-menu-mark"
+        mark.bounds = CGRect(x: 0, y: 0, width: 19, height: 19)
+        mark.fillRule = .evenOdd
+        mark.path = AerIcon.menuMark(in: mark.bounds).cgPath
+        layer?.addSublayer(mark)
+
         setAccessibilityLabel(AerText.menu)
         toolTip = AerText.menu
 
@@ -98,38 +106,48 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         menu.delegate = self
         let historyItem = NSMenuItem(title: AerText.history, action: #selector(openHistory(_:)), keyEquivalent: "")
         historyItem.target = self
+        historyItem.representedObject = "clock"
         menu.addItem(historyItem)
         let downloadsItem = NSMenuItem(title: AerL10n.string("Downloads"), action: #selector(openDownloads(_:)), keyEquivalent: "")
         downloadsItem.target = self
+        downloadsItem.representedObject = "arrow.down.circle"
         menu.addItem(downloadsItem)
         let reopenItem = NSMenuItem(title: AerL10n.string("Reopen Closed Tab"), action: #selector(reopenTab(_:)), keyEquivalent: "")
         reopenItem.target = self
         reopenItem.isEnabled = false
+        menu.addItem(.separator())
+        reopenItem.representedObject = "arrow.uturn.backward"
         menu.addItem(reopenItem)
         let savedTabSetsItem = NSMenuItem(title: AerL10n.string("Saved Tab Sets…"), action: #selector(openSavedTabSets(_:)), keyEquivalent: "")
         savedTabSetsItem.target = self
         savedTabSetsItem.isHidden = true
         savedTabSetsItem.isEnabled = false
+        savedTabSetsItem.representedObject = "square.stack"
         menu.addItem(savedTabSetsItem)
         let spaceItem = NSMenuItem(title: AerL10n.string("Create Space…"), action: #selector(openSpaceCreator(_:)), keyEquivalent: "")
         spaceItem.target = self
+        spaceItem.representedObject = "plus.square.dashed"
         menu.addItem(spaceItem)
         let siteInfoItem = NSMenuItem(title: AerL10n.string("Site information"), action: #selector(openSiteInformation(_:)), keyEquivalent: "")
         siteInfoItem.target = self
         siteInfoItem.isHidden = true
+        menu.addItem(.separator())
+        siteInfoItem.representedObject = "info.circle"
         menu.addItem(siteInfoItem)
         let clearDataItem = NSMenuItem(title: AerL10n.string("Clear website data…"), action: #selector(clearSiteData(_:)), keyEquivalent: "")
         clearDataItem.target = self
         clearDataItem.isHidden = true
+        clearDataItem.representedObject = "trash"
         menu.addItem(clearDataItem)
         menu.addItem(.separator())
         let settingsItem = NSMenuItem(title: AerText.settings, action: #selector(openSettings(_:)), keyEquivalent: "")
         settingsItem.target = self
+        settingsItem.representedObject = "gearshape"
         menu.addItem(settingsItem)
-        menu.addItem(.separator())
         let privateItem = NSMenuItem(title: AerText.newPrivateWindow, action: #selector(openPrivateWindow(_:)), keyEquivalent: "n")
         privateItem.keyEquivalentModifierMask = [.command, .shift]
         privateItem.target = self
+        privateItem.representedObject = "eyeglasses"
         menu.addItem(privateItem)
         self.menu = menu
     }
@@ -143,6 +161,10 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         animatesFeedback = animates
         if contentTintColor != ink {
             contentTintColor = ink
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mark.fillColor = ink.cgColor
+            CATransaction.commit()
             updateHighlight(animated: false)
         }
     }
@@ -196,8 +218,6 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
 
     override func mouseDown(with event: NSEvent) {
         guard toolbarDockActionGate?() != false, window != nil, isEnabled, !isMenuTracking, !isPresenting else { return }
-        // Let the menu own the original press/release sequence. Starting a
-        // separate NSButton tracker first would wait for release to open it.
         highlight(true)
         defer { highlight(false) }
         performClick(self)
@@ -211,12 +231,13 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
         presentMenu()
     }
 
-    /// AppKit owns the blocking menu tracking loop, keyboard navigation,
-    /// dismissal, and item hit testing after the button is clicked.
+    // Keep AppKit command identities for shortcuts and dispatch. Both mouse
+    // buttons use the same in-window presentation.
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+    override func rightMouseDown(with event: NSEvent) { performClick(self) }
+
     func presentMenu() {
-        guard let menu else { return }
-        let origin = NSPoint(x: bounds.maxX - menu.size.width, y: bounds.minY - 4)
-        menu.popUp(positioning: nil, at: origin, in: self)
+        if let menu { showPanel(menu) }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -278,7 +299,8 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
             }
             if item.title != label { item.title = label }
             if let shortcutID, let shortcut = shortcuts?[shortcutID] {
-                item.keyEquivalent = shortcut.key
+                item.toolTip = shortcut.displayValue
+                item.keyEquivalent = shortcut.menuKey
                 item.keyEquivalentModifierMask = shortcut.modifiers
             }
         }
@@ -302,21 +324,103 @@ class AerToolbarMenuButton: NSButton, NSMenuDelegate {
     @objc private func clearSiteData(_ sender: NSMenuItem) { clearSiteData?() }
     @objc private func openPrivateWindow(_ sender: NSMenuItem) { newPrivateWindow() }
 
-    private static func menuImage() -> NSImage {
-        let image = NSImage(size: NSSize(width: 19, height: 19), flipped: false) { _ in
-            NSColor.black.setStroke()
-            let scale: CGFloat = 19 / 24
-            let path = NSBezierPath()
-            path.lineWidth = 1.65 * scale
-            path.lineCapStyle = .round
-            for y: CGFloat in [6.5, 12, 17.5] {
-                path.move(to: NSPoint(x: 5 * scale, y: y * scale))
-                path.line(to: NSPoint(x: 19 * scale, y: y * scale))
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mark.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        mark.setAffineTransform(CGAffineTransform(scaleX: 1, y: isFlipped ? 1 : -1))
+        CATransaction.commit()
+    }
+}
+
+@MainActor
+struct ToolbarCommandPanel: View {
+    let menu: NSMenu
+    let palette: AerPalette
+    let animates: Bool
+    let dismiss: () -> Void
+    @State private var selection: NSMenuItem?
+    @FocusState private var focused: Bool
+    @Namespace private var highlight
+
+    static func hasDivider(in menu: NSMenu, after previous: NSMenuItem, before next: NSMenuItem) -> Bool {
+        let start = menu.index(of: previous) + 1
+        let end = menu.index(of: next)
+        guard start > 0, start < end else { return false }
+        return menu.items[start..<end].contains { $0.isSeparatorItem && !$0.isHidden }
+    }
+
+    private var commands: [NSMenuItem] {
+        menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }
+    }
+
+    private func activate(_ item: NSMenuItem) {
+        guard item.isEnabled, !item.isHidden, let action = item.action, let target = item.target else { return }
+        dismiss()
+        NSApp.sendAction(action, to: target, from: item)
+    }
+
+    private func move(_ delta: Int) {
+        let enabled = commands.filter(\.isEnabled)
+        guard !enabled.isEmpty else { return }
+        let current = selection.flatMap { enabled.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
+        selection = enabled[(current + delta + enabled.count) % enabled.count]
+    }
+
+    var body: some View {
+        let rows = commands
+        VStack(spacing: 2) {
+            ForEach(rows, id: \.self) { item in
+                if let index = rows.firstIndex(of: item), index > 0,
+                   Self.hasDivider(in: menu, after: rows[index - 1], before: item) {
+                    Rectangle().fill(palette.rule.opacity(0.65)).frame(height: 1)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                }
+                Button { activate(item) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.representedObject as? String ?? "circle")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(selection === item ? palette.accent : palette.subtle)
+                            .frame(width: 18)
+                        Text(item.title).lineLimit(1).minimumScaleFactor(0.88)
+                        Spacer(minLength: 8)
+                        if let keys = item.toolTip {
+                            Text(keys).font(.system(size: 12)).foregroundStyle(palette.subtle)
+                        }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 10).frame(height: 34)
+                    .background {
+                        if selection === item {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.accent.opacity(0.13))
+                                .matchedGeometryEffect(id: "selection", in: highlight)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false)
+                .inspectTabsLayout("toolbar-command-" + (item.representedObject as? String ?? ""))
+                .disabled(!item.isEnabled).opacity(item.isEnabled ? 1 : 0.42)
+                .onHover { inside in
+                    if inside && item.isEnabled { selection = item }
+                    else if selection === item { selection = nil }
+                }
             }
-            path.stroke()
-            return true
         }
-        image.isTemplate = true
-        return image
+        .animation(animates ? .easeOut(duration: 0.12) : nil, value: selection)
+        .padding(7).frame(width: 294)
+        .focusable().focusEffectDisabled().focused($focused)
+        .onAppear { focused = true }
+        .onKeyPress(.downArrow) { move(1); return .handled }
+        .onKeyPress(.upArrow) { move(-1); return .handled }
+        .onKeyPress(.return) { if let selection { activate(selection) }; return .handled }
+        .onExitCommand(perform: dismiss)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if let button = rows.first?.target as? AerToolbarMenuButton,
+               note.object as? NSWindow === button.window { dismiss() }
+        }
     }
 }

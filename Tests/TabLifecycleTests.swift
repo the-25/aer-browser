@@ -50,6 +50,14 @@ import Darwin
                         "Fixture must capture a production WebPage attached through SplitPageHost")
         }
         var released: Bool { view == nil && page == nil && container == nil }
+
+        // Single tabs share a presentation surface during crossfades. A
+        // retained container is valid only if it actually hosts the live tab.
+        func releasedDocument(whileShowing active: References) -> Bool {
+            guard view == nil, page == nil, let current = active.view, current.window != nil else { return false }
+            guard let container else { return true }
+            return current.superview === container && container.subviews.compactMap { $0 as? WKWebView } == [current]
+        }
     }
 
     @MainActor private static func run(port: Int, privateMode: Bool) async throws {
@@ -69,7 +77,17 @@ import Darwin
         await model!.restore()
         model!.navigate(URL(string: base + "/a")!)
         let firstID = model!.activeID
-        window.contentView = NSHostingView(rootView: BrowserRootView(model: model!))
+        let suite = "aer.glass.fixture." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw TestFailure(description: "Missing test defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "softensToolbarEdge")
+        defaults.set(true, forKey: "previewSoftensToolbarEdge")
+        try require(!defaults.bool(forKey: TopGlass.enabledKey),
+                    "A regular build must honor the disabled edge from 1.3.4")
+        defaults.set(true, forKey: TopGlass.enabledKey)
+        try require(defaults.bool(forKey: "softensToolbarEdge"),
+                    "The changed preference must be visible after rollback to 1.3.4")
+        window.contentView = NSHostingView(rootView: BrowserRootView(model: model!).defaultAppStorage(defaults))
         window.makeKeyAndOrderFront(nil)
         try await ready(model!, id: firstID, window: window)
         let first = try references(model!, id: firstID)
@@ -83,6 +101,47 @@ import Darwin
         let secondDocument = try await prepare(second, marker: "second-document", scroll: 1666)
         try require(first.view != nil && first.page != nil,
                     "Inactive visited tabs retain their document until close or automatic sleep")
+
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            let original = model!.preferences
+            // Let the second tab's entrance finish before measuring the viewport.
+            try await waitForScroll(second, expected: 1666, stableFor: 0.5)
+            let size = second.view?.bounds.size
+            for (adaptive, strength, frosted) in [
+                (true, 100, false), (true, 100, true), (true, 100, false),
+                (false, 100, false), (true, 0, false), (true, 60, false)
+            ] {
+                var next = original
+                next.appearance.adaptiveGlass = adaptive
+                next.appearance.glassStrength = strength
+                next.appearance.frostedGlass = frosted
+                let styleChanged = model!.preferences.appearance.frostedGlass != frosted
+                model!.updatePreferences(next)
+                if styleChanged {
+                    // The reflection geometry alone is identical in both styles.
+                    try await waitForScroll(second, expected: 1666, stableFor: AerGlass.transitionDuration + 0.1)
+                    try require(model!.activeID == secondID && model!.webView(for: secondID) === second.view &&
+                                second.view?.window === window,
+                                "Switching glass style must keep the same active WebView attached")
+                }
+                try await wait("The reflection must match the selected glass mode without resizing WebKit") {
+                    guard let viewport = second.view?.superview,
+                          let surface = viewport.superview, let reflection = surface.layer as? CAReplicatorLayer else { return false }
+                    let height = surface.bounds.height - viewport.bounds.height
+                    if privateMode || strength == 0 {
+                        return height == 0 && reflection.instanceCount == 1
+                    }
+                    guard let mask = surface.superview?.layer?.mask as? CAGradientLayer,
+                          let start = mask.locations?.first else { return false }
+                    let visible = height - CGFloat(start.doubleValue) * surface.bounds.height
+                    return reflection.instanceCount == 2 && (adaptive ? visible > next.appearance.tabDensity.stripHeight : abs(visible - 32) < 0.5)
+                }
+                let actual = second.view?.bounds.size
+                try require(actual == size, "Changing glass must not resize the page")
+                try await preserved(second, document: secondDocument, marker: "second-document", scroll: 1666)
+            }
+            model!.updatePreferences(original)
+        }
 
         for _ in 0..<6 {
             model!.activatePage(firstID)
@@ -167,7 +226,9 @@ import Darwin
         clock.now = 900
         await model!.sleepInactivePages()
         try require(model!.isPageSleeping(sleepID), "Automatic inactivity sweep must unload eligible hosted documents")
-        try await wait("Automatic sleep releases a previously attached page, WebView and container") { sleeping.released }
+        try await wait("Sleep must release the document and leave only the active view in the host") {
+            sleeping.releasedDocument(whileShowing: keeper)
+        }
 
         model!.activatePage(sleepID)
         try await ready(model!, id: sleepID, window: window)
@@ -187,7 +248,9 @@ import Darwin
         try await ready(model!, id: lateID, window: window)
         let late = try references(model!, id: lateID)
         model!.closePage(lateID)
-        try await wait("Closing during deferred icon work releases the document") { late.released }
+        try await wait("Closing during deferred icon work releases the document") {
+            late.releasedDocument(whileShowing: restored)
+        }
         try require(!model!.pages.contains(where: { $0.id == lateID }) && model!.webView(for: lateID) == nil,
                     "Late callbacks must not recreate a closed tab")
 
@@ -196,7 +259,7 @@ import Darwin
         window.close()
         model = nil
         try await wait("Window teardown releases BrowserModel, pages and native hosts") {
-            releasedModel.value == nil && restored.released && keeper.released
+            releasedModel.value == nil && restored.released && keeper.released && sleeping.released && late.released
         }
         print("PASS: \(privateMode ? "private" : "ordinary") production host lifecycle")
     }
@@ -221,10 +284,10 @@ import Darwin
     @MainActor private static func preserved(_ references: References, document: String, marker: String, scroll: Double) async throws {
         try require(references.view.map { ObjectIdentifier($0) } == references.identity,
                     "Tab activation must keep the same WKWebView instance")
-        try require(try await string(references, "String(performance.timeOrigin)") == document,
-                    "Tab activation and split layout must not reload the document")
-        try require(try await string(references, "String(window.__tabLifecycleMarker)") == marker,
-                    "Tab activation must preserve JavaScript state")
+        let origin = try await string(references, "String(performance.timeOrigin)")
+        let state = try await string(references, "String(window.__tabLifecycleMarker)")
+        try require(origin == document && state == marker,
+                    "Glass and tab layout must preserve the document and JavaScript state (\(document) → \(origin), \(marker) → \(state))")
         try await waitForScroll(references, expected: scroll)
     }
     @MainActor private static func string(_ references: References, _ script: String) async throws -> String {

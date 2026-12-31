@@ -5,32 +5,48 @@ import http.server
 import json
 import pathlib
 import socket
+import subprocess
 import sys
 import threading
 import urllib.parse
 
 records = collections.defaultdict(collections.Counter)
 records_lock = threading.Lock()
+releases = collections.defaultdict(threading.Event)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionResetError:
+            pass  # WebKit may discard a speculative loopback connection.
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         token = urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
         port = self.server.server_port
-        if parsed.path == "/abort":
+        if parsed.path == "/pending":
+            with records_lock:
+                records[token]["pending"] += 1
+                release = releases[token]
+            release.wait(timeout=10)
+        if parsed.path in ("/abort", "/pending"):
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             return
         if parsed.path == "/redirect":
+            port = getattr(self.server, "redirect_port", port)
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{port}/fixture?token={urllib.parse.quote(token, safe='')}")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if parsed.path == "/requests":
+        if parsed.path in ("/requests", "/release"):
             with records_lock:
-                body = json.dumps({"tracker": records[token]["tracker"], "ordinary": records[token]["ordinary"]}).encode()
+                if parsed.path == "/release":
+                    releases[token].set()
+                body = json.dumps({key: records[token][key] for key in ("tracker", "ordinary", "pending")}).encode()
             mime = "application/json"
         elif parsed.path == "/tracker.js":
             with records_lock:
@@ -72,5 +88,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-pathlib.Path(sys.argv[1]).write_text(str(server.server_port))
-server.serve_forever()
+if sys.argv[1] == "--peek":
+    peer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    for source, target in [(server, peer), (peer, server)]:
+        source.redirect_port = target.server_port
+        threading.Thread(target=source.serve_forever, daemon=True).start()
+    sys.exit(subprocess.run([sys.argv[2], str(server.server_port), str(peer.server_port)], timeout=120).returncode)
+else:
+    pathlib.Path(sys.argv[1]).write_text(str(server.server_port))
+    server.serve_forever()

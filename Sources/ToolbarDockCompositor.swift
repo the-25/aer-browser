@@ -37,28 +37,23 @@ enum ToolbarDockMotion {
     }
 }
 
-/// Fixed, decorative material and the toolbar's own vector glyphs.
+/// Fixed glyphs for the crossfade between toolbar positions.
 @MainActor
 struct ToolbarDockPresentation {
     struct Tile {
         let frame: CGRect
-        let capsules: [CGRect]
+        let inTitleRow: Bool
         let artwork: AnyView
     }
     let docked: Bool
     let tiles: [Tile]
     let scheme: ColorScheme
-    let glassStrength: Double
-    let tint: Color
-    let rule: Color
-
     var hasExpectedPositions: Bool {
-        !tiles.isEmpty && tiles.allSatisfy { docked == ($0.frame.midY > 56) }
+        !tiles.isEmpty && tiles.allSatisfy { $0.inTitleRow || docked == ($0.frame.midY > 56) }
     }
 
-    func hasSameMaterial(as other: Self) -> Bool {
-        scheme == other.scheme && glassStrength == other.glassStrength && tint == other.tint && rule == other.rule &&
-        tiles.map(\.frame) == other.tiles.map(\.frame) && tiles.map(\.capsules) == other.tiles.map(\.capsules)
+    func matchesLayout(of other: Self) -> Bool {
+        scheme == other.scheme && tiles.map(\.frame) == other.tiles.map(\.frame)
     }
 }
 
@@ -83,7 +78,7 @@ struct ToolbarDockCompositor: NSViewRepresentable {
 @MainActor
 final class ToolbarDockCompositorView: NSView {
     private struct Endpoint {
-        let material: ToolbarDockPresentation
+        let scene: ToolbarDockPresentation
         let tiles: [ToolbarDockTileView]
     }
     private var current: ToolbarDockPresentation?
@@ -123,8 +118,6 @@ final class ToolbarDockCompositorView: NSView {
         }
         if previous.docked == next.docked {
             if waitingForLivePaint && paintsLiveControls {
-                // Only the glyphs hand back to the interactive controls.
-                // The material at the destination is already live and stays.
                 isFading = false
                 waitingForLivePaint = false
                 settle(next)
@@ -152,7 +145,10 @@ final class ToolbarDockCompositorView: NSView {
         for (docked, endpoint) in endpoints {
             for tile in endpoint.tiles {
                 guard let layer = tile.layer else { continue }
-                let from = layer.presentation()?.opacity ?? layer.opacity
+                // A newly mounted layer may still report the default opacity of 1.
+                // Only an interrupted fade needs its presentation value.
+                let from = layer.animation(forKey: "settle-toolbar") == nil
+                    ? layer.opacity : (layer.presentation()?.opacity ?? layer.opacity)
                 let to: Float = docked == next.docked ? 1 : 0
                 layer.opacity = to
                 layer.add(ToolbarDockMotion.fade(from: from, to: to), forKey: "settle-toolbar")
@@ -184,7 +180,7 @@ final class ToolbarDockCompositorView: NSView {
     }
 
     private func endpoint(_ scene: ToolbarDockPresentation, opacity: Float) -> Endpoint {
-        if let existing = endpoints[scene.docked], scene.hasSameMaterial(as: existing.material) { return existing }
+        if let existing = endpoints[scene.docked], scene.matchesLayout(of: existing.scene) { return existing }
         removeEndpoint(scene.docked)
         let tiles = scene.tiles.map { item in
             let tile = ToolbarDockTileView(item, scene: scene)
@@ -192,7 +188,7 @@ final class ToolbarDockCompositorView: NSView {
             tile.layer?.opacity = opacity
             return tile
         }
-        let endpoint = Endpoint(material: scene, tiles: tiles)
+        let endpoint = Endpoint(scene: scene, tiles: tiles)
         endpoints[scene.docked] = endpoint
         return endpoint
     }
@@ -211,8 +207,6 @@ final class ToolbarDockCompositorView: NSView {
     }
 }
 
-/// The endpoint keeps the same native glass before, during and after the
-/// switch. A single composited opacity applies to its shape and glyphs.
 @MainActor
 private final class ToolbarDockTileView: NSView {
     private let glyphs = NSView()
@@ -225,28 +219,6 @@ private final class ToolbarDockTileView: NSView {
         layer?.allowsGroupOpacity = true
         appearance = NSAppearance(named: scene.scheme == .dark ? .darkAqua : .aqua)
         setAccessibilityElement(false)
-        for capsule in item.capsules {
-            let material: NSView
-            if #available(macOS 26, *) {
-                let glass = NSGlassEffectView(frame: capsule)
-                glass.style = .regular
-                glass.cornerRadius = capsule.height / 2
-                if scene.glassStrength < 1 {
-                    glass.tintColor = NSColor(scene.tint.opacity(0.82 * (1 - scene.glassStrength)))
-                }
-                glass.contentView = NSView(frame: CGRect(origin: .zero, size: capsule.size))
-                material = glass
-            } else {
-                let glass = NSHostingView(rootView: Capsule().fill(.regularMaterial)
-                    .overlay(Capsule().strokeBorder(scene.rule.opacity(0.75), lineWidth: 1))
-                    .opacity(scene.glassStrength).environment(\.colorScheme, scene.scheme).accessibilityHidden(true))
-                glass.sizingOptions = []
-                glass.frame = capsule
-                material = glass
-            }
-            material.setAccessibilityElement(false)
-            addSubview(material)
-        }
         glyphs.frame = bounds
         glyphs.wantsLayer = true
         glyphs.setAccessibilityElement(false)

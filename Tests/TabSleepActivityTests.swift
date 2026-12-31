@@ -42,8 +42,38 @@ import WebKit
                     "A quiet, fully loaded document must produce its real address and scroll position")
         try require(snapshot.map { page.isCurrentSleepSnapshot($0) } == true, "The inspected document must be current before any navigation")
 
-        _ = try await page.webView.evaluateJavaScript("document.querySelector('input').value = 'Unsent draft'; document.querySelector('input').dispatchEvent(new Event('input', {bubbles: true}))")
+        _ = try await page.webView.evaluateJavaScript("sessionStorage.setItem('temporary','1')")
+        try require(await page.sleepSnapshot() == nil, "Automatic sleep must preserve session data")
+        let pending = await page.sleepSnapshot(manual: true)
+        try require(pending?.needsConfirmation == true && pending?.permitsWakePreview == true,
+                    "Session storage needs consent but does not make a clean preview unsafe")
+        _ = try await page.webView.evaluateJavaScript("sessionStorage.clear()")
+        let ordinary = await page.sleepSnapshot(manual: true)
+        try require(ordinary?.needsConfirmation == false, "Ordinary pages need no warning")
+        _ = try await page.webView.evaluateJavaScript("""
+            const picker = document.createElement('select');
+            picker.innerHTML = '<option>First</option><option>Second</option>';
+            document.body.prepend(picker); picker.selectedIndex = 1; void 0
+            """)
+        let picked = await page.sleepSnapshot(manual: true)
+        try require(picked?.needsConfirmation == true && picked?.permitsWakePreview == true,
+                    "An untouched scripted selection must preserve the warning and a usable frame")
+        _ = try await page.webView.evaluateJavaScript("""
+            picker.remove();
+            const radio = document.createElement('input');
+            radio.type = 'radio'; document.body.prepend(radio); radio.checked = true; void 0
+            """)
+        let toggled = await page.sleepSnapshot(manual: true)
+        try require(toggled?.needsConfirmation == true && toggled?.permitsWakePreview == true,
+                    "Programmatic radio state preserves both the warning and a usable preview")
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('textarea').value='draft'; void 0")
+        try require(await page.sleepSnapshot(manual: true)?.permitsWakePreview == false,
+                    "An earlier radio must not hide a later programmatic draft")
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('textarea').value = 'Unsent draft'; document.querySelector('textarea').dispatchEvent(new Event('input', {bubbles: true}))")
         try require(await page.sleepSnapshot() == nil, "An unsent input must never be discarded")
+        let draft = await page.sleepSnapshot(manual: true)
+        try require(draft?.needsConfirmation == true && draft?.permitsWakePreview == false,
+                    "Drafts require consent for manual sleep and cannot become wake previews")
         page.load(clean); try await ready(page)
         _ = try await page.webView.evaluateJavaScript("document.querySelector('textarea').value = 'Programmatic draft'")
         try require(await page.sleepSnapshot() == nil, "Modified form values must be protected even without an input event")
@@ -63,8 +93,27 @@ import WebKit
             return true;
             """, arguments: [:], in: nil, contentWorld: .page)
         try require(await page.sleepSnapshot() == nil, "A playing media document must never be discarded")
+        try require(await page.sleepSnapshot(manual: true) == nil, "Manual sleep must preserve playing media")
         _ = try await page.webView.evaluateJavaScript("document.querySelector('audio').pause()")
         try require(await page.sleepSnapshot() == nil, "A retained media session stays protected even when WebKit reports paused, which may mask another playing session")
+        try require(await page.sleepSnapshot(manual: true)?.needsConfirmation == true, "Paused media requires consent")
+
+        _ = try await page.webView.callAsyncJavaScript("""
+            const banner = document.createElement('video');
+            banner.src = '/silence.wav'; banner.muted = true; banner.loop = true;
+            document.body.append(banner);
+            await Promise.race([banner.play(), new Promise((_, reject) => setTimeout(() => reject(new Error('Video did not start')), 2000))]);
+            return true;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let mediaStatus = try await page.webView.evaluateJavaScript("""
+            JSON.stringify([navigator.mediaSession?.playbackState, ...Array.from(document.querySelectorAll('video,audio'),
+                m => [m.tagName, m.paused, m.muted, m.volume])])
+            """)
+        print("Silent banner fixture", mediaStatus ?? "unavailable")
+        try require(await page.sleepSnapshot(manual: true)?.needsConfirmation == true,
+                    "A silent autoplay video must not block confirmed manual sleep")
+        try require(await page.sleepSnapshot() == nil, "Automatic sleep still protects playing video")
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('video').pause()")
 
         let state = page.webView.interactionState
         let restored = WebPage(id: model.activeID, model: model, websiteDataStore: .nonPersistent())
@@ -110,6 +159,7 @@ import WebKit
         request.httpMethod = "POST"; request.httpBody = Data("draft=important".utf8)
         page.webView.load(request); try await ready(page)
         try require(await page.sleepSnapshot() == nil, "A POST result cannot be safely restored as a GET")
+        try require(await page.sleepSnapshot(manual: true)?.needsConfirmation == true, "POST results require consent")
         page.load(clean); try await ready(page)
         try require(snapshot.map { page.isCurrentSleepSnapshot($0) } == false,
                     "An old inspection must be invalid after returning to the same URL")

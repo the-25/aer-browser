@@ -18,6 +18,7 @@ import WebKit
                 do {
                     if ProcessInfo.processInfo.arguments.contains("--overflow-only") {
                         try await checkOverflowEdgeLanding()
+                        try await checkClippedHeaderLanding()
                     } else if ProcessInfo.processInfo.arguments.contains("--header-tail-only") {
                         try await checkCancelledHeaderTail()
                     } else {
@@ -27,6 +28,7 @@ import WebKit
                         }
                         try await checkCompressedAndOverflow()
                         try await checkOverflowEdgeLanding()
+                        try await checkClippedHeaderLanding()
                         try await checkCancelledHeaderTail()
                         try await checkRapidPaneReversal()
                     }
@@ -65,8 +67,14 @@ import WebKit
         try require(left.maxX <= gap.minX + 0.75 && gap.maxX <= right.minX + 0.75 &&
                     right.minX - left.maxX >= gap.width,
                     "Neighboring native tabs must move apart around the actual insertion slot: left=\(left), gap=\(gap), right=\(right)")
-        try require(right.minX > rightBefore.minX + gap.width - 2,
-                    "The right neighbor must move to make room before release")
+        if pinned {
+            try require(right.minX > rightBefore.minX + gap.width - 2,
+                        "The fixed-width pin must move by a full slot before release")
+        } else {
+            try require(right.minX > rightBefore.minX + 1 && abs(right.maxX - rightBefore.maxX) < 1 &&
+                        abs(right.width - gap.width) < 1 && abs(left.width - gap.width) < 1,
+                        "Ordinary neighbors must share the row with the new slot and keep the trailing edge aligned")
+        }
         if !pinned {
             try writeBitmap(host, name: privateMode ? "tab-insertion-gap-private-preview" : "tab-insertion-gap-preview")
         }
@@ -305,6 +313,60 @@ import WebKit
         return probe.menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
     }
 
+    @MainActor private static func checkClippedHeaderLanding() async throws {
+        // The sidebar, not the compressed top row, owns a native scroll viewport.
+        let fixture = try await Fixture(width: 700, privateMode: false, pinned: false,
+                                        extraCount: 20, layout: .left)
+        defer { fixture.close() }
+        let host = fixture.host
+        guard let control = find("tab-slot-left", in: host), let scroll = control.enclosingScrollView,
+              let document = scroll.documentView else {
+            throw TestFailure(description: "The clipped drop requires the real native sidebar viewport")
+        }
+        try await Task.sleep(for: .milliseconds(180))
+        await settle(host)
+        let initial = scroll.contentView.convert(scroll.contentView.bounds, to: host)
+        let scrollable = document.bounds.height - scroll.contentView.bounds.height
+        try require(host.isFlipped && scrollable > 100, "The fixture must exercise native vertical overflow")
+        func order() -> [String] { fixture.model.topLevelPages.map(\.id) }
+        let originalOrder = order()
+        guard let targetID = originalOrder.dropFirst(3).first(where: {
+            (try? frame("tab-slot-" + $0, in: host).midY).map { $0 >= initial.maxY - 4 } ?? false
+        }) else { throw TestFailure(description: "The fixture must have an actual tab straddling or beyond the viewport edge") }
+        let edgeTab = try frame("tab-slot-" + targetID, in: host)
+        let offset = scroll.contentView.bounds.minY + edgeTab.midY - (initial.maxY - 4)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await settle(host)
+        let source = try frame("tab-slot-left", in: host)
+        let clipped = try frame("tab-slot-" + targetID, in: host)
+        let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: host)
+        try require(clipped.maxY > viewport.maxY + 8 && clipped.midY < viewport.maxY - 2 && viewport.contains(source),
+                    "The native sidebar must expose enough of a clipped destination to drop after its midpoint: source=\(source), clipped=\(clipped), viewport=\(viewport)")
+        let destination = NSPoint(x: clipped.midX, y: viewport.maxY - 1)
+        let active = fixture.model.activeID
+        try await fixture.beginDrag(from: NSPoint(x: source.midX, y: source.midY), to: destination)
+        let gap = try frame("tab-insertion-gap", in: host)
+        try require(gap.maxY > viewport.maxY + 8 && gap.minY < viewport.maxY - 8,
+                    "The prepared inactive source slot must genuinely straddle the sidebar viewport edge: gap=\(gap), viewport=\(viewport)")
+        var expected = originalOrder.filter { $0 != "left" }
+        guard let targetIndex = expected.firstIndex(of: targetID) else { throw TestFailure(description: "Missing original drop destination") }
+        expected.insert("left", at: targetIndex + 1)
+        try fixture.send(.leftMouseUp, at: destination)
+        try require(fixture.model.activeID == active && order() == expected,
+                    "A clipped-edge reorder must commit after the advertised neighbor without selecting the moved tab")
+        try await wait("A clipped-edge inactive drop must reveal the complete destination and land in its actual sidebar slot", timeout: 0.23) {
+            host.layoutSubtreeIfNeeded()
+            guard let slot = try? frame("tab-slot-left", in: host),
+                  let card = try? frame("pane-landing-left", in: host) else { return false }
+            let visible = scroll.contentView.convert(scroll.contentView.bounds, to: host)
+            return slot.minY >= visible.minY - 1 && slot.maxY <= visible.maxY + 1 &&
+                abs(card.minY - slot.minY) < 2 && abs(card.height - slot.height) < 1 && abs(card.midX - slot.midX) < 2
+        }
+        try await wait("A revealed overflow landing must release its cosmetic card", timeout: 1) { find("pane-landing-left", in: host) == nil }
+        try require(fixture.model.activeID == active, "Revealing the dropped tab must scroll the sidebar without activating its page")
+    }
+
     @MainActor private static func checkCancelledHeaderTail() async throws {
         let fixture = try await Fixture(width: 1000, privateMode: false, pinned: false)
         defer { fixture.close() }
@@ -343,8 +405,12 @@ import WebKit
         // Require both probes to disappear within a bounded transition.
         while ProcessInfo.processInfo.systemUptime - cancelledAt < 0.45 {
             host.layoutSubtreeIfNeeded()
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+            }
             try confirmUntouched("while clearing the cancellation animation")
-            if find("tab-insertion-gap", in: host) == nil && find("pane-landing-right", in: host) == nil {
+            if find("tab-insertion-gap", in: host) == nil && find("pane-landing-right", in: host) == nil &&
+                (try? frame("tab-slot-left", in: host)) == left && (try? frame("tab-slot-right", in: host)) == right {
                 let milliseconds = Int((ProcessInfo.processInfo.systemUptime - cancelledAt) * 1_000)
                 print("PASS: Escape consumed the complete header gesture; its visuals cleared in \(milliseconds) ms")
                 return
@@ -394,11 +460,16 @@ import WebKit
         let window: TabGapWindow
         let persistedBefore: Snapshot
 
-        init(width: CGFloat, privateMode: Bool, pinned: Bool, extraCount: Int = 0) async throws {
+        init(width: CGFloat, privateMode: Bool, pinned: Bool, extraCount: Int = 0, layout: TabLayout = .top) async throws {
             folder = FileManager.default.temporaryDirectory.appendingPathComponent("aer-insertion-gap-" + UUID().uuidString)
             store = CoreStore(databaseURL: folder.appendingPathComponent("fixture.sqlite3"))
             model = BrowserModel(store: store, websiteDataStore: .nonPersistent(), isPrivate: privateMode)
             await model.restore()
+            if layout != .top {
+                var preferences = model.preferences
+                preferences.appearance.tabLayout = layout
+                model.updatePreferences(preferences)
+            }
             model.pages = (["A", "B", "left", "right"] + (0..<extraCount).map { "extra-\($0)" }).map {
                 PageRecord(id: $0, title: "Page " + $0, url: "about:blank", pinned: pinned)
             }

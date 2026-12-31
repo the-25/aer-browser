@@ -26,6 +26,14 @@ import SwiftUI
     }
 
     @MainActor private static func verify() async throws {
+        let sample = [DownloadItem(id: "1", filename: "Notes.PDF", status: .completed),
+                      DownloadItem(id: "2", filename: "notes.pdf", status: .paused),
+                      DownloadItem(id: "3", filename: "notes.txt", status: .downloading)]
+        try require(DownloadFilter(query: " PDF ", status: .completed).apply(to: sample).map(\.id) == ["1"],
+                    "Download filters must combine filename and status")
+        try require(DownloadFilter(status: .active).apply(to: sample).map(\.id) == ["3"] &&
+                    DownloadFilter().apply(to: sample).count == sample.count,
+                    "Active filters must exclude paused files and reset must restore all rows")
         let originalLanguage = AerL10n.language
         defer { AerL10n.language = originalLanguage }
         let width: CGFloat = 360

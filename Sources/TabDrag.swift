@@ -96,6 +96,7 @@ struct TabLandingPresentation {
 }
 
 @MainActor final class TabDragState: ObservableObject {
+    var coveredArea = CGRect.null
     @Published private(set) var insertion: TabInsertion?
     @Published private(set) var draggingID: String?
     @Published private(set) var isPaneDrag = false
@@ -196,14 +197,26 @@ struct TabLandingPresentation {
         }
     }
 
-    fileprivate func source(at point: CGPoint, in model: BrowserModel) -> String? {
+    fileprivate func source(at point: CGPoint, in model: BrowserModel, wholeTab: Bool = false) -> String? {
         guard point.x.isFinite, point.y.isFinite, rowBounds.contains(point),
               !model.welcomePresented, !model.preparingWelcome, !model.dataImportBusy,
               model.panel == nil, !model.tabsPresented else { return nil }
         return model.topLevelPages.first { page in
-            guard let frame = captureFrames[page.id], let viewport = viewports[page.pinned] else { return false }
+            let targets = wholeTab ? presentedFrames : captureFrames
+            guard let frame = targets[page.id], let viewport = viewports[page.pinned] else { return false }
             return frame.intersection(viewport).contains(point)
         }?.id
+    }
+
+    // Drag and middle-click still own the group. Only a completed primary
+    // click addresses one half of the label, excluding the close button.
+    fileprivate func activateLabel(_ id: String, at point: CGPoint, in model: BrowserModel) {
+        guard let frame = captureFrames[id], let panes = model.tabOverviewSplitLayout(for: id)?.pageIDs,
+              panes.count == 2 else {
+            model.activateTab(id)
+            return
+        }
+        model.activatePage(panes[point.x < frame.midX ? 0 : 1])
     }
 
     fileprivate func closeSource(at point: CGPoint, movingOnly: Bool, in model: BrowserModel) -> String? {
@@ -567,6 +580,7 @@ struct TabLandingPresentation {
     let state: TabDragState
     let model: BrowserModel
     let contentBounds: CGRect
+    var commandMenuPresented = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.aerPowerSavingMotion) private var powerSavingMotion
     private var reduceMotion: Bool { systemReduceMotion || powerSavingMotion }
@@ -575,12 +589,14 @@ struct TabLandingPresentation {
     func makeNSView(context: Context) -> TrackingView {
         let view = TrackingView()
         context.coordinator.view = view
+        context.coordinator.commandMenuPresented = commandMenuPresented
         context.coordinator.reduceMotion = reduceMotion
         state.setContentBounds(contentBounds)
         context.coordinator.start()
         return view
     }
     func updateNSView(_ view: TrackingView, context: Context) {
+        context.coordinator.commandMenuPresented = commandMenuPresented
         context.coordinator.reduceMotion = reduceMotion
         state.setContentBounds(contentBounds)
     }
@@ -595,6 +611,7 @@ struct TabLandingPresentation {
         let state: TabDragState
         weak var model: BrowserModel?
         weak var view: TrackingView?
+        var commandMenuPresented = false
         private var monitor: Any?
         private var resignation: NSObjectProtocol?
         private var windowResignation: NSObjectProtocol?
@@ -603,6 +620,8 @@ struct TabLandingPresentation {
         private var sourceIsClose = false
         private var sourceFrame: CGRect?
         private var ownsGesture = false
+        // Keep consuming a cancelled middle press through its matching up.
+        private var middlePress: (id: String?, origin: CGPoint)?
         private var sourceGeneration: Int?
         private var startPoint = CGPoint.zero
         private var moved = false
@@ -610,12 +629,14 @@ struct TabLandingPresentation {
 
         init(state: TabDragState, model: BrowserModel) { self.state = state; self.model = model }
         func start() {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp,
+                                                                  .otherMouseDown, .otherMouseDragged, .otherMouseUp, .keyDown]) { [weak self] event in
                 self?.receive(event) == true ? nil : event
             }
             resignation = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if self?.sourceIsPane == true { NSCursor.arrow.set() }
+                    self?.middlePress?.id = nil
                     self?.sourceID = nil
                     self?.moved = false
                     self?.state.cancel()
@@ -625,7 +646,9 @@ struct TabLandingPresentation {
                 // System panels are unrelated to the browser's tab gesture.
                 guard !(notification.object is NSSavePanel) else { return }
                 MainActor.assumeIsolated {
-                    guard let self, self.ownsGesture, notification.object as? NSWindow === self.view?.window else { return }
+                    guard let self, notification.object as? NSWindow === self.view?.window else { return }
+                    self.middlePress?.id = nil
+                    guard self.ownsGesture else { return }
                     self.state.cancel()
                     self.sourceID = nil
                     self.moved = false
@@ -636,6 +659,32 @@ struct TabLandingPresentation {
 
         private func receive(_ event: NSEvent) -> Bool {
             guard let view, let window = view.window, let model else { return false }
+            if event.type == .otherMouseDown || event.type == .otherMouseDragged || event.type == .otherMouseUp {
+                guard event.buttonNumber == 2 else { return false }
+                if event.type == .otherMouseDown { middlePress = nil }
+                let point = view.convert(event.locationInWindow, from: nil)
+                let eligible = event.window === window && window.isKeyWindow && NSApp.isActive &&
+                    window.attachedSheet == nil && NSApp.modalWindow == nil && !ownsGesture &&
+                    state.draggingID == nil && state.landing == nil && !commandMenuPresented &&
+                    !model.searchExpanded && !state.coveredArea.contains(point) &&
+                    event.modifierFlags.intersection([.command, .control, .option, .shift, .function]).isEmpty
+                if event.type == .otherMouseDown {
+                    guard eligible, let id = state.source(at: point, in: model, wholeTab: true) else { return false }
+                    middlePress = (id, point)
+                    return true
+                }
+                guard let press = middlePress else { return false }
+                if event.type == .otherMouseUp { middlePress = nil }
+                guard eligible, let id = press.id,
+                      hypot(point.x - press.origin.x, point.y - press.origin.y) < 6,
+                      state.source(at: point, in: model, wholeTab: true) == id else {
+                    middlePress?.id = nil
+                    return true
+                }
+                if event.type == .otherMouseUp { model.closeTab(id) }
+                return true
+            }
+            if event.type == .leftMouseDown { middlePress?.id = nil }
             if event.type == .leftMouseDown, ownsGesture {
                 state.cancel()
                 resetCapture()
@@ -661,6 +710,9 @@ struct TabLandingPresentation {
                 // native control-click menu keeps its complete native sequence.
                 guard window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil,
                       NSApp.modalWindow == nil, !event.modifierFlags.contains(.control) else { return false }
+                // Local monitors precede SwiftUI hit testing. The command menu
+                // owns its rows and the outside click that dismisses it.
+                guard !commandMenuPresented, !state.coveredArea.contains(point) else { return false }
                 let pane = state.paneSource(at: point, in: model)
                 let close = state.closeSource(at: point, movingOnly: true, in: model)
                 sourceID = close ?? pane ?? state.source(at: point, in: model)
@@ -670,7 +722,7 @@ struct TabLandingPresentation {
                 ownsGesture = sourceID != nil || state.shieldsFinalTarget(at: point, in: model)
                 startPoint = point
                 if ownsGesture { sourceGeneration = state.resetForNewGesture() }
-                if !sourceIsPane && !sourceIsClose && model.preferences.appearance.tabPressEffect && !reduceMotion {
+                if !sourceIsPane && !sourceIsClose && model.preferences.appearance.interfaceAnimations && !reduceMotion {
                     state.pressedTabID = sourceID
                 }
                 // Owning down is essential: forwarding it starts SwiftUI/native
@@ -715,10 +767,14 @@ struct TabLandingPresentation {
                 } else {
                     let clicked = !sourceIsPane && state.source(at: point, in: model) == sourceID
                     state.cancel()
-                    if clicked { model.activateTab(sourceID) }
+                    if clicked { state.activateLabel(sourceID, at: point, in: model) }
                 }
                 return true
             case .keyDown:
+                if event.keyCode == 53, middlePress?.id != nil {
+                    middlePress?.id = nil
+                    return true
+                }
                 if event.keyCode == 53, ownsGesture || state.landing != nil {
                     state.cancel()
                     sourceID = nil
@@ -751,6 +807,7 @@ struct TabLandingPresentation {
             monitor = nil
             resignation = nil
             windowResignation = nil
+            middlePress = nil
             resetCapture()
             // SwiftUI is tearing down its graph here. Publishing into that
             // graph would re-enter GraphHost.invalidate and violate exclusivity.
@@ -890,7 +947,7 @@ private struct TabMovingCloseReporter: View, Animatable {
                let page = (state.isPaneDrag ? model.pages : model.topLevelPages).first(where: { $0.id == id }) {
                 LiftedTabCard(page: page, icon: state.isPaneDrag ? model.pageIcons[id] : model.tabIcon(id),
                               iconOnly: page.pinned && !state.isPaneDrag, size: frame.size,
-                              palette: palette, reduceMotion: reduceMotion)
+                              palette: palette, reduceMotion: reduceMotion, placement: state.placement)
                     .position(x: frame.midX, y: frame.midY - (reduceMotion ? 0 : 2))
                     // The pointer must never chase an interpolated position.
                     .transaction { $0.animation = nil }
@@ -933,24 +990,54 @@ private struct TabMovingCloseReporter: View, Animatable {
     let palette: AerPalette
     let reduceMotion: Bool
 
+    var placement: SplitDropPlacement? = nil
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        let iconSize: CGFloat = iconOnly ? 16 : 14
-        HStack(spacing: iconOnly ? 0 : 7) {
+        let compact = iconOnly || size.width <= 54
+        let iconSize: CGFloat = compact ? 16 : 14
+        let shape = Capsule()
+        let strong = contrast == .increased
+        let dark = scheme == .dark
+        let ink = Color(white: dark ? 0.97 : 0.12)
+        let silver = Color(white: dark ? 0.26 : 0.81)
+        HStack(spacing: compact ? 0 : 7) {
             if let icon {
                 Image(nsImage: icon).resizable().scaledToFit().frame(width: iconSize, height: iconSize)
-            } else { AerIcon(page.url.isEmpty ? .page : .globe).frame(width: iconSize, height: iconSize) }
-            if !iconOnly {
-                Text(page.url.isEmpty ? AerText.newPage : (page.title.isEmpty ? page.url.displayHost : page.title))
+            } else {
+                AerIcon(page.url.isEmpty ? .plus : .globe).frame(width: iconSize, height: iconSize)
+            }
+            if !compact {
+                Text(page.tabStripTitle(showDomain: false, paneCount: 1))
                     .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let placement, size.width >= 112 {
+                    SplitDragGlyph(placement: placement)
+                        .frame(width: 19, height: 14)
+                        .fixedSize()
+                        .inspectTabsLayout("split-drag-glyph")
+                }
             }
         }
-        .foregroundStyle(palette.ink)
-        .padding(.horizontal, iconOnly ? 0 : 10)
+        .foregroundStyle(ink)
+        .padding(.horizontal, compact ? 0 : min(14, size.width * 0.1))
         .frame(width: size.width, height: size.height)
-        .background(palette.floating, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.rule, lineWidth: 1) }
-        .shadow(color: palette.shadow.opacity(reduceMotion ? 0 : 0.6), radius: 6, x: 0, y: 3)
+        .background {
+            ZStack {
+                if opaque || strong {
+                    shape.fill(silver)
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(silver.opacity(0.36))
+                }
+                shape.strokeBorder(ink.opacity(strong ? 0.6 : 0.18), lineWidth: strong ? 1 : 0.5)
+                shape.inset(by: 0.5).strokeBorder(
+                    LinearGradient(colors: [.white.opacity(dark ? 0.24 : 0.68), .clear],
+                                   startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            }
+            .shadow(color: reduceMotion ? .clear : palette.shadow, radius: 6, y: 3)
+        }
     }
 }
 
@@ -961,9 +1048,9 @@ private struct TabMovingCloseReporter: View, Animatable {
     let palette: AerPalette
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(palette.ink.opacity(0.035))
-            .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.rule.opacity(0.55), lineWidth: 1) }
+        Capsule()
+            .fill(palette.ink.opacity(0.06))
+            .overlay { Capsule().strokeBorder(palette.ink.opacity(0.14), lineWidth: 0.5) }
             .background {
                 GeometryReader { geometry in
                     Color.clear.preference(key: TabGapFrameKey.self,

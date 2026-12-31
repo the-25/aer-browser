@@ -51,60 +51,48 @@ import Darwin
         try await waitUntil("The native shelf fixture must own keyboard input") { NSApp.isActive && window.isKeyWindow }
         await settle()
         host.layoutSubtreeIfNeeded()
-        let baseline = Set(NSApp.windows.map(ObjectIdentifier.init))
-
-        // Three trailing controls are 32 points wide, separated by six points,
-        // with the actual toolbar's 24-point trailing inset.
-        let buttonPoint = NSPoint(x: width - 24 - 32 - 6 - 32 - 6 - 16, y: 29)
-        try await click(buttonPoint, in: host, window: window)
-        try await waitUntil("The toolbar button must present Downloads") { model.panel == .downloads }
-        let popup = try await waitForPopup(excluding: baseline, parent: window)
-        try require(window.attachedSheet == nil && NSApp.modalWindow == nil,
-                    "Downloads must use a nonmodal popover, never a browser sheet")
-        try require(popup.frame.width >= 360 && popup.frame.width < 420 && popup.frame.height < 260,
-                    "The empty downloads popover must retain its compact native frame: \(popup.frame)")
-        let buttonScreen = window.convertPoint(toScreen: host.convert(buttonPoint, to: nil))
-        try require(popup.frame.minX < buttonScreen.x && popup.frame.maxX > buttonScreen.x &&
-                    abs(popup.frame.maxY - buttonScreen.y) < 65,
-                    "The popover must open directly beneath its toolbar destination: \(popup.frame), button \(buttonScreen)")
-
-        try await escape()
-        try await waitUntil("Escape must clear the Downloads presentation binding") { model.panel == nil }
-        try await waitUntil("Escape must close the native popover") { !popup.isVisible }
-
-        try await click(buttonPoint, in: host, window: window)
-        try await waitUntil("Downloads must reopen after Escape") { model.panel == .downloads }
-        let reopened = try await waitForPopup(excluding: baseline, parent: window)
-        try await click(NSPoint(x: 40, y: height - 40), in: host, window: window)
-        try await waitUntil("An outside click must clear the Downloads presentation binding") { model.panel == nil }
-        try await waitUntil("An outside click must dismiss the native popover") { !reopened.isVisible }
-
-        // The native menu/app command writes the same panel state without
-        // synthesizing a toolbar click; it must retain the toolbar anchor.
-        model.panel = .downloads
-        let commanded = try await waitForPopup(excluding: baseline, parent: window)
-        try require(window.attachedSheet == nil && abs(commanded.frame.maxY - buttonScreen.y) < 65,
-                    "Programmatic Downloads presentation must use the same nonmodal toolbar anchor")
-        model.panel = nil
-        try await waitUntil("Clearing panel state must close the popover") { !commanded.isVisible }
-        print("PASS: production Downloads opens as a compact toolbar-anchored native popover; Escape, outside click, and panel binding dismiss without a modal sheet")
-    }
-
-    @MainActor private static func waitForPopup(excluding baseline: Set<ObjectIdentifier>, parent: NSWindow) async throws -> NSWindow {
-        func popup() -> NSWindow? {
-            NSApp.windows.first { $0 !== parent && $0.isVisible && !baseline.contains(ObjectIdentifier($0)) }
+        func probe(_ name: String, in view: NSView) -> NSView? {
+            if view.identifier?.rawValue == "aer-layout-" + name { return view }
+            return view.subviews.lazy.compactMap { probe(name, in: $0) }.first
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while ContinuousClock.now < deadline {
-            if let candidate = popup() {
-                // SwiftUI can replace its transient presentation window while
-                // opening. Retain and validate the same candidate after layout.
-                await settle()
-                if candidate.isVisible { return candidate }
+        func panel() -> NSView? { probe("action-panel-downloads", in: host) }
+        func verifyPanel() async throws {
+            try await waitUntil("Downloads must settle inside the browser") {
+                guard let view = panel(), view.window === window else { return false }
+                let frame = view.convert(view.bounds, to: host)
+                return abs(frame.width - 360) < 1 && abs(frame.midY - host.bounds.midY) < 1
             }
-            try await Task.sleep(for: .milliseconds(20))
+            guard let view = panel() else { throw TestFailure(description: "Downloads disappeared") }
+            let frame = view.convert(view.bounds, to: host)
+            try require(window.attachedSheet == nil && NSApp.modalWindow == nil && window.isKeyWindow,
+                        "Downloads must remain nonmodal in the browser window")
+            try require(abs(frame.midX - host.bounds.midX) < 1 && abs(frame.midY - host.bounds.midY) < 1 &&
+                        abs(frame.width - 360) < 1 && frame.height > 0 && frame.height < 260,
+                        "The empty downloads panel must stay compact and centered: \(frame)")
         }
-        throw TestFailure(description: "Downloads must create a stable visible native popup window")
+        func buttonPoint() throws -> CGPoint {
+            guard let button = probe("download-button", in: host) else {
+                throw TestFailure(description: "Missing Downloads toolbar button")
+            }
+            return button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: host)
+        }
+        try await click(buttonPoint(), in: host, window: window)
+        try await waitUntil("The toolbar button must present Downloads") { model.panel == .downloads }
+        try await verifyPanel()
+        try await escape()
+        try await waitUntil("Escape must dismiss Downloads") { model.panel == nil && panel() == nil }
+
+        try await click(buttonPoint(), in: host, window: window)
+        try await waitUntil("Downloads must reopen after Escape") { model.panel == .downloads }
+        try await verifyPanel()
+        try await click(NSPoint(x: 40, y: height - 40), in: host, window: window)
+        try await waitUntil("An outside click must dismiss Downloads") { model.panel == nil && panel() == nil }
+
+        model.panel = .downloads
+        try await verifyPanel()
+        model.panel = nil
+        try await waitUntil("Clearing panel state must close Downloads") { panel() == nil }
+        print("PASS: centered nonmodal Downloads panel, Escape, outside click and command binding")
     }
 
     @MainActor private static func click(_ point: NSPoint, in host: NSView, window: NSWindow) async throws {

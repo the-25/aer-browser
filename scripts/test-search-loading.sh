@@ -20,10 +20,10 @@ if [[ "$AER_SEARCH_MODE" != --run-only ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable search-loading-checks' "$AER_SEARCH_APP/Contents/Info.plist"
     AER_SEARCH_SOURCES=()
     while IFS= read -r AER_SEARCH_SOURCE; do AER_SEARCH_SOURCES+=("$AER_SEARCH_SOURCE"); done < <(rg --files Sources -g '*.swift' | LC_ALL=C sort)
-    xcrun swiftc -swift-version 5 -parse-as-library -D AER_EXTERNAL_LINK_TESTING -D AER_LAYOUT_TESTING \
+    xcrun swiftc -swift-version 5 -parse-as-library -D AER_EXTERNAL_LINK_TESTING -D AER_LAYOUT_TESTING -D AER_MUSIC_TESTING \
         -module-cache-path .build/search-loading-module-cache -target "$(uname -m)-apple-macos14.0" \
         -import-objc-header core/include/aer_core.h \
-        Tests/TestSupport.swift "${AER_SEARCH_SOURCES[@]}" Tests/SearchLoadingTests.swift \
+        Tests/TestSupport.swift "${AER_SEARCH_SOURCES[@]}" Tests/SearchLoadingTests.swift Tests/MusicServiceTests.swift \
         -L core/target/release -laer_core -lsqlite3 -liconv \
         -framework AppKit -framework SwiftUI -framework WebKit -framework Security -o "$AER_SEARCH_BINARY"
 fi

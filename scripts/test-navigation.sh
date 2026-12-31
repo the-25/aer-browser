@@ -31,10 +31,6 @@ cp Resources/Info.plist .build/tests/NavigationTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName aer navigation checks' .build/tests/NavigationTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName aer navigation checks' .build/tests/NavigationTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable navigation-checks' .build/tests/NavigationTests.app/Contents/Info.plist
-xcrun swiftc -swift-version 5 -parse-as-library -module-cache-path .build/module-cache \
-    -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
-    Sources/AerLocalization.swift "${AER_BROWSER_MODEL_SOURCES[@]}" \
-    Sources/SplitLayout.swift Tests/WebNavigationTests.swift \
-    -L core/target/release -laer_core -lsqlite3 -liconv \
-    -framework AppKit -framework SwiftUI -framework WebKit -framework Security -o .build/tests/NavigationTests.app/Contents/MacOS/navigation-checks
+compile_aer_app_test .build/module-cache Tests/WebNavigationTests.swift \
+    -o .build/tests/NavigationTests.app/Contents/MacOS/navigation-checks
 .build/tests/NavigationTests.app/Contents/MacOS/navigation-checks "$(cat "$AER_PORT_FILE")"

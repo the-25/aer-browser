@@ -1,5 +1,9 @@
 """Local fixture to catch aer refresh turning POST responses into GET."""
+import base64
 import http.server
+import io
+import math
+import wave
 import pathlib
 import sys
 import struct
@@ -15,6 +19,26 @@ def png(width, height):
     return content + chunk(b"IDAT", zlib.compress((b"\x00" + bytes([100, 140, 120]) * width) * height)) + chunk(b"IEND", b"")
 
 
+def music_page(seconds=60):
+    # Quiet mono PCM in the page itself, so seeking never depends on HTTP range support.
+    data = io.BytesIO()
+    with wave.open(data, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        cycle = b"".join(struct.pack("<h", int(8 * math.sin(i * math.tau / 40))) for i in range(40))
+        wav.writeframes(cycle * 200 * seconds)
+    source = base64.b64encode(data.getvalue()).decode()
+    return f'''<!doctype html><title>Local audio</title>
+        <style>body {{display:grid;place-items:center;height:100vh;margin:0}}
+        button {{padding:20px 48px;font:18px system-ui}}</style>
+        <audio src="data:audio/wav;base64,{source}" preload="auto"></audio>
+        <button onclick="document.querySelector('audio').play()">Play</button>
+        <script>
+        navigator.mediaSession.metadata = new MediaMetadata({{
+            title: 'Polar Light', artist: 'aer.', artwork: [{{src: '/cdn-icon.png', type: 'image/png'}}]
+        }});
+        </script>'''.encode()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     posts = 0
     ready_loads = 0
@@ -26,6 +50,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         Handler.paths.append(self.path)
+        if self.path == "/music":
+            return self.binary(music_page(), "text/html; charset=utf-8")
         if self.path == "/requests":
             return self.binary(json.dumps({"paths": Handler.paths, "cdnCookies": Handler.cdn_cookies,
                                            "popupRequests": Handler.popup_requests}).encode(), "application/json")
@@ -41,6 +67,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.respond("Popup form result", extra_body='<form method="POST" action="/popup-result" target="_blank"><input name="fixture_token" value="post-body-sentinel"><button id="popup-submit">Submit</button></form>')
         if self.path == "/popup-window":
             return self.respond("Popup opener result", extra_body='''<button id="popup-open" onclick="window.aerFixturePopup = window.open('about:blank', 'aerFixturePopup'); if (window.aerFixturePopup) { window.aerFixturePopup.document.write('<title>Written popup result</title><p>Written by the opener</p>'); window.aerFixturePopup.document.close(); }">Open popup</button>''')
+        if self.path == "/wake-preview":
+            time.sleep(0.45)
+            return self.respond("Wake preview result")
+        if self.path == "/wake-no-store":
+            return self.respond("No store result", no_store=True)
         if self.path == "/same-document":
             return self.respond("Same document result", extra_body='<a href="#first" id="fragment-link">Fragment</a>')
         if self.path == "/zoom-redirect":
@@ -116,10 +147,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         Handler.posts += 1
         self.respond(f"POST result {Handler.posts}")
 
-    def respond(self, title, extra_head="", extra_body=""):
+    def respond(self, title, extra_head="", extra_body="", no_store=False):
         content = f"<html><head><title>{title}</title>{extra_head}</head><body>{title}{extra_body}</body></html>".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if no_store:
+            self.send_header("Cache-Control", "private, no-store")
         self.send_header("Set-Cookie", "aer_icon_session=private; Path=/; HttpOnly; SameSite=Lax")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()

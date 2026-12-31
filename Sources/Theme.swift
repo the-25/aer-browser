@@ -1,6 +1,96 @@
 import SwiftUI
 import AppKit
 
+extension ColorScheme {
+    static let themeTransition = Animation.easeOut(duration: 0.16)
+
+    static func interfaceScheme(for theme: String) -> ColorScheme? {
+        switch theme {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+}
+
+struct AerGlass: Equatable {
+    static let transitionDuration = 0.30
+    static let transition = Animation.easeInOut(duration: transitionDuration)
+
+    let strength: Double
+    let frosted: Bool
+
+    // Keep the system glass edges while letting less of the backdrop through.
+    var transmission: Double { strength * (frosted ? 0.48 : 1) }
+    // Only thin the extra material above the window backdrop, never the controls.
+    func toolbarMaterialOpacity(wallpaperTransparency: Int) -> Double {
+        frosted ? 1 : 1 - transmission * (0.30 + 0.20 * Double(wallpaperTransparency) / 100)
+    }
+
+    var fallback: Material { frosted ? .thickMaterial : .regularMaterial }
+}
+
+// System glass still loses a little light when another window becomes key.
+// Restore only that highlight, without changing the focus of the controls above it.
+@available(macOS 26.0, *)
+struct GlassHighlight<S: Shape>: ViewModifier {
+    let shape: S
+    let strength: Double
+    @Environment(\.appearsActive) private var active
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            shape.fill(.white.opacity(active || reduceTransparency ? 0 : strength))
+                .blendMode(.plusLighter)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+// Interpolate the tint on a single live glass surface, including on rapid reversals.
+@available(macOS 26.0, *)
+struct AerGlassTint<S: Shape>: ViewModifier, Animatable {
+    let shape: S
+    let color: Color
+    var opacity: Double
+    var interactive = false
+
+    var animatableData: Double {
+        get { opacity }
+        set { opacity = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.glassEffect(.regular.tint(color.opacity(opacity)).interactive(interactive), in: shape)
+            .environment(\.appearsActive, true)
+    }
+}
+
+/// A narrow reflection along the bevel keeps the centre clear for text.
+struct SearchGlassReflection<S: InsettableShape>: View {
+    let shape: S
+    let strength: Double
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let glint = Color.white.opacity(dark ? 0.47 : 0.96)
+        let shade = Color.black.opacity(dark ? 0.25 : 0.13)
+        shape.fill(LinearGradient(colors: [.white.opacity(dark ? 0.10 : 0.28), .clear,
+                                           .clear, .white.opacity(dark ? 0.04 : 0.16)],
+                                  startPoint: .top, endPoint: .bottom))
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [glint, .clear, shade, glint],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing),
+                                   lineWidth: 1)
+            }
+            .opacity(strength)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct AerPowerSavingMotionKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -19,7 +109,7 @@ enum AerControlMotion {
         reduceMotion ? nil : .timingCurve(0.2, 0.7, 0.25, 1, duration: 0.15)
     }
     static func pageLayout(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .timingCurve(0.22, 0.72, 0.24, 1, duration: 0.28)
+        reduceMotion ? nil : .timingCurve(0.28, 0.12, 0.24, 1, duration: 0.30)
     }
 }
 
@@ -116,18 +206,16 @@ struct AerPalette {
         if neutral {
             controlAccent = Color(hex: 0x62666B)
             if scheme == .dark {
-                canvas = Color(hex: 0x171717)
+                canvas = Color(hex: 0x222428)
                 ink = Color(hex: 0xF1F1F1)
                 subtle = Color(hex: 0xD1D1D1)
                 rule = Color(hex: 0x494949)
                 accent = Color(hex: 0xE4E4E4)
-                floating = Color(hex: 0x262626)
+                floating = Color(hex: 0x2B2D32)
                 shade = Color.black.opacity(0.84)
                 shadow = Color.black.opacity(0.24)
             } else {
-                // Match WebKit's blank light page while its own colour is
-                // still unknown, avoiding a temporary darker header band.
-                canvas = Color.white
+                canvas = Color(hex: 0xF4F5F7)
                 ink = Color(hex: 0x292929)
                 subtle = Color(hex: 0x626262)
                 rule = Color(hex: 0xD4D4D4)
@@ -253,6 +341,16 @@ enum AerText {
     static var pageFailed: String { AerL10n.string("This page couldn't load") }
     static var retry: String { AerL10n.string("Try again") }
     static var storageFailed: String { AerL10n.string("Unable to save data") }
+}
+
+enum AdaptiveGlassColor {
+    // Keep the hue, but avoid muddy black tints and exaggerated near-neutral colors.
+    static func accent(_ source: NSColor?) -> NSColor? {
+        guard let color = source?.usingColorSpace(.sRGB), color.alphaComponent > 0.5,
+              color.saturationComponent * color.brightnessComponent >= 0.09 else { return nil }
+        return NSColor(hue: color.hueComponent, saturation: min(0.88, color.saturationComponent),
+                       brightness: max(0.72, color.brightnessComponent), alpha: 1)
+    }
 }
 
 /// Samples only the transient visible WebKit snapshot; no page data is saved.

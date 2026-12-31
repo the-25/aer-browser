@@ -453,19 +453,127 @@ fn spaces_and_tab_membership_survive_reopening() -> TestResult {
     let fixture = Fixture::new()?;
     let core = fixture.open()?;
     let spaces = json!({"activeSpaceID":"work", "spaces":[
-        {"id":"default","name":"Личное","symbol":"house.fill","color":0},
-        {"id":"work","name":"Работа","symbol":"","color":2}
+        {"id":"default","name":"Личное","symbol":"house.fill","color":7},
+        {"id":"work","name":"Работа","symbol":"","color":6}
     ], "membership":{"a":"default","b":"work"}, "lastPage":{"default":"a","work":"b"},
         "externalLinkRules":{"work.test":"work"}});
     let command = json!({"op":"save_session", "pages":[
         {"id":"a","title":"A","url":"https://a.test","pinned":false},
         {"id":"b","title":"B","url":"https://b.test","pinned":false}
     ], "activeID":"b", "splitGroups":[], "spaces":spaces});
-    core.success(command)?;
+    core.success(command.clone())?;
+    let mut invalid = command;
+    invalid["spaces"]["spaces"][1]["color"] = json!(8);
+    check(core.envelope(invalid)?["ok"] == false, "Space color index 8 must be rejected")?;
     drop(core);
     let reopened = fixture.open()?.snapshot()?;
     check(reopened["spaces"] == spaces, "Spaces and membership must survive reopening")?;
     check(reopened["pages"].as_array().map_or(false, |pages| pages.len() == 2), "Both spaces' tabs must survive")
+}
+
+#[test]
+fn extended_space_colors_remain_readable_by_legacy_sessions() -> TestResult {
+    let fixture = Fixture::new()?;
+    let spaces = json!({
+        "activeSpaceID":"default",
+        "spaces":[
+            {"id":"default","name":"Personal","symbol":"","color":6},
+            {"id":"work","name":"Work","symbol":"","color":7}
+        ],
+        "membership":{"a":"default"}, "lastPage":{"default":"a"}
+    });
+    let save = |session: &Value| -> TestResult {
+        let result = fixture.open()?.success(json!({
+            "op":"save_session", "spaces":session, "activeID":"a", "splitGroups":[],
+            "pages":[{"id":"a","title":"A","url":"https://a.test","pinned":true}]
+        }))?;
+        check(result["spaces"] == *session, "Saving must return the chosen colors")
+    };
+    save(&spaces)?;
+
+    // 1.3.4 rejects both unknown JSON fields and color indices above 5.
+    let raw: String = fixture.connection()?
+        .query_row("SELECT spaces FROM session_state WHERE singleton=1", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    let legacy: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    let mut restored = legacy.clone();
+    for index in 0..2 {
+        let color = legacy["spaces"][index]["color"].as_u64().ok_or("Missing legacy color")?;
+        check(color < 6, "Stored space must use a 1.3.4 color")?;
+        restored["spaces"][index]["color"] = spaces["spaces"][index]["color"].clone();
+    }
+    check(restored == spaces, "Only color indices may differ in legacy JSON")?;
+    check(fixture.open()?.snapshot()?["spaces"] == spaces, "Both extended colors must reopen")?;
+
+    // Simulate a 1.3.4 save that only knows the original session_state column.
+    let legacy_write = |session: &Value| -> TestResult {
+        fixture.connection()?.execute(
+            "UPDATE session_state SET spaces=?1 WHERE singleton=1", [session.to_string()]
+        ).map_err(|error| error.to_string())?;
+        Ok(())
+    };
+    let mut edited = legacy.clone();
+    let base = legacy["spaces"][0]["color"].as_u64().ok_or("Missing base color")?;
+    edited["spaces"][0]["color"] = json!((base + 1) % 6);
+    legacy_write(&edited)?;
+    let reopened = fixture.open()?.snapshot()?;
+    check(reopened["spaces"]["spaces"][0] == edited["spaces"][0],
+          "A different color selected in 1.3.4 must override the extended color")?;
+    check(reopened["spaces"]["spaces"][1] == spaces["spaces"][1],
+          "A legacy save must preserve the unchanged space's extended color")?;
+
+    // Selecting the exact fallback and deleting the other space must clear
+    // both overrides, even if 1.3.4 later reintroduces the deleted space ID.
+    save(&spaces)?;
+    let mut reduced = legacy.clone();
+    reduced["spaces"] = json!([legacy["spaces"][0]]);
+    save(&reduced)?;
+    check(fixture.open()?.snapshot()?["spaces"] == reduced, "Explicit base color must reopen")?;
+    legacy_write(&legacy)?;
+    check(fixture.open()?.snapshot()?["spaces"] == legacy,
+          "Deleted or reset space colors must not reappear")
+}
+
+#[test]
+fn existing_lab_colors_migrate_on_open_and_survive_import() -> TestResult {
+    let fixture = Fixture::new()?;
+    let spaces = json!({
+        "activeSpaceID":"work", "spaces":[{"id":"work","name":"Work","symbol":"","color":7}],
+        "membership":{"a":"work"}, "lastPage":{"work":"a"}
+    });
+    fixture.open()?.success(json!({
+        "op":"save_session", "spaces":spaces, "activeID":"a", "splitGroups":[],
+        "pages":[{"id":"a","title":"A","url":"https://a.test","pinned":false}]
+    }))?;
+    let db = fixture.connection()?;
+    db.execute_batch("ALTER TABLE session_state DROP COLUMN space_colors")
+        .map_err(|error| error.to_string())?;
+    db.execute("UPDATE session_state SET spaces=?1", [spaces.to_string()])
+        .map_err(|error| error.to_string())?;
+    let core = fixture.open()?;
+    check(core.snapshot()?["spaces"] == spaces, "Migration must retain the lab color")?;
+    let raw: String = db.query_row("SELECT spaces FROM session_state", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    let base: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    check(base["spaces"][0]["color"] == 0, "First open must already allow a downgrade")?;
+    drop(core);
+    // A pre-fix build can save its inline colors again after migration.
+    db.execute("UPDATE session_state SET spaces=?1", [spaces.to_string()])
+        .map_err(|error| error.to_string())?;
+    let core = fixture.open()?;
+    let projected: String = db.query_row("SELECT spaces FROM session_state", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    check(projected == raw, "Repeated old lab writes must remain downgradeable")?;
+    core.success(json!({"op":"import_browser","history":[],"sites":[],
+        "tabs":[{"title":"B","url":"https://b.test","pinned":false}]}))?;
+    drop(core);
+    let imported = fixture.open()?.snapshot()?;
+    check(imported["spaces"]["spaces"][0]["color"] == 7, "Import must preserve the override")?;
+    db.execute("UPDATE session_state SET space_colors='bad json'", [])
+        .map_err(|error| error.to_string())?;
+    let recovered = fixture.open()?.snapshot()?;
+    check(recovered["spaces"]["spaces"] == base["spaces"] && recovered["pages"] == imported["pages"],
+          "Broken optional colors must not prevent recovery of spaces and tabs")
 }
 
 #[test]

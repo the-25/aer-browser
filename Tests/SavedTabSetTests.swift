@@ -106,7 +106,7 @@ import WebKit
         parent.orderBack(nil)
         defer { parent.orderOut(nil) }
         SavedTabSetsSheet.present(for: privateModel, in: parent)
-        try require(parent.attachedSheet == nil, "Private model must not present the sheet")
+        try require(privateModel.panel == nil && parent.attachedSheet == nil, "Private model must not present saved sets")
         let toolbar = AerToolbarMenuButton()
         parent.contentView = toolbar
         toolbar.savedTabSets = { window in SavedTabSetsSheet.present(for: reopened, in: window) }
@@ -119,16 +119,17 @@ import WebKit
         try require(entry.isHidden && !entry.isEnabled, "Private toolbar must not expose saved sets")
         _ = NSApp.sendAction(action, to: entry.target, from: entry)
         try await Task.sleep(for: .milliseconds(50))
-        try require(parent.attachedSheet == nil, "Private toolbar action must not open a sheet")
+        try require(reopened.panel == nil && parent.attachedSheet == nil, "Private toolbar action must not open saved sets")
         toolbar.isPrivate = false
         toolbar.refreshLocalizedLabels()
         try require(!entry.isHidden && entry.isEnabled)
         try require(items[index - 1].title == AerL10n.string("Reopen Closed Tab"))
+        reopened.searchExpanded = true
         _ = NSApp.sendAction(action, to: entry.target, from: entry)
-        for _ in 0..<20 where parent.attachedSheet == nil { try await Task.sleep(for: .milliseconds(25)) }
-        guard let sheet = parent.attachedSheet else { throw TestFailure(description: "Native tab set sheet did not attach") }
-        try require(sheet.title == AerL10n.string("Saved Tab Sets") && sheet.contentViewController != nil)
-        parent.endSheet(sheet)
+        for _ in 0..<20 where reopened.panel == nil { try await Task.sleep(for: .milliseconds(25)) }
+        try require(reopened.panel == .savedTabSets && parent.attachedSheet == nil && !reopened.searchExpanded,
+                    "Saved sets must replace search with an in-window panel without dimming the browser")
+        reopened.panel = nil
         reopened.shutdown()
     }
 }

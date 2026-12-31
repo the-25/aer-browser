@@ -37,16 +37,18 @@ import WebKit
         fresh.updatePreferences(englishPreferences)
         let importedBookmark = ImportedSite(title: "Imported bookmark", url: "https://bookmark.example/")
         try await fresh.importBrowserData(BrowserImportPayload(browser: .chrome, history: [], sites: [importedBookmark]))
+        let welcomeFocus = fresh.searchFocusToken
         await fresh.completeSetup()
         try require(!fresh.welcomePresented && !fresh.setupSaving && fresh.setupError == nil)
-        try require(fresh.setupGuidePresented && fresh.isNewPage && !fresh.searchExpanded,
-                    "First-run completion must show the guide over the new tab")
-        let guideFocus = fresh.searchFocusToken
-        fresh.dismissSetupGuide()
-        try require(!fresh.setupGuidePresented && fresh.searchFocusToken == guideFocus + 1,
-                    "Declining the guide must return focus to search")
+        try require(fresh.isNewPage && !fresh.searchExpanded && fresh.panel == nil &&
+                    fresh.searchFocusToken == welcomeFocus + 1,
+                    "Completing Welcome must focus the new tab's search field immediately")
+        try require(HomeBackground.selected(in: fresh.preferences) == .opal,
+                    "First-run setup must select Opal")
         let complete = try await store.execute(["op": "snapshot"])
         try require(complete.setupCompleted == true && complete.preferences.palette == "graphite" && complete.preferences.searchEngine == "yandex" && complete.preferences.language == "ru")
+        try require(HomeBackground.selected(in: complete.preferences) == .opal,
+                    "The first-run wallpaper must persist")
         try require(complete.preferences.appearance.hiddenHomeItems == [.bookmarks] && !fresh.hasCustomSpaces,
                     "First-run completion must hide bookmarks and leave spaces unavailable until created")
         try require(complete.bookmarks.map(\.url) == [importedBookmark.url],
@@ -54,24 +56,25 @@ import WebKit
         let reopened = BrowserModel(store: store, websiteDataStore: .nonPersistent(), automaticallyShowWelcome: true)
         await reopened.restore()
         try require(reopened.preferences.language == "ru" && AerL10n.language == "ru", "Restore synchronizes persisted language with shared copy")
-        try require(!reopened.welcomePresented && !reopened.setupGuidePresented,
-                    "Completed setup and its guide must not appear on later launches")
+        try require(!reopened.welcomePresented && reopened.panel == nil,
+                    "Completed setup must not appear on later launches")
         reopened.showWelcome(); reopened.dismissWelcome()
-        try require(!reopened.welcomePresented && reopened.welcomeCanDismiss && !reopened.setupGuidePresented,
-                    "Closing a replay early must dismiss welcome without showing the guide")
+        try require(!reopened.welcomePresented && reopened.welcomeCanDismiss && reopened.panel == nil,
+                    "Closing a replay early must return to browsing")
         var restoredControls = reopened.preferences
         restoredControls.appearance.hiddenHomeItems = [.reload]
+        HomeBackground.frost.select(in: &restoredControls)
         reopened.updatePreferences(restoredControls)
         reopened.showWelcome()
+        let replayFocus = reopened.searchFocusToken
         await reopened.completeSetup()
-        try require(!reopened.welcomePresented && reopened.setupGuidePresented &&
-                    reopened.preferences.appearance.hiddenHomeItems == [.reload],
-                    "Completing a replay must show the guide and preserve the existing home controls")
-        reopened.dismissSetupGuide()
-        reopened.showWelcome()
-        await reopened.completeSetup()
-        try require(reopened.setupGuidePresented, "The guide must appear after every completed replay")
-        reopened.dismissSetupGuide()
+        try require(!reopened.welcomePresented && reopened.panel == nil &&
+                    reopened.searchFocusToken == replayFocus + 1 &&
+                    reopened.preferences.appearance.hiddenHomeItems == [.reload] &&
+                    HomeBackground.selected(in: reopened.preferences) == .frost,
+                    "Completing a replay must refocus search and preserve home controls and wallpaper")
+        reopened.openSearch()
+        try require(reopened.searchExpanded, "Search must be available immediately after replay")
 
         let imports = CoreStore(databaseURL: folder.appendingPathComponent("imports.sqlite3"))
         let existing = [PageRecord(id: "home", title: "New Tab", url: ""),

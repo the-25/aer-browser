@@ -109,15 +109,18 @@ import WebKit
         try require(landing.bounds.width > 0 && landing.bounds.height > 0,
                     "The landing presentation must have a real native rendered surface")
         host.layoutSubtreeIfNeeded()
-        let landingViewport = b.bounds.size
         guard let strip = find(NSUserInterfaceItemIdentifier("aer-layout-tab-strip"), in: host) else {
-            throw TestFailure(description: "A selected detached pane must have a mounted tab row")
+            throw TestFailure(description: "The landing fixture requires the real top tab strip")
         }
-        let row = strip.convert(strip.bounds, to: host)
-        let availableHeight = host.isFlipped ? host.bounds.maxY - row.maxY : row.minY - host.bounds.minY
-        let expected = CGSize(width: host.bounds.width, height: availableHeight)
-        try require(landingViewport == expected && landingViewport != viewportBefore,
-                    "The selected WebView must immediately fill the measured area below the tab row while only the card animates: native=\(landingViewport), available=\(expected)")
+        let stripFrame = strip.convert(strip.bounds, to: host)
+        let expectedHeight = host.isFlipped ? host.bounds.maxY - stripFrame.maxY : stripFrame.minY - host.bounds.minY
+        let finalViewport = CGSize(width: host.bounds.width, height: expectedHeight)
+        let landingViewport = b.bounds.size
+        let documentViewport = try await b.evaluateJavaScript("window.innerWidth + ',' + window.innerHeight") as? String
+        let expectedDocumentViewport = "\(Int(finalViewport.width)),\(Int(finalViewport.height))"
+        try require(landingViewport == finalViewport && landingViewport != viewportBefore &&
+                    documentViewport == expectedDocumentViewport,
+                    "The selected WebView must fill the space below the visible header while only the tab card animates: expected=\(finalViewport), native=\(landingViewport), document=\(documentViewport ?? "nil")")
         if !privateMode { try writeBitmap(host, name: "pane-landing-preview") }
         if privateMode {
             window.observeLandingEscape = true
@@ -135,9 +138,9 @@ import WebKit
                     model.activeID == "B" && window.firstResponder === responderBefore && window.frame == windowBefore &&
                     !model.canReopenClosedPage,
                     "Landing must reveal the actual selected tab while retaining native documents, focus, window geometry and undo state")
-        let finalDocument = try await b.evaluateJavaScript("window.innerWidth + ',' + window.innerHeight") as? String
-        try require(b.bounds.size == landingViewport && finalDocument == "\(Int(expected.width)),\(Int(expected.height))",
-                    "Finishing the cosmetic landing must not resize the native or DOM viewport again")
+        let settledDocumentViewport = try await b.evaluateJavaScript("window.innerWidth + ',' + window.innerHeight") as? String
+        try require(b.bounds.size == landingViewport && settledDocumentViewport == documentViewport,
+                    "The decorative landing handoff must not resize the already committed native or document viewport")
         let marker = try await b.evaluateJavaScript("window.aerAnimationMarker") as? String
         let draft = try await b.evaluateJavaScript("document.getElementById('draft').value") as? String
         try require(marker == "retained-B" && draft == "unsent-B", "The landing effect must retain the source page's JavaScript and unsent form")

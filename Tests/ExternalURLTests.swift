@@ -180,18 +180,18 @@ import WebKit
         model.openExternalURLs([first])
         try require(model.welcomePresented && model.externalLinkSpaceRequest == nil, "Welcome must queue the chooser")
         await model.completeSetup()
-        try require(model.setupGuidePresented && model.externalLinkSpaceRequest == nil,
-                    "The setup guide must appear before the external chooser")
-        model.dismissSetupGuide()
-        guard let afterGuide = model.externalLinkSpaceRequest else { throw TestFailure(description: "Guide did not release its queued chooser") }
+        guard !model.welcomePresented, let afterWelcome = model.externalLinkSpaceRequest else {
+            throw TestFailure(description: "Completing Welcome must immediately release the queued chooser")
+        }
+        try require(afterWelcome.urls == [first], "The chooser must retain the URL queued during Welcome")
         model.removeSpace(work)
-        model.resolveExternalLinkSpaceRequest(afterGuide.id, spaceID: work)
+        model.resolveExternalLinkSpaceRequest(afterWelcome.id, spaceID: work)
         try require(model.externalLinkSpaceRequest == nil && model.previewSpaceID == "default" &&
                     model.activePage?.url == first.absoluteString, "Removing a selected Space must not lose its URL when only the default remains")
         model.openExternalURLs([second])
         try require(model.externalLinkSpaceRequest == nil && model.activePage?.url == second.absoluteString,
                     "With only one Space the app must open directly even when the switch is enabled")
-        print("PASS: external Space prompt, exact rules, ordered multi-batch choice, explicit cancel, setup guide, destination removal and saved opt-in")
+        print("PASS: external Space prompt, exact rules, ordered multi-batch choice, explicit cancel, Welcome queue, destination removal and saved opt-in")
     }
 
     private static func json<T: Encodable>(_ value: T) throws -> Any {

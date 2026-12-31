@@ -266,36 +266,40 @@ struct KeyboardShortcutsView: View {
     }
 
     private var allShortcuts: some View {
-        LazyVStack(alignment: .leading, spacing: 26) {
+        let columns = [GridItem(.adaptive(minimum: 228), spacing: 22, alignment: .leading)]
+        return VStack(alignment: .leading, spacing: 18) {
             ForEach(AerKeyboardShortcuts.sections) { section in
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(section.title)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.subtle)
+                        .accessibilityAddTraits(.isHeader)
                     if let detail = section.detail {
                         Text(detail)
                             .font(.system(size: 11))
                             .foregroundStyle(palette.subtle)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(spacing: 0) {
+                    LazyVGrid(columns: columns, spacing: 0) {
                         ForEach(section.shortcuts) { shortcut in
-                            HStack(spacing: 16) {
+                            HStack(spacing: 6) {
                                 Text(shortcut.action)
                                     .font(.system(size: 13))
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
-                                shortcutControls(shortcut)
+                                HStack(spacing: 5) { shortcutControls(shortcut) }
+                                    .fixedSize()
                             }
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 5)
+                            .frame(minHeight: 34)
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(palette.rule.opacity(0.55))
+                                    .frame(height: 1)
+                                    .allowsHitTesting(false)
+                            }
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("aer-shortcut-\(shortcut.id)")
                             .id(shortcut.id)
-                            if shortcut.id != section.shortcuts.last?.id {
-                                Rectangle()
-                                    .fill(palette.rule.opacity(0.5))
-                                    .frame(height: 1)
-                                    .accessibilityHidden(true)
-                            }
                         }
                     }
                 }

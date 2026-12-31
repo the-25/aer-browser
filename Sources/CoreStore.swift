@@ -13,6 +13,10 @@ final class CoreStore {
     private let databaseURL: URL?
     private let protectsProfile: Bool
     let isInMemory: Bool
+    var profileCreatedAt: Date? {
+        guard let databaseURL else { return nil }
+        return try? databaseURL.resourceValues(forKeys: [.creationDateKey]).creationDate
+    }
     var savedTabSetsURL: URL? { databaseURL?.appendingPathExtension("tab-sets.json") }
     var extensionDirectory: URL? { databaseURL?.appendingPathExtension("extensions") }
     var siteIconDirectory: URL? { databaseURL?.appendingPathExtension("icons") }
@@ -51,9 +55,43 @@ final class CoreStore {
         // Encode before enqueuing so a caller cannot mutate the request later.
         let encoded: Result<Data, Error> = Result { try JSONSerialization.data(withJSONObject: command) }
         let readsSnapshot = command.count == 1 && command["op"] as? String == "snapshot"
+        enqueue(readsSnapshot: readsSnapshot, encode: { try encoded.get() }, completion: completion)
+    }
+
+    private struct SessionCommand: Encodable {
+        let op = "save_session"
+        let activeID: String
+        let pages: [PageRecord]
+        let splitLayout: SplitLayoutState?
+        let splitGroups: [SplitGroupState]
+        let spaces: BrowserSpaceSession
+    }
+
+    // Capture value types at submission. Encoding occupies the same queue slot
+    // as the write, so later commands and flush cannot overtake it.
+    func submitSession(activeID: String, pages: [PageRecord], splitLayout: SplitLayoutState?,
+                       splitGroups: [SplitGroupState], spaces: BrowserSpaceSession,
+                       completion: @escaping (Result<Snapshot, Error>) -> Void) {
+        enqueue(readsSnapshot: false, encode: {
+            let encoder = JSONEncoder()
+            for urlLimit in [8192, 4096, 2048, 1024, 512, 0] {
+                let bounded = pages.map {
+                    $0.boundedForStorage(urlLimit: urlLimit, titleLimit: urlLimit == 0 ? 64 : 512)
+                }
+                let command = SessionCommand(activeID: activeID, pages: bounded, splitLayout: splitLayout,
+                                             splitGroups: splitGroups, spaces: spaces)
+                let data = try encoder.encode(command)
+                if data.count <= Self.maximumCommandBytes { return data }
+            }
+            throw CoreStoreError(message: "Input exceeds the 1 MiB limit")
+        }, completion: completion)
+    }
+
+    private func enqueue(readsSnapshot: Bool, encode: @escaping () throws -> Data,
+                         completion: @escaping (Result<Snapshot, Error>) -> Void) {
         queue.async { [self] in
             let result = Result { () throws -> Snapshot in
-                let data = try encoded.get()
+                let data = try encode()
                 if let failure = initializationFailure {
                     // A later write must not reopen storage and replace a session
                     // that the model has not restored. Recovery starts with a read.

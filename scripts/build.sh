@@ -28,13 +28,10 @@ if [[ "${1:-}" == --preview ]]; then
         -c 'Delete :CFBundleURLTypes' build/aer.app/Contents/Info.plist
 fi
 cp Resources/ThirdPartyNotices.txt build/aer.app/Contents/Resources/ThirdPartyNotices.txt
-cp Resources/Brand/aer.icns build/aer.app/Contents/Resources/aer.icns
+cp Resources/Brand/*.svg Resources/Brand/aer.icns build/aer.app/Contents/Resources/
 cp -R Resources/ImportBrowserIcons build/aer.app/Contents/Resources/
-if [[ -f Resources/setup-guide.mp4 ]]; then
-    cp Resources/setup-guide.mp4 build/aer.app/Contents/Resources/
-else
-    rm -f build/aer.app/Contents/Resources/setup-guide.mp4
-fi
+# Remove the retired video from incremental builds.
+rm -f build/aer.app/Contents/Resources/setup-guide.mp4
 strip -x build/aer.app/Contents/MacOS/aer
 codesign --force --sign - build/aer.app
 printf '%s\n' "Готово: $AER_ROOT/build/aer.app"

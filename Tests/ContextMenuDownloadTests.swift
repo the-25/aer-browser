@@ -77,6 +77,13 @@ import WebKit
             }
             downloads.clearFinished()
             destination = folder.appendingPathComponent("linked-file.txt")
+            let peek = MenuDownloadSelection(kind: "peek")
+            try await peek.select(in: view, point: CGPoint(x: 80, y: 260), window: window)
+            try await wait("Peek menu action must target the clicked link") { model.linkPeekURL?.path == "/plain" }
+            try require(view.url == source && downloads.items.isEmpty && model.pages.count == 1,
+                        "Peek must preserve its source without starting a download")
+            model.linkPeekURL = nil
+            print("PASS: native Peek Link targets the clicked link")
             let fileTracker = MenuDownloadSelection(kind: "link")
             try await fileTracker.select(in: view, point: CGPoint(x: 80, y: 260), window: window)
             try await wait("Download Linked File must enter the same manager") { downloads.items.first?.status == .completed }
@@ -108,12 +115,17 @@ import WebKit
             MainActor.assumeIsolated {
                 guard let self, let menu = notification.object as? NSMenu else { return }
                 self.observedMenu = true
-                guard let index = menu.items.firstIndex(where: { item in
-                    let id = item.identifier?.rawValue ?? ""
-                    return self.kind == "image" ? id.contains("DownloadImage") : id.contains("DownloadLinkedFile")
-                }) else { menu.cancelTrackingWithoutAnimation(); return }
                 RunLoop.main.perform(inModes: [.common, .eventTracking]) {
                     MainActor.assumeIsolated {
+                        guard let index = menu.items.firstIndex(where: { item in
+                            let id = item.identifier?.rawValue ?? ""
+                            if self.kind == "peek" { return id == "aer-peek-link" }
+                            return self.kind == "image" ? id.contains("DownloadImage") : id.contains("DownloadLinkedFile")
+                        }) else {
+                            print("Missing menu item", self.kind, menu.items.compactMap { $0.identifier?.rawValue })
+                            menu.cancelTrackingWithoutAnimation()
+                            return
+                        }
                         self.selected = true
                         menu.performActionForItem(at: index)
                         menu.cancelTrackingWithoutAnimation()
@@ -129,7 +141,7 @@ import WebKit
         NSApp.postEvent(event, atStart: false)
         let deadline = ContinuousClock.now + .seconds(5)
         while !selected && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        try require(observedMenu && selected, "Actual native context menu must expose the requested download item")
+        try require(observedMenu && selected, "Actual native context menu must expose the requested \(kind) item")
     }
 }
 private extension Array where Element == UInt8 {

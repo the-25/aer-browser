@@ -69,7 +69,6 @@ import SwiftUI
         }
         .padding(12)
         .foregroundStyle(palette.ink)
-        .background(palette.floating)
         .focusable()
         .focusEffectDisabled()
         .focused($keyboardActive)

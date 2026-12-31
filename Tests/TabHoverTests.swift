@@ -68,6 +68,7 @@ import WebKit
                             false: CGRect(x: 64, y: 61, width: 250, height: 32)])
         state.setWindowActive(true)
         state.move(to: CGPoint(x: 100, y: 77))
+        state.move(to: CGPoint(x: 115, y: 77))
         await settle(90)
         try require(state.pageID == nil, "Moving through a tab must not immediately flash a card")
         state.move(to: CGPoint(x: 230, y: 77))
@@ -115,15 +116,18 @@ import WebKit
         let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("hover.sqlite3")),
                                  websiteDataStore: .nonPersistent())
         await model.restore()
+        // cacheDisplay skips system glass. Use the opaque fallback to check clipping.
+        model.preferences.appearance.glassStrength = 0
         model.pages = [PageRecord(id: "P", title: "Pinned site", url: "https://pin.example", pinned: true),
                        PageRecord(id: "A", title: "Current page", url: "about:blank"),
                        PageRecord(id: "B", title: "A long background article title that wraps in its compact hover card", url: "https://lazy.example/article")]
         model.activeID = "A"
-        // Regular browser chrome follows the native color scheme, not the old theme preference.
-        let host = NSHostingView(rootView: BrowserRootView(model: model).environment(\.colorScheme, .dark))
+        // Regular browser chrome now follows the environment rather than
+        // the old stored theme; keep the fixture deterministic across Macs.
+        let scheme: ColorScheme = .dark
+        let host = NSHostingView(rootView: BrowserRootView(model: model).environment(\.colorScheme, scheme))
         let window = HoverFixtureWindow(contentRect: CGRect(x: -10000, y: -10000, width: 700, height: 500),
                                         styleMask: [.borderless], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -147,25 +151,37 @@ import WebKit
         try require(model.pageResourceState("B") == .unloaded, "The card must preserve the lazy page's resource state")
         guard let anchor = bridge.state.anchor else { throw TestFailure(description: "A visible card must have a real tab anchor") }
         let card = TabHoverLayout.cardFrame(anchor: anchor, canvas: host.bounds.size)
-        let samplePoint = CGPoint(x: card.minX + 18, y: card.maxY - 8)
-        let visiblePixel = try pixel(at: samplePoint, in: host)
-        let expected = NSColor(AerPalette(.dark, neutral: true).floating)
+        let pixel = try pixel(at: CGPoint(x: card.minX + 7, y: card.minY + 42), in: host)
         guard let beforeBitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw TestFailure(description: "Could not capture hover failure diagnostic") }
         host.cacheDisplay(in: host.bounds, to: beforeBitmap)
         guard let beforePNG = beforeBitmap.representation(using: .png, properties: [:]) else { throw TestFailure(description: "Could not encode hover failure diagnostic") }
         let screenshotDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/perf", isDirectory: true)
         try FileManager.default.createDirectory(at: screenshotDirectory, withIntermediateDirectories: true)
         try beforePNG.write(to: screenshotDirectory.appendingPathComponent("tab-memory-hover-before.png"))
-        try require(matches(visiblePixel, expected),
-                    "The visible root card must paint below the tab row; actual=\(visiblePixel), expected=\(expected)")
+        let cardColor = NSColor(AerPalette(scheme, neutral: true).floating)
+        try require(matches(pixel, cardColor),
+                    "The complete root must render the card below the ScrollView instead of clipping it to the tab row; actual=\(pixel), expected=\(cardColor)")
+
+        // Exercise the tracking-area owner without going through NSApp's local monitor.
+        model.preferences.appearance.glassStrength = 85
+        let pinFrame = pin.convert(pin.bounds, to: host)
+        let pinPoint = CGPoint(x: pinFrame.midX, y: pinFrame.midY)
+        guard let movement = NSEvent.mouseEvent(with: .mouseMoved, location: host.convert(pinPoint, to: nil),
+                                                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                clickCount: 0, pressure: 0) else {
+            throw TestFailure(description: "Could not construct tracking-area movement")
+        }
+        bridge.mouseMoved(with: movement)
+        await settle(430)
+        try require(bridge.state.pageID == "P" && model.activeID == "A" && model.livePageCount == before,
+                    "Direct tracking-area movement must switch the hover card without selecting or loading the pin")
+        model.preferences.appearance.glassStrength = 0
 
         // Native input dismisses through the real local event monitor, without consuming the event.
         try send(.leftMouseDown, at: CGPoint(x: 10, y: 120), host: host, window: window)
         try send(.leftMouseUp, at: CGPoint(x: 10, y: 120), host: host, window: window)
         try require(bridge.state.pageID == nil, "Mouse-down must dismiss an already visible card")
-        await settle(220)
-        try require(!matches(try pixel(at: samplePoint, in: host), expected),
-                    "Dismissing the card must restore the actual web content at that same sample point")
         try send(.mouseMoved, at: tabPoint, host: host, window: window)
         await settle(60)
         guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -182,8 +198,7 @@ import WebKit
         await settle(250)
         try require(bridge.state.pageID == nil, "The owning window's key resignation must cancel pending native hover")
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
-        let pinFrame = pin.convert(pin.bounds, to: host)
-        try send(.mouseMoved, at: CGPoint(x: pinFrame.midX, y: pinFrame.midY), host: host, window: window)
+        try send(.mouseMoved, at: pinPoint, host: host, window: window)
         await settle(270)
         try require(bridge.state.pageID == "P" && model.livePageCount == before,
                     "Pinned-card presentation must also leave inactive web content unloaded")

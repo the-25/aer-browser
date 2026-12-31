@@ -15,6 +15,9 @@ import SwiftUI
     private var dwell: Task<Void, Never>?
     private var windowActive = false
     private var suppressed = false
+    var coveredArea = CGRect.null {
+        didSet { if let pointer, coveredArea.contains(pointer) { cancel() } }
+    }
 
     func setLayout(frames: [String: CGRect], bounds: CGRect, pages: [PageRecord]) {
         self.frames = frames
@@ -41,12 +44,9 @@ import SwiftUI
     func move(to point: CGPoint) {
         guard windowActive, !suppressed, point.x.isFinite, point.y.isFinite,
               let id = source(at: point) else { cancel(); return }
+        if candidateID != id { cancel() }
         pointer = point
-        // Native mouse movement can arrive every frame. Only a changed target
-        // schedules work or publishes into SwiftUI.
         guard candidateID != id else { return }
-        cancel()
-        pointer = point
         candidateID = id
         dwell = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(220)) }
@@ -83,7 +83,7 @@ import SwiftUI
     }
 
     private func source(at point: CGPoint) -> String? {
-        guard rowBounds.contains(point) else { return nil }
+        guard rowBounds.contains(point), !coveredArea.contains(point) else { return nil }
         return pages.first { visibleFrame(for: $0)?.contains(point) == true }?.id
     }
 
@@ -101,8 +101,9 @@ import SwiftUI
 
 enum TabHoverLayout {
     static func cardFrame(anchor: CGRect, canvas: CGSize, showsMemory: Bool = false) -> CGRect {
-        let width = min(250, max(0, canvas.width - 24))
-        let height: CGFloat = showsMemory ? 104 : 88
+        let width = min(258, max(0, canvas.width - 24))
+        // Reserve room for a wrapped title and the optional focused-pane caption.
+        let height: CGFloat = showsMemory ? 116 : 96
         let left = min(max(12, anchor.minX), max(12, canvas.width - width - 12))
         let top = min(anchor.maxY + 7, max(0, canvas.height - height - 12))
         return CGRect(x: left, y: top, width: width, height: height)
@@ -217,7 +218,14 @@ struct TabHoverInfo {
     @ObservedObject var model: BrowserModel
     let palette: AerPalette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var memory = TabMemoryMonitor()
+
+    private var glass: AerGlass {
+        let appearance = model.preferences.appearance
+        return AerGlass(strength: reduceTransparency ? 0 : Double(appearance.glassStrength) / 100,
+                        frosted: appearance.frostedGlass)
+    }
 
     private var focusedPageID: String? { state.pageID.map { model.tabFocusedPageID($0) } }
 
@@ -232,9 +240,10 @@ struct TabHoverInfo {
                 TabHoverCard(info: TabHoverInfo(page: page, state: resource, isVisible: model.tabIsVisible(id),
                                                memory: memory.pageID == focusedID ? memory.sample : nil,
                                                paneCount: model.tabPaneCount(id), focusedPage: focusedPage),
-                             icon: model.tabIcon(id), palette: palette)
-                    .frame(width: frame.width, height: frame.height)
-                    .position(x: frame.midX, y: frame.midY)
+                             icon: model.tabIcon(id), palette: palette, glass: glass)
+                    .frame(width: frame.width)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .offset(x: frame.minX, y: frame.minY)
                     .transition(reduceMotion ? .identity : .asymmetric(
                         insertion: .opacity.combined(with: .offset(y: -3)),
                         removal: .opacity.animation(.easeOut(duration: 0.10))))
@@ -254,13 +263,33 @@ private struct TabHoverCard: View {
     let icon: NSImage?
     let palette: AerPalette
 
+    let glass: AerGlass
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(info.title)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(2).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                Group {
+                    if let icon {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                    } else {
+                        AerIcon(info.state == .empty ? .plus : .globe)
+                    }
+                }
+                .frame(width: 18, height: 18)
+                .frame(width: 32, height: 32)
+                .background(palette.ink.opacity(0.065), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(info.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(2).truncationMode(.tail)
+                    Text(info.domain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.subtle)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if info.paneCount > 1 {
                     HStack(spacing: 3) {
                         Image(systemName: "rectangle.split.2x1")
@@ -272,39 +301,44 @@ private struct TabHoverCard: View {
                 }
             }
             HStack(spacing: 5) {
-                if let icon {
-                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 12, height: 12)
-                } else {
-                    AerIcon(.globe).frame(width: 12, height: 12)
+                HStack(spacing: 5) {
+                    Circle().fill(info.isVisible && info.state == .loaded ? palette.success : palette.subtle.opacity(0.65))
+                        .frame(width: 5, height: 5)
+                    Text(info.status)
                 }
-                Text(info.domain).lineLimit(1).truncationMode(.middle)
-                    .layoutPriority(-1)
-                Spacer(minLength: 5)
-                if info.state == .sleeping {
-                    Image(systemName: "moon").font(.system(size: 9))
-                } else {
-                    Circle().fill(info.isVisible && info.state == .loaded ? palette.accent : palette.subtle.opacity(0.6))
-                        .frame(width: 4, height: 4)
-                }
-                Text(info.status).fixedSize()
-            }
-            .font(.system(size: 10)).foregroundStyle(palette.subtle)
-            if let value = info.memoryText {
-                HStack(spacing: 4) {
-                    if let label = info.memoryLabel { Text(label) }
+                .padding(.horizontal, 8)
+                .frame(height: 19)
+                .background(palette.ink.opacity(0.06), in: Capsule())
+                Spacer(minLength: 0)
+                if let value = info.memoryText {
+                    Image(systemName: "memorychip")
                     Text(value).monospacedDigit()
-                    Spacer(minLength: 6)
-                    if let label = info.sharedMemoryLabel { Text(label) }
+                    if let shared = info.sharedMemoryLabel { Text(shared) }
                 }
-                .font(.system(size: 10)).foregroundStyle(palette.subtle)
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(palette.subtle)
+            if let label = info.memoryLabel {
+                Text(label).font(.system(size: 10)).foregroundStyle(palette.subtle)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
         .foregroundStyle(palette.ink)
-        .background(palette.floating, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.rule, lineWidth: 1))
-        .shadow(color: palette.shadow, radius: 8, x: 0, y: 3)
+        .background {
+            if glass.strength == 0 {
+                shape.fill(palette.floating)
+            } else if #available(macOS 26.0, *) {
+                Color.clear.modifier(AerGlassTint(shape: shape, color: palette.floating,
+                                                  opacity: 0.92 - 0.62 * glass.transmission))
+            } else {
+                shape.fill(glass.fallback)
+                    .overlay(shape.fill(palette.floating.opacity(1 - glass.transmission)))
+            }
+        }
+        .overlay(shape.strokeBorder(palette.ink.opacity(0.12), lineWidth: 0.5))
+        .shadow(color: palette.shadow, radius: 14, y: 5)
     }
 }
 
@@ -342,7 +376,13 @@ private struct TabHoverCard: View {
         super.updateTrackingAreas()
     }
 
-    override func mouseEntered(with event: NSEvent) { state.move(to: convert(event.locationInWindow, from: nil)) }
+    // AppKit can deliver tracking-area movement directly to its owner.
+    // move(to:) deduplicates it against the window monitor by tab ID.
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard event.window === window, NSEvent.pressedMouseButtons == 0 else { return }
+        state.move(to: convert(event.locationInWindow, from: nil))
+    }
     override func mouseExited(with event: NSEvent) { state.cancel() }
 
     override func viewDidMoveToWindow() {

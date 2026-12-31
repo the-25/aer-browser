@@ -79,10 +79,16 @@ import Darwin
         try require(sqlite3_exec(writer, "COMMIT", nil, nil, nil) == SQLITE_OK, "Release the fixture writer")
         do { try await pendingImport.value; throw testError("The fixture import must fail") }
         catch is CoreStoreError { }
-        let metadataAfterFailure = try await coreStore.execute(["op": "snapshot"])
-        let persistedTitle = metadataAfterFailure.pages.first { $0.id == model.activeID }?.title
-        try require(persistedTitle == "Title changed during import" && !model.dataImportBusy,
-                    "A failed import must flush deferred live-page metadata")
+        let deadline = ContinuousClock.now + .seconds(4)
+        var persistedTitle: String?
+        repeat {
+            let metadataAfterFailure = try await coreStore.execute(["op": "snapshot"])
+            persistedTitle = metadataAfterFailure.pages.first { $0.id == model.activeID }?.title
+            if persistedTitle == "Title changed during import" || model.sessionSaveError != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        } while ContinuousClock.now < deadline
+        try require(persistedTitle == "Title changed during import" && !model.dataImportBusy && model.sessionSaveError == nil,
+                    "A failed import must flush deferred live-page metadata; persisted=\(persistedTitle ?? "none"), error=\(model.sessionSaveError ?? "none")")
         try require(sqlite3_exec(writer, "DROP TRIGGER reject_fixture_import", nil, nil, nil) == SQLITE_OK, "Remove the fixture trigger")
         print("PASS: live-page metadata persists when a concurrent import fails")
         let userAgent = try await view.evaluateJavaScript("navigator.userAgent") as? String ?? ""
@@ -91,14 +97,20 @@ import Darwin
                      "Sites receive a desktop WebKit-compatible browser identity")
         model.navigate(try fixtureURL(port, path: "/appearance"))
         try await waitForTitle("Appearance result", view)
+        _ = try await view.evaluateJavaScript("document.body.dataset.themeProbe = 'alive'")
         var legacyPreferences = model.preferences
         legacyPreferences.theme = "dark"
         model.updatePreferences(legacyPreferences)
-        model.updateWebAppearance(effectiveDark: true)
+        try require(view.appearance?.name == .darkAqua, "Dark must reach the live page before the next UI update")
         try await waitForJavaScript("getComputedStyle(document.body).backgroundColor", expected: "rgb(20, 20, 20)", view)
-        model.updateWebAppearance(effectiveDark: false)
+        legacyPreferences.theme = "light"
+        model.updatePreferences(legacyPreferences)
+        try require(view.appearance?.name == .aqua && model.webView(for: model.activeID) === view,
+                    "Light must reach the same live page synchronously")
         try await waitForJavaScript("getComputedStyle(document.body).backgroundColor", expected: "rgb(245, 245, 245)", view)
-        print("PASS: system appearance changes reach site CSS without reloading or recoloring images")
+        let themeProbe = try await view.evaluateJavaScript("document.body.dataset.themeProbe") as? String
+        try require(themeProbe == "alive", "Changing theme must retain the live document")
+        print("PASS: appearance changes reach site CSS without reloading the document")
         try await waitForIcon(model)
         print("PASS: same-origin favicon reaches the page without a third-party proxy")
         model.navigate(try fixtureURL(port, path: "/bounded-icons"))

@@ -115,6 +115,9 @@ struct AddressTextField: NSViewRepresentable {
 
     func updateNSView(_ field: AerTextField, context: Context) {
         context.coordinator.parent = self
+        if field.isEnabled != context.environment.isEnabled {
+            field.isEnabled = context.environment.isEnabled
+        }
         field.setAccessibilityLabel(AerText.address)
         if field.stringValue != text { field.stringValue = text }
         field.placeholderSuppressed = placeholderHidden

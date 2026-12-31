@@ -19,6 +19,7 @@ extension DownloadButtonVisibility {
 @MainActor struct DownloadShelfButton: View {
     @Environment(\.toolbarDockActionGate) private var canAct
     @Environment(\.toolbarDockPaintOpacity) private var dockPaint
+    @Environment(\.toolbarGlyphs) private var glyphs
     @ObservedObject var manager: DownloadManager
     let palette: AerPalette
     @Binding var presented: Bool
@@ -43,7 +44,7 @@ extension DownloadButtonVisibility {
             if presented { presented = false }
             else { open() }
         } label: {
-            AerIcon(.download).frame(width: 19, height: 19)
+            glyphs.icon(.download)
                 .frame(width: controlWidth, height: 32)
                 .contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) {
@@ -58,10 +59,6 @@ extension DownloadButtonVisibility {
         .accessibilityLabel(AerL10n.string("Downloads"))
         .accessibilityIdentifier("aer-downloads")
         .anchorPreference(key: DownloadShelfAnchorKey.self, value: .bounds) { $0 }
-        .popover(isPresented: $presented, arrowEdge: .top) {
-            DownloadsView(manager: manager, palette: palette, dismiss: { presented = false })
-                .onExitCommand { presented = false }
-        }
     }
 }
 

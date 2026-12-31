@@ -3,6 +3,12 @@ import SwiftUI
 
 #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
 @MainActor struct SavedTabSetsSheet: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.aerPowerSavingMotion) private var powerSaving
+    @FocusState private var editing: Bool
+    @State private var hovered: UUID?
     let model: BrowserModel
     let dismiss: () -> Void
     @State private var sets: [SavedTabSet] = []
@@ -17,93 +23,75 @@ import SwiftUI
     }
 
     static func present(for model: BrowserModel, in parent: NSWindow) {
-        guard model.canManageSavedTabSets, parent.attachedSheet == nil else { return }
-        let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400),
-                            styleMask: [.titled], backing: .buffered, defer: false)
-        sheet.title = AerL10n.string("Saved Tab Sets")
-        sheet.titleVisibility = .hidden
-        sheet.isReleasedWhenClosed = false
-        sheet.contentViewController = NSHostingController(rootView: SavedTabSetsSheet(model: model, dismiss: {
-            [weak parent, weak sheet] in
-            if let sheet, parent?.attachedSheet === sheet { parent?.endSheet(sheet) }
-        }))
-        parent.beginSheet(sheet)
+        guard model.canManageSavedTabSets, model.panel == nil,
+              parent.attachedSheet == nil else { return }
+        model.dismissTabs(restoreSearch: false)
+        model.dismissSearch()
+        model.panel = .savedTabSets
+    }
+
+    private var palette: AerPalette { AerPalette(scheme, neutral: true) }
+    private var motion: Animation? {
+        AerControlMotion.panel(reduceMotion: reduceMotion || powerSaving || !model.preferences.appearance.interfaceAnimations)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
-            HStack(alignment: .center, spacing: 11) {
-                Image(systemName: "square.on.square")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 39, height: 39)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image(systemName: "square.stack").font(.system(size: 16, weight: .medium))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(AerL10n.string("Saved Tab Sets")).font(.title2.weight(.semibold))
-                    Text(AerL10n.string("Save tabs from this Space to reopen later."))
-                        .font(.callout).foregroundStyle(.secondary)
+                Text(AerL10n.string("Saved Tab Sets"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                if !sets.isEmpty {
+                    Text("\(sets.count)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                        .padding(.horizontal, 7).frame(height: 19)
+                        .background(palette.ink.opacity(0.09), in: Capsule())
                 }
                 Spacer()
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(AerL10n.format("Web pages in this Space: %d", model.savableTabSetCount))
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                HStack(spacing: 9) {
-                    TextField(AerL10n.string("Name"), text: $name)
-                        .textFieldStyle(.roundedBorder)
-                    Button(AerL10n.string("Save"), action: save)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.savableTabSetCount == 0 || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(action: dismiss) {
+                    AerIcon(.close).frame(width: 13, height: 13)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
                 }
-                Text(AerL10n.string("Saving leaves your tabs open. Private tabs are never included."))
-                    .font(.caption).foregroundStyle(.secondary)
+                .keyboardShortcut(.cancelAction)
+                .help(AerText.close).accessibilityLabel(AerText.close)
             }
-            Divider()
+            .padding(.leading, 5)
+            editor
+            if let error {
+                Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             if sets.isEmpty {
-                VStack(spacing: 7) {
-                    Image(systemName: "tray").font(.system(size: 20)).foregroundStyle(.tertiary)
-                    Text(AerL10n.string("No saved tab sets yet")).font(.callout.weight(.medium))
-                    Text(AerL10n.string("Saved sets stay on this Mac.")).font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(sets) { set in
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(set.name).font(.callout.weight(.medium)).lineLimit(1)
-                                    Text(AerL10n.format("Pages: %d", set.tabs.count) + "  ·  " +
-                                         set.savedAt.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button(AerL10n.string("Open")) { open(set.id) }
-                                    .help(AerL10n.string("Open in the current Space without replacing tabs."))
-                                Button { pendingRemoval = set } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .help(AerL10n.string("Remove saved set"))
-                                .accessibilityLabel(AerL10n.string("Remove saved set"))
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
-                        }
+                HStack(spacing: 12) {
+                    Image(systemName: "tray").font(.system(size: 20)).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(AerL10n.string("No saved tab sets yet")).font(.callout.weight(.medium))
+                        Text(AerL10n.string("Saved sets stay on this Mac.")).font(.system(size: 11))
                     }
                 }
-                .frame(maxHeight: .infinity)
-            }
-            if let error {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button(AerL10n.string("Close"), action: dismiss).keyboardShortcut(.cancelAction)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(sets) { set in
+                                savedRow(set).id(set.id)
+                            }
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: CGFloat(min(sets.count, 4) * 62 - 6))
+                    .onChange(of: sets.first?.id) { _, first in
+                        if let first { reader.scrollTo(first, anchor: .top) }
+                    }
+                }
             }
         }
-        .padding(22)
-        .frame(width: 510, height: 375)
+        .padding(12)
+        .frame(maxWidth: 446)
+        .foregroundStyle(palette.ink)
+        .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 13, pressScale: motion == nil ? 1 : 0.97))
+        .animation(motion, value: sets.map(\.id))
         .onAppear(perform: reload)
         .alert(AerL10n.string("Remove saved set?"), isPresented: Binding(
             get: { pendingRemoval != nil },
@@ -114,6 +102,84 @@ import SwiftUI
         } message: { _ in
             Text(AerL10n.string("Open tabs won't be closed."))
         }
+    }
+
+    private var editor: some View {
+        let count = model.savableTabSetCount
+        let canSave = count > 0 && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 9) {
+            Text(AerL10n.format("Web pages in this Space: %d", count))
+                .font(.system(size: 12, weight: .medium))
+            HStack(spacing: 8) {
+                TextField(AerL10n.string("Name"), text: $name)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14, weight: .medium))
+                    .focused($editing)
+                    .onSubmit { if canSave { save() } }
+                    .padding(.horizontal, 12).frame(height: 34)
+                    .background(palette.floating.opacity(0.8), in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.ink.opacity(editing ? 0.45 : 0.10)).allowsHitTesting(false))
+                    .animation(motion, value: editing)
+                Button(action: save) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus").accessibilityHidden(true)
+                        Text(AerL10n.string("Save"))
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.canvas)
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .background(palette.ink, in: Capsule())
+                }
+                .disabled(!canSave)
+            }
+            Text(AerL10n.string("Saving leaves your tabs open. Private tabs are never included."))
+                .font(.system(size: 11)).foregroundStyle(palette.ink.opacity(0.82))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .background(plate(emphasized: true))
+    }
+
+    private func plate(emphasized: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let opacity = reduceTransparency ? 1.0 : (emphasized ? 0.42 : 0.26)
+        return shape.fill(palette.floating.opacity(opacity))
+            .overlay(shape.fill(palette.ink.opacity(emphasized ? 0.055 : 0.025)))
+            .overlay(shape.strokeBorder(.white.opacity(scheme == .dark ? 0.12 : 0.55)))
+    }
+
+    private func savedRow(_ set: SavedTabSet) -> some View {
+        let active = hovered == set.id
+        return HStack(spacing: 8) {
+            TabSetPreview(model: model, set: set, palette: palette, spread: active && motion != nil)
+                .frame(width: 60, height: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(set.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text(AerL10n.format("Pages: %d", set.tabs.count) + "  ·  " +
+                     set.savedAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.9)
+                    .foregroundStyle(palette.ink.opacity(0.82))
+            }
+            Spacer(minLength: 0)
+            Button { open(set.id) } label: {
+                Text(AerL10n.string("Open")).font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(palette.ink.opacity(0.09), in: Capsule())
+            }
+            .help(AerL10n.string("Open in the current Space without replacing tabs."))
+            Button { pendingRemoval = set } label: {
+                Image(systemName: "trash").font(.system(size: 13)).frame(width: 28, height: 28)
+            }
+            .help(AerL10n.string("Remove saved set"))
+            .accessibilityLabel(AerL10n.string("Remove saved set"))
+        }
+        .padding(.horizontal, 9).frame(height: 56)
+        .background(plate(emphasized: active))
+        .onHover { inside in
+            if inside { hovered = set.id }
+            else if active { hovered = nil }
+        }
+        .animation(motion, value: active)
     }
 
     private func reload() {
@@ -140,6 +206,47 @@ import SwiftUI
 
     private func show(_ error: Error) {
         self.error = (error as? SavedTabSetError)?.localizedDescription ?? SavedTabSetError.storage.localizedDescription
+    }
+}
+
+/// Use only the local favicon cache. Resolve once per visible set, outside typing and hover updates.
+@MainActor private struct TabSetPreview: View {
+    let model: BrowserModel
+    let set: SavedTabSet
+    let palette: AerPalette
+    let spread: Bool
+    @State private var icons: [NSImage?] = []
+
+    var body: some View {
+        let tabs = Array(set.tabs.prefix(3))
+        ZStack {
+            ForEach(tabs.indices, id: \.self) { index in
+                let offset = CGFloat(index) - CGFloat(tabs.count - 1) / 2
+                Group {
+                    if icons.indices.contains(index), let icon = icons[index] {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                    } else {
+                        let host = URL(string: tabs[index].url)?.host ?? ""
+                        let domain = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                        Text(String(domain.prefix(1)).uppercased()).font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .frame(width: 16, height: 16)
+                .padding(5)
+                .background(palette.floating, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.rule))
+                .shadow(color: palette.shadow, radius: 2, y: 1)
+                .rotationEffect(.degrees(Double(offset) * (spread ? 0 : 11)))
+                .offset(x: offset * (spread ? 17 : 13), y: abs(offset) * (spread ? 0 : 3))
+                .zIndex(-Double(index))
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: set.id) {
+            icons = tabs.map { tab in
+                model.homeSiteIcon(Bookmark(id: tab.url, title: tab.title, url: tab.url))
+            }
+        }
     }
 }
 #endif

@@ -32,6 +32,7 @@ import WebKit
         var failures: [String] = []
         try await checkOverflowMouseAccess(folder)
         try await checkReorderingKeepsVisibleRow(folder)
+        try await checkReorderingKeepsScrollPosition(folder)
         try await checkMixedPinnedRow(folder)
         try await checkSearchDoesNotCoverTabs(folder)
         for width in [700.0, 1160.0, 1600.0] {
@@ -266,6 +267,49 @@ import WebKit
     }
 
 
+    @MainActor private static func checkReorderingKeepsScrollPosition(_ folder: URL) async throws {
+        let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("drag-scroll.sqlite3")),
+                                 websiteDataStore: .nonPersistent())
+        await model.restore()
+        var preferences = model.preferences
+        preferences.appearance.tabLayout = .left
+        preferences.appearance.interfaceAnimations = false
+        model.updatePreferences(preferences)
+        model.pages = (1...24).map { PageRecord(id: "drag-\($0)", title: "Article \($0)", url: "about:blank") }
+        model.activeID = "drag-1"
+        let host = TabStripFixtureHost(rootView: BrowserRootView(model: model))
+        let window = TabStripFixtureWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500),
+                                          styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil; model.shutdown() }
+        try await awaitVisibleLayout(host) { findProbe("tab-select-drag-24", in: host)?.enclosingScrollView != nil }
+        guard let last = findProbe("tab-select-drag-24", in: host), let scroll = last.enclosingScrollView,
+              let document = scroll.documentView else { throw TestFailure(description: "The sidebar needs its native scroll viewport") }
+        let offset = max(0, document.bounds.height - scroll.contentView.bounds.height)
+        try require(offset > 100, "The fixture must exercise real vertical overflow")
+        // Let the sidebar's initial scroll-to-selection finish before moving
+        // the actual clip. It can complete later than native view creation.
+        try await Task.sleep(for: .milliseconds(180))
+        renderTabStrip(host)
+        let initial = scroll.contentView.bounds.minY
+        let target = min(160, offset * 0.5)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: target))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await awaitVisibleLayout(host) { abs(scroll.contentView.bounds.minY - initial) > 60 }
+        let before = scroll.contentView.bounds.minY
+        try require(abs(before - initial) > 60,
+                    "The native sidebar must start the reorder scrolled away from the active first tab: initial=\(initial), target=\(target), actual=\(before)")
+        try require(model.movePage("drag-24", relativeTo: "drag-22", after: false), "The inactive tab must move within its group")
+        try await Task.sleep(for: .milliseconds(260))
+        renderTabStrip(host)
+        guard let moved = findProbe("tab-select-drag-24", in: host) else { throw TestFailure(description: "The moved sidebar tab must remain mounted") }
+        try require(moved.enclosingScrollView === scroll && abs(scroll.contentView.bounds.minY - before) < 1,
+                    "Reordering an inactive sidebar tab must retain the native viewport instead of jumping to selection")
+        try require(model.activeID == "drag-1" && model.livePageCount == 1, "Reordering must not activate or load the dragged page")
+        print("PASS: reordering inactive sidebar tabs preserves the native scroll viewport and active page")
+    }
+
     @MainActor private static func checkMixedPinnedRow(_ folder: URL) async throws {
         let model = BrowserModel(store: CoreStore(databaseURL: folder.appendingPathComponent("mixed-pins.sqlite3")), websiteDataStore: .nonPersistent())
         await model.restore()
@@ -289,6 +333,14 @@ import WebKit
         let regularFrame = regular.convert(regular.bounds, to: host)
         try require(abs(pinFrame.minX - 16) < 1 && abs(pinFrame.midY - regularFrame.midY) < 1 && pinFrame.maxX < regularFrame.minX,
                     "Pinned icons must be on the left of the same row as ordinary tabs: \(pinFrame) / \(regularFrame)")
+        guard let first = findProbe("tab-slot-regular", in: host), let last = findProbe("tab-slot-other", in: host) else {
+            throw TestFailure(description: "Missing ordinary slots beside the pin")
+        }
+        let left = first.convert(first.bounds, to: host)
+        let right = last.convert(last.bounds, to: host)
+        try require(abs(left.width - right.width) < 1 && abs(left.minX - pinFrame.maxX - 4) < 1 &&
+                    abs(right.maxX - host.bounds.maxX + 16) < 1,
+                    "Ordinary tabs must share all space after the pin: \(left), \(right)")
         try require(pinFrame.width <= 34 && findProbe("tab-select-pin", in: host) == nil,
                     "Pinned pages must use compact icons without a duplicate titled tab")
         try require(findProbe("icon", in: host) == nil, "The hover tabs icon beside plus must be removed")
@@ -415,18 +467,18 @@ import WebKit
         let webViews = mountedWebViews(in: host)
         try require(webViews.count == 1 && webViews[0] === model.webView(for: "second"),
                     "Switching must replace the mounted web page without leaving outgoing content attached")
-        guard let secondClose = findProbe("tab-close-second", in: host) else { throw TestFailure(description: "Selected close target missing") }
-        let vacatedCloseX = secondClose.convert(secondClose.bounds, to: host).midX
         try clickTabProbe("tab-close-second", in: host, window: window)
         try require(model.activeID == "third" && model.pages.map(\.id) == ["first", "third"],
                     "Closing the selected tab must activate its existing neighbor and preserve the other tabs")
-        // This layout helper calls NSWindow directly, bypassing production
-        // local event monitors. Moving-pixel input is covered by TabMotionTests;
-        // here wait until C occupies the vacated native slot before direct input.
+        // The surviving tabs now expand to share the entire row. The
+        // rightmost close button stays on the right as its slot widens.
         try await awaitVisibleLayout(host) {
-            guard let close = findProbe("tab-close-third", in: host) else { return false }
-            return abs(close.convert(close.bounds, to: host).midX - vacatedCloseX) < 0.5
+            guard let third = findProbe("tab-slot-third", in: host) else { return false }
+            return abs(third.convert(third.bounds, to: host).minX - stripFrame.midX - 2) < 1
         }
+        let third = try tabControlFrame("tab-slot-third", in: host)
+        try require(abs(third.minX - stripFrame.midX - 2) < 1 && abs(third.maxX - stripFrame.maxX + 16) < 1,
+                    "The selected neighbor must fill the right half of the row after closing the middle tab")
         // The layout probe can reach its destination before the motion
         // bridge releases the old close hit region. This case tests a click
         // on the settled row; TabMotionTests covers input during movement.
@@ -501,6 +553,7 @@ import WebKit
         defer { window.orderOut(nil); window.contentView = nil }
         try? await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
+        try require(findProbe("tab-strip", in: host) == nil, "A single unpinned page must not mount an unnecessary top row")
         try require(findProbe("pinned-" + model.activeID, in: host) == nil && findProbe("tab-overflow", in: host) == nil,
                     "A header with one unpinned page must not expose pin or overflow controls")
         try require(model.livePageCount == 1 && model.searchText == "an unfinished pinned-page query" && model.searchEdited,
@@ -561,6 +614,14 @@ import WebKit
         let frame = strip.convert(strip.bounds, to: host)
         let pinFrame = firstPin.convert(firstPin.bounds, to: host)
         let context = "\(Int(host.bounds.width))px/\(model.pages.count) pins"
+        guard let toolbar = findProbe("add-tab", in: host) else {
+            throw TestFailure(description: "The shared tab row must sit below the real toolbar")
+        }
+        let toolbarFrame = toolbar.convert(toolbar.bounds, to: host)
+        let belowToolbar = host.isFlipped ? pinFrame.minY >= toolbarFrame.maxY : pinFrame.maxY <= toolbarFrame.minY
+        if !belowToolbar || frame.maxX > host.bounds.maxX + 1 {
+            failures.append("\(context): the row must fit below the toolbar: row=\(frame), toolbar=\(toolbarFrame)")
+        }
         let topInset = host.isFlipped ? pinFrame.minY - frame.minY : frame.maxY - pinFrame.maxY
         if abs(pinFrame.minX - 16) > 0.5 || abs(topInset) > 0.5 || abs(frame.height - 38) > 1 {
             failures.append("\(context): pins must begin at the left of the shared tab row: row=\(frame), pin=\(pinFrame)")

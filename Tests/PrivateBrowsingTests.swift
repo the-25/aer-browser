@@ -35,14 +35,19 @@ import WebKit
         try require(FileManager.default.changeCurrentDirectoryPath(memoryFolder.path), "Memory fixture directory must be active")
         defer { FileManager.default.changeCurrentDirectoryPath(previousDirectory) }
         let memory = CoreStore(inMemory: ())
-        var record = PageRecord(id: "private-memory", title: "Private memory sentinel", url: "https://private.invalid/memory")
-        record.setPinned(true) // Match a real pin, including its durable destination.
-        try require(record.pinnedURL == record.url, "The memory fixture must round-trip a real pin destination")
+        let record = PageRecord(id: "private-memory", title: "Private memory sentinel", url: "https://private.invalid/memory", pinned: true)
         _ = try await memory.execute(["op": "save_session", "pages": try json([record]), "activeID": record.id])
         _ = try await memory.execute(["op": "visit", "url": record.url, "title": record.title])
         let sameStore = try await memory.execute(["op": "snapshot"])
-        try require(sameStore.pages == [record] && sameStore.history.map(\.url) == [record.url],
-                    "A memory database must preserve its live connection's state")
+        // Normalizing a pinned HTTP(S) tab remembers its starting URL even
+        // when SQLite is in memory; retain strict equality on every other field.
+        var expected = record
+        expected.setPinned(true)
+        try require(expected.pinnedURL == record.url, "A real pin must retain its starting URL")
+        try require(sameStore.pages == [expected] && sameStore.activeID == record.id &&
+                    sameStore.pages.first?.pinnedURL == "https://private.invalid/memory" &&
+                    sameStore.history.map(\.url) == [record.url],
+                    "A memory database must preserve its live connection's state and normalize the pin")
         let independent = try await CoreStore(inMemory: ()).execute(["op": "snapshot"])
         try require(independent.pages.isEmpty && independent.history.isEmpty,
                     "A new memory database must not recover another private session")

@@ -288,7 +288,6 @@ private struct HomeHSVPicker: View {
         }
         .padding(14)
         .frame(width: 284)
-        .background(palette.floating)
         .accessibilityElement(children: .contain)
         .inspectTabsLayout("home-color-editor")
         .onExitCommand(perform: close)

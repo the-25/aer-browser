@@ -53,6 +53,17 @@ final class ContentBlocker {
     private let identifier: String
     private let rulesSource: () throws -> String
     private let ownedDirectory: URL?
+    // Peek can defer cosmetic rules until the final response without exposing
+    // the current page's requests. This list contains no browsing data.
+    private(set) lazy var networkOnly = ContentBlocker.temporary { [rulesSource] in
+        let data = Data(try rulesSource().utf8)
+        guard let rules = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw PreparationError.invalidEncoding
+        }
+        let network = rules.filter { ($0["action"] as? [String: Any])?["type"] as? String != "css-display-none" }
+        return String(decoding: try JSONSerialization.data(withJSONObject: network), as: UTF8.self)
+    }
+
     private(set) var preparedList: WKContentRuleList?
     private var preparation: Task<WKContentRuleList, Error>?
 

@@ -50,7 +50,7 @@ bash scripts/test-search-loading.sh
 bash scripts/test-spaces.sh
 compile_aer_app_test .build/module-cache -D AER_RELEASE_FEATURES Tests/ToolbarMenuTests.swift -o .build/tests/menu-tests
 .build/tests/menu-tests
-compile_aer_app_test .build/module-cache Tests/DownloadArrivalTests.swift -o .build/tests/download-arrival-tests
+compile_aer_app_test .build/module-cache Tests/DownloadArrivalTests.swift -framework QuartzCore -o .build/tests/download-arrival-tests
 .build/tests/download-arrival-tests
 compile_bridge Sources/Models.swift Sources/DownloadHistory.swift Sources/CoreStore.swift Sources/AddressResolver.swift Sources/Theme.swift Sources/AerIcon.swift Sources/Downloads.swift Sources/DownloadRecovery.swift Sources/DownloadsView.swift Tests/DownloadsViewTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/downloads-view-tests
@@ -95,11 +95,10 @@ bash scripts/test-password-private-lifecycle.sh
 bash scripts/test-page-find.sh
 bash scripts/test-page-printing.sh
 bash scripts/test-page-tools.sh
-compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AddressField.swift Sources/AerIcon.swift Sources/TabsDrawer.swift Tests/TabsDrawerTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AddressField.swift Sources/TabsDrawer.swift Tests/TabsDrawerTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/drawer-tests
 .build/tests/drawer-tests
-compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AerIcon.swift Sources/TabsPopupLayout.swift Sources/SplitPlacement.swift Sources/TabDrag.swift Tests/TabDragTests.swift \
-    -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/drag-tests
+compile_aer_app_test .build/module-cache Tests/TabDragTests.swift -o .build/tests/drag-tests
 .build/tests/drag-tests
 compile_swift Sources/Models.swift Sources/DownloadHistory.swift Sources/SplitLayout.swift Tests/SplitLayoutPersistenceTests.swift -o .build/tests/split-layout-persistence-tests
 .build/tests/split-layout-persistence-tests
@@ -110,18 +109,19 @@ bash scripts/test-auth-session.sh
 bash scripts/test-browser-publications.sh
 bash scripts/test-content-blocker.sh
 bash scripts/test-content-blocking-integration.sh
+bash scripts/test-peek-content-blocking.sh
 bash scripts/test-tab-memory-reader.sh
 bash scripts/test-tab-memory.sh
 bash scripts/test-tab-hover.sh
 compile_swift Sources/Models.swift Sources/DownloadHistory.swift Sources/SplitLayout.swift Sources/Theme.swift Sources/SplitPlacement.swift Tests/SplitPlacementTests.swift \
     -framework AppKit -framework SwiftUI -o .build/tests/split-placement-tests
 .build/tests/split-placement-tests
-compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/AerIcon.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Tests/SplitWebContentTests.swift \
+compile_bridge "${AER_BROWSER_MODEL_SOURCES[@]}" Sources/TopGlass.swift Sources/SplitWebContent.swift Sources/SplitPaneDragHandle.swift Tests/SplitWebContentTests.swift \
     -framework AppKit -framework SwiftUI -framework WebKit -o .build/tests/split-content-tests
 .build/tests/split-content-tests
 compile_aer_app_test .build/module-cache -D AER_LAYOUT_TESTING Tests/TabsPopupLayoutTests.swift -o .build/tests/popup-layout-tests
 .build/tests/popup-layout-tests
-compile_aer_app_test .build/module-cache Tests/DownloadShelfTests.swift -o .build/tests/download-shelf-tests
+compile_aer_app_test .build/module-cache -D AER_LAYOUT_TESTING Tests/DownloadShelfTests.swift -o .build/tests/download-shelf-tests
 .build/tests/download-shelf-tests
 compile_aer_app_test .build/module-cache Tests/WelcomeSearchIntegrationTests.swift -o .build/tests/welcome-search-tests
 .build/tests/welcome-search-tests

@@ -27,10 +27,6 @@ cp Resources/Info.plist .build/tests/TabSleepTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName aer tab-sleep checks' .build/tests/TabSleepTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName aer tab-sleep checks' .build/tests/TabSleepTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable tab-sleep-checks' .build/tests/TabSleepTests.app/Contents/Info.plist
-xcrun swiftc -swift-version 5 -parse-as-library -module-cache-path .build/module-cache \
-    -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
-    Tests/TestSupport.swift Sources/AerLocalization.swift "${AER_BROWSER_MODEL_SOURCES[@]}" \
-    Sources/SplitLayout.swift Tests/TabSleepTests.swift \
-    -L core/target/release -laer_core -lsqlite3 -liconv \
-    -framework AppKit -framework SwiftUI -framework WebKit -framework Security -o .build/tests/TabSleepTests.app/Contents/MacOS/tab-sleep-checks
+compile_aer_app_test .build/module-cache -D AER_MUSIC_TESTING Tests/TabSleepTests.swift \
+    -o .build/tests/TabSleepTests.app/Contents/MacOS/tab-sleep-checks
 .build/tests/TabSleepTests.app/Contents/MacOS/tab-sleep-checks "$(cat "$AER_ZOOM_PORT_FILE")"

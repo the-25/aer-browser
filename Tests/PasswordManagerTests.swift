@@ -208,6 +208,35 @@ import WebKit
             try require(manager.savePrompt == nil && manager.error == nil, "Retry must recover without duplicate presentation")
             await manager.reloadAccounts()
             try require(manager.accounts.count == 1)
+            manager.applyOptions(legacy)
+            let beforeReveal = await store.reads
+            let deniedReveal = Task { await manager.revealPassword(for: account) { true } }
+            try await wait { device.pending }
+            device.finish(false)
+            try require(await deniedReveal.value == nil, "Cancelling device confirmation must not reveal a password")
+            try require(await store.reads == beforeReveal, "Viewing must authenticate before reading even with unprotected autofill")
+            let staleReveal = Task { await manager.revealPassword(for: account) { true } }
+            try await wait { device.pending }
+            await manager.reloadAccounts()
+            device.finish(true)
+            try require(await staleReveal.value == nil, "Replaced account lists invalidate a pending reveal")
+            try require(await store.reads == beforeReveal, "Stale confirmation must not start a password read")
+            let allowedReveal = Task { await manager.revealPassword(for: account) { true } }
+            try await wait { device.pending }
+            device.finish(true)
+            try require(await allowedReveal.value == "local-test-secret", "Device confirmation reveals only the selected account")
+            await store.delayReads(true)
+            var visible = true
+            let lateReveal = Task { await manager.revealPassword(for: account) { visible } }
+            try await wait { device.pending }
+            device.finish(true)
+            for _ in 0..<100 {
+                if await store.reads == beforeReveal + 2 { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            visible = false
+            try require(await lateReveal.value == nil, "A background window must not receive a late password")
+            await store.delayReads(false)
             await manager.delete(SavedPasswordMetadata(id: id))
             let deletedSecret = await store.stored(id)
             try require(manager.accounts.isEmpty && deletedSecret == nil, "Settings removal deletes only its selected account")
@@ -218,6 +247,7 @@ import WebKit
             privateManager.offerSave(candidate)
             privateManager.offerFill(target, bridge: client)
             await privateManager.save(); await privateManager.choose(account); await privateManager.reloadAccounts(); await privateManager.delete(account)
+            try require(await privateManager.revealPassword(for: account) { true } == nil, "Private windows cannot reveal passwords")
             let privateCalls = await privateStore.calls
             try require(!privateManager.enabled && privateManager.savePrompt == nil && privateManager.accounts.isEmpty && privateCalls == 0,
                         "Private mode must not query or write a supplied password store")

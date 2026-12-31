@@ -253,15 +253,19 @@ import WebKit
 
         func requireReleased(_ id: String) async throws {
             guard let start = releaseAt else { throw TestFailure(description: "Missing physical mouse-up timestamp") }
-            let deadline = start + 0.15
+            // The 150 ms landing ends on an 8 ms timer tick. Allow the native
+            // render and the next sample, without extending the commit deadline.
+            let deadline = start + 0.185
             while ProcessInfo.processInfo.systemUptime < deadline {
                 host.layoutSubtreeIfNeeded()
+                if ProcessInfo.processInfo.systemUptime - start >= 0.15 &&
+                    find("pane-landing-" + id, in: host) == nil &&
+                    find("tab-insertion-gap", in: host) == nil &&
+                    find("tab-slot-" + id, in: host) != nil { return }
                 try await Task.sleep(for: .milliseconds(5))
             }
-            host.layoutSubtreeIfNeeded()
             let elapsedMS = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            try require(find("pane-landing-" + id, in: host) == nil,
-                        "The completed drop must release its floating card within150ms of mouse-up: id=\(id), private=\(model.isPrivate), observed=\(releaseSource), sampledMS=\(elapsedMS)")
+            throw TestFailure(description: "The completed drop must release its card and gap and restore the native slot within 185 ms of mouse-up: id=\(id), private=\(model.isPrivate), observed=\(releaseSource), sampledMS=\(elapsedMS)")
         }
 
         func frame(_ name: String) throws -> CGRect {

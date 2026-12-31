@@ -13,7 +13,10 @@ import WebKit
             .appendingPathComponent("aer Build Preview", isDirectory: true)
         let store = firstRun ? CoreStore(inMemory: ()) :
             CoreStore(databaseURL: profile.appendingPathComponent("aer.sqlite3"), protectsProfile: true)
-        let delegate = AerAppDelegate(store: store, websiteDataStore: .nonPersistent(), automaticallyShowWelcome: firstRun,
+        // A stable named WebKit profile keeps preview sign-ins separate from regular aer.
+        let previewID = UUID(uuidString: "20CE2499-91C4-48C9-A271-E5E0245B2AC4")!
+        let sites = firstRun ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: previewID)
+        let delegate = AerAppDelegate(store: store, websiteDataStore: sites, automaticallyShowWelcome: firstRun,
                                       passwordStore: InMemoryPasswordStore())
         #elseif AER_SPACES_PREVIEW
         let delegate = AerAppDelegate(store: CoreStore(inMemory: ()), websiteDataStore: .nonPersistent(), automaticallyShowWelcome: false)
@@ -27,6 +30,85 @@ import WebKit
 }
 #endif
 
+/// In the full-height layout the right sidebar is the only safe place for
+/// window controls. Keep AppKit's actual buttons, spacing and vertical position.
+@MainActor struct SidebarWindowControls: NSViewRepresentable {
+    let onRight: Bool
+
+    func makeNSView(context: Context) -> PlacementView { PlacementView() }
+    func updateNSView(_ view: PlacementView, context: Context) {
+        view.onRight = onRight
+    }
+
+    final class PlacementView: NSView {
+        var onRight = false { didSet { if oldValue != onRight { place() } } }
+        private var originalX: [CGFloat] = []
+        private var placing = false
+        private var inFullScreen = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            NotificationCenter.default.removeObserver(self)
+            restore()
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            inFullScreen = window.styleMask.contains(.fullScreen)
+            let center = NotificationCenter.default
+            for name in [NSWindow.didResizeNotification, NSWindow.willEnterFullScreenNotification,
+                         NSWindow.didExitFullScreenNotification] {
+                center.addObserver(self, selector: #selector(changed), name: name, object: window)
+            }
+            // AppKit can relayout the title bar independently of the content.
+            for button in buttons {
+                center.addObserver(self, selector: #selector(changed), name: NSView.frameDidChangeNotification, object: button)
+            }
+            place()
+        }
+
+        private var buttons: [NSButton] {
+            [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window?.standardWindowButton($0) }
+        }
+
+        @objc private func changed(_ note: Notification) {
+            if note.name == NSWindow.willEnterFullScreenNotification { inFullScreen = true }
+            if note.name == NSWindow.didExitFullScreenNotification { inFullScreen = false }
+            place()
+        }
+
+        private func restore() {
+            guard !originalX.isEmpty else { return }
+            let positions = originalX
+            originalX = []
+            for (button, x) in zip(buttons, positions) {
+                button.setFrameOrigin(NSPoint(x: x, y: button.frame.minY))
+            }
+        }
+
+        private func place() {
+            guard !placing else { return }
+            placing = true
+            defer { placing = false }
+            guard onRight, !inFullScreen, let window,
+                  !window.styleMask.contains(.fullScreen) else { restore(); return }
+            let controls = buttons
+            guard controls.count == 3, let parent = controls[0].superview,
+                  controls.allSatisfy({ $0.superview === parent }) else { return }
+            if originalX.isEmpty { originalX = controls.map { $0.frame.minX } }
+            let center = (originalX[0] + originalX[2] + controls[2].frame.width) / 2
+            let target = parent.convert(NSPoint(x: window.frame.width - 46, y: 0), from: nil)
+            let offset = (target.x - center).rounded()
+            for (button, x) in zip(controls, originalX) where button.frame.minX != x + offset {
+                button.setFrameOrigin(NSPoint(x: x + offset, y: button.frame.minY))
+            }
+        }
+    }
+}
+
 @MainActor final class BrowserWindow: NSWindow, AerToolbarDragWindow {
     weak var tabModel: BrowserModel?
     private let toolbarSurfaces = NSHashTable<AerToolbarPointerView>.weakObjects()
@@ -39,12 +121,42 @@ import WebKit
         #endif
         if switchSpace(for: event) { return true }
         if cycleTabs(for: event) { return true }
+        if undoTabClose(for: event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 
+    private func undoTabClose(for event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+              let model = tabModel, model.canReopenClosedPage, !model.isUtilityTabSelected, model.panel == nil,
+              let binding = AerKeyBinding(event: event), binding == AerKeyBinding("⌘Z") else { return false }
+        // Leave the Edit menu's undo: responder chain intact for field editors,
+        // web content with pending edits and input methods composing text.
+        if let editor = firstResponder as? NSTextView {
+            guard editor.isFieldEditor, editor.string.isEmpty, model.isNewPage, !model.searchEdited,
+                  !model.searchExpanded, (editor.delegate as AnyObject?) is AerTextField else { return false }
+        }
+        guard firstResponder?.undoManager?.canUndo != true,
+              undoManager?.canUndo != true, (firstResponder as? NSTextInputClient)?.hasMarkedText() != true
+        else { return false }
+        return event.isARepeat || model.reopenClosedPage()
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
+           let model = tabModel, model.linkPeekURL != nil {
+            model.linkPeekURL = nil
+            return
+        }
+        // WebKit delivers navigation and menu callbacks asynchronously, after the pointer can move.
+        if event.type == .rightMouseDown ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) ||
+            (event.type == .leftMouseUp && event.modifierFlags.contains(.shift)) {
+            tabModel?.pendingPeekClick = (event.locationInWindow, ProcessInfo.processInfo.systemUptime)
+        } else if event.type == .leftMouseDown {
+            tabModel?.pendingPeekClick = nil
+        }
         updateToolbarWindowDragging(for: event)
-        if event.type == .flagsChanged { updateTabNumberModifier(event.modifierFlags) }
+        if event.type == .flagsChanged { updateChromeModifiers(event.modifierFlags) }
         #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
         if openOverviewForSpecialShortcut(event) { return }
         #endif
@@ -54,7 +166,7 @@ import WebKit
 
     override func becomeKey() {
         super.becomeKey()
-        updateTabNumberModifier(NSEvent.modifierFlags)
+        updateChromeModifiers(NSEvent.modifierFlags)
         refreshToolbarWindowDragging(at: mouseLocationOutsideOfEventStream)
     }
 
@@ -62,6 +174,7 @@ import WebKit
         super.resignKey()
         toolbarPressInProgress = false
         setToolbarDragSuppressed(false)
+        if tabModel?.optionKeyDown == true { tabModel?.optionKeyDown = false }
         if tabModel?.commandKeyDown == true { tabModel?.commandKeyDown = false }
     }
 
@@ -105,8 +218,10 @@ import WebKit
         }
     }
 
-    private func updateTabNumberModifier(_ flags: NSEvent.ModifierFlags) {
+    private func updateChromeModifiers(_ flags: NSEvent.ModifierFlags) {
         let down = isKeyWindow && flags.intersection([.command, .control, .option, .shift]) == .command
+        let option = isKeyWindow && flags.contains(.option)
+        if tabModel?.optionKeyDown != option { tabModel?.optionKeyDown = option }
         if tabModel?.commandKeyDown != down { tabModel?.commandKeyDown = down }
     }
 
@@ -226,6 +341,7 @@ import WebKit
 
     private func finishLaunch() {
         didLaunch = true
+        AppBrand.resolve(UserDefaults.standard.string(forKey: AppBrand.key)).applyDockIcon()
         let context = regularContext()
         context.model.openExternalURLs(pendingLaunchURLs)
         pendingLaunchURLs.removeAll()
@@ -259,6 +375,14 @@ import WebKit
         let model = BrowserModel(store: store, websiteDataStore: websiteDataStore,
                                  automaticallyShowWelcome: automaticallyShowWelcome, passwordStore: passwordStore,
                                  automaticTabSession: automaticTabSession)
+        #if AER_BUILD_PREVIEW
+        if CommandLine.arguments.contains("--pocket-sample"),
+           let bytes = NSApp.applicationIconImage.tiffRepresentation,
+           let image = PocketItem(imageData: bytes) {
+            model.islandPocket.insert(image)
+            model.islandPocket.togglePin(image.id)
+        }
+        #endif
         if #available(macOS 15.4, *), let root = store.extensionDirectory {
             let library = ExtensionLibrary(root: root, dataStore: websiteDataStore ?? .default())
             library.onPresenceChanged = { [weak model] present in
@@ -438,6 +562,11 @@ import WebKit
         let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 640),
                                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                 backing: .buffered, defer: false)
+        settings.styleMask.insert(.fullSizeContentView)
+        settings.titlebarAppearsTransparent = true
+        settings.titlebarSeparatorStyle = .none
+        settings.isOpaque = false
+        settings.backgroundColor = .clear
         settings.title = settingsTitle(for: model)
         settings.identifier = NSUserInterfaceItemIdentifier("aer-settings-window")
         settings.isReleasedWhenClosed = false
@@ -471,7 +600,7 @@ import WebKit
                 if !embedded { context.settingsWindow?.performClose(nil) }
                 context.window.makeKeyAndOrderFront(nil)
                 model.showImport()
-            })
+            }, checkForUpdates: { [weak self] in self?.checkForUpdatesFromMenu() })
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -647,7 +776,7 @@ import WebKit
             menu.addItem(entry)
         }
         let appMenu = section("aer.")
-        item(appMenu, "About aer.", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
+        item(appMenu, "About aer.", #selector(showAboutAer))
         item(appMenu, "Check for Updates…", #selector(checkForUpdatesFromMenu))
         item(appMenu, "Settings…", #selector(settings), shortcutID: "settings")
         appMenu.addItem(.separator())
@@ -737,6 +866,7 @@ import WebKit
     @objc private func closePage() {
         if let settings = focusedSettingsContext?.settingsWindow { settings.performClose(nil); return }
         guard let context = activeContext else { return }
+        if context.model.linkPeekURL != nil { context.model.linkPeekURL = nil; return }
         if context.model.isUtilityTabSelected { context.model.closeTab(context.model.selectedTabID); return }
         if context.model.isPrivate && context.model.topLevelPages.count == 1 { context.window.performClose(nil) }
         else { context.model.closeTab(context.model.activeTabID) }
@@ -811,6 +941,14 @@ import WebKit
     @objc private func printPage() { browsingModel?.printPage() }
     @objc private func minimizeWindow() { (NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow)?.performMiniaturize(nil) }
     @objc private func toggleFullScreen() { (NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow)?.toggleFullScreen(nil) }
+    @objc private func showAboutAer() {
+        guard !terminating else { return }
+        let context = activeContext ?? regularContext()
+        guard !context.model.dataImportBusy else { return }
+        context.settingsNavigation.selection = .about
+        showSettings(for: context.model)
+    }
+
     @objc private func settings() { activeModel?.openSettings() }
     @objc private func history() { guard let model = browsingModel, !model.isPrivate, !model.welcomePresented, !model.preparingWelcome, !model.dataImportBusy else { return }; model.dismissSearch(); model.panel = .history }
 }

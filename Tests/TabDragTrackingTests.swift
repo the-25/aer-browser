@@ -24,7 +24,7 @@ import WebKit
                     for privateMode in [false, true] { try await check(privateMode: privateMode) }
                     watchdog?.invalidate()
                     watchdog = nil
-                    print("PASS: paced titled-window header reorder, header-to-content, pane-to-row drops commit on their original release within150ms, release cards/gaps, and permit the next divider gesture in regular/private windows")
+                    print("PASS: paced titled-window header reorder, header-to-content, pane-to-row drops commit on their original release within 150ms, release cards/gaps, and permit the next divider gesture in regular/private windows")
                     RunLoop.main.perform { app.terminate(nil) }
                 } catch { reportTestFailure(error) }
             }
@@ -186,12 +186,19 @@ import WebKit
                         host.layoutSubtreeIfNeeded()
                         if committed(), commitAt == nil { commitAt = now }
                         let cleared = find("pane-landing-" + sourceID, in: host) == nil && find("tab-insertion-gap", in: host) == nil
-                        if let commitAt, cleared, now - upAt <= 0.15 + 1.0 / 60, upAt - firstAt >= 0.55 {
+                        // Model commit has no decorative delay. The passive
+                        // landing has its own 150 ms clock, followed by an
+                        // 8 ms timer tick and a native render before this
+                        // independent 60 Hz sampler can observe the view.
+                        let commitLimit = 0.15 + 1.0 / 60
+                        let cleanupLimit = 0.15 + 0.008 + 2.0 / 60
+                        if let commitAt, commitAt - upAt <= commitLimit, cleared,
+                           now - upAt <= cleanupLimit, upAt - firstAt >= 0.55 {
                             print("PASS: \(name) private=\(model.isPrivate) pacedMS=\(Int((upAt - firstAt) * 1_000)) releaseToCommitMS=\(Int((commitAt - upAt) * 1_000)) releaseToClearMS=\(Int((now - upAt) * 1_000))")
                             finish(.success(()))
-                        } else if now - upAt > 0.15 + 1.0 / 60 {
+                        } else if (commitAt ?? now) - upAt > commitLimit || now - upAt > cleanupLimit {
                             print("RELEASELATE: \(name) elapsedMS=\(Int((now-upAt)*1000)) commitMS=\(commitAt.map { Int(($0-upAt)*1000) } ?? -1)")
-                            finish(.failure(TestFailure(description: "Paced \(name) private=\(model.isPrivate) must commit and clear its card/gap within150ms plus one 60Hz sampling frame of the original mouse-up without a second click; committed=\(committed()) cleared=\(cleared) appActive=\(NSApp.isActive) windowKey=\(window.isKeyWindow) mode=\(RunLoop.current.currentMode?.rawValue ?? "nil")")))
+                            finish(.failure(TestFailure(description: "Paced \(name) private=\(model.isPrivate) must commit on the original mouse-up within 150ms (+ sampling) and promptly remove its card/gap without a second click; committed=\(committed()) cleared=\(cleared) appActive=\(NSApp.isActive) windowKey=\(window.isKeyWindow) mode=\(RunLoop.current.currentMode?.rawValue ?? "nil")")))
                         }
                     }
                 }

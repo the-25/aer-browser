@@ -21,7 +21,7 @@
 
 <p align="center"><sub>Apple silicon · macOS 14+ · Free beta</sub></p>
 
-Keep tabs on top or along either side. Group them into Spaces, open two pages in Split View and choose your own wallpaper.
+Keep tabs on top or along either side. Give each Space its own wallpaper, from a photo to a looping video. Shift-click a link to preview it, then drag it to the edge to open it in Split View.
 
 **First launch** · Apple hasn’t notarized this beta yet. [Verify and install aer.](https://aer.beauty/install)
 

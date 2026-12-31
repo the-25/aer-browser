@@ -4,6 +4,8 @@ AER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$AER_ROOT"
 AER_SETTINGS_APP="$AER_ROOT/.build/tests/SettingsWindowTests.app"
 mkdir -p "$AER_SETTINGS_APP/Contents/MacOS" .build/module-cache
+mkdir -p "$AER_SETTINGS_APP/Contents/Resources"
+cp Resources/Brand/*.svg "$AER_SETTINGS_APP/Contents/Resources/"
 cp Resources/Info.plist "$AER_SETTINGS_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$AER_SETTINGS_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier dev.aer.settings-window-tests' "$AER_SETTINGS_APP/Contents/Info.plist"
@@ -17,7 +19,8 @@ if [[ "${1:-}" == --tab-strip-setting ]]; then
     EXTRA_FLAGS=(-whole-module-optimization)
     export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 fi
-xcrun swiftc ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} -swift-version 5 -D AER_EXTERNAL_LINK_TESTING -D AER_LAYOUT_TESTING -D AER_RELEASE_FEATURES -parse-as-library -module-cache-path .build/module-cache \
+# SettingsWindowTests gates gesture checks separately from the release feature flag.
+xcrun swiftc ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} -swift-version 5 -D AER_EXTERNAL_LINK_TESTING -D AER_LAYOUT_TESTING -D AER_RELEASE_FEATURES -D AER_TAB_OVERVIEW_TESTING -parse-as-library -module-cache-path .build/module-cache \
     -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
     Tests/TestSupport.swift "${AER_SETTINGS_SOURCES[@]}" Tests/SettingsWindowTests.swift Tests/HomeColorRenderTrace.swift \
     -L core/target/release -laer_core -lsqlite3 -liconv \

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CoreMedia
+import ScreenCaptureKit
 import SwiftUI
 import WebKit
 import Darwin
@@ -19,7 +20,7 @@ import Darwin
         let observer = NotificationCenter.default.addObserver(forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 do {
-                    #if AER_RELEASE_FEATURES || AER_TAB_OVERVIEW_TESTING
+                    #if AER_TAB_OVERVIEW_TESTING
                     if CommandLine.arguments.contains("--tab-strip-setting") {
                         try await verifyTabStripSetting(delegate)
                         try FileManager.default.removeItem(at: profile)
@@ -33,12 +34,17 @@ import Darwin
                         try await verifySettingsTab(delegate)
                         print("PASS: in-browser Settings follows live tab layout and preserves the selected WebKit page")
                     } else {
+                        try verifyAppIcons()
+                        try verifyActivity()
                         try verifySettingsSearchIndex()
+                        try verifyWebsiteDataPages()
+                        try verifyTabPreview()
+                        try verifyModifiedSettings()
                         try verifySnowBanks()
                         try await verifySnowTransitions()
                         try verifySnowPlay()
                         try verifyGarland()
-                        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+                        #if AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
                         try verifyTabOverviewGestureScope()
                         #endif
                         try verifyInterfaceAnimationsPreference()
@@ -56,6 +62,186 @@ import Darwin
         }
         withExtendedLifetime((delegate, observer)) { app.run() }
         NotificationCenter.default.removeObserver(observer)
+    }
+
+    @MainActor private static func verifyAppIcons() throws {
+        let suite = "dev.aer.test.icons." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            throw TestFailure(description: "Could not isolate icon defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try require(AppBrand.resolve(nil) == AppBrand() && AppBrand.resolve("unknown") == AppBrand(),
+                    "Missing or obsolete icons should use the pearlescent bird")
+        for bird in AppBrand.Bird.allCases {
+            for palette in AppBrand.Palette.allCases {
+                let brand = AppBrand(bird: bird, palette: palette)
+                defaults.set(brand.name, forKey: AppBrand.key)
+                let restored = AppBrand.resolve(defaults.string(forKey: AppBrand.key))
+                try require(restored == brand && restored.image?.isValid == true, "Missing icon " + brand.name)
+                let changes = SettingsSearchIndex.modified(for: "dock", preferences: Preferences(),
+                                                           isPrivate: false, defaults: defaults)
+                try require(changes.contains { $0.id == "app-icon" } == (brand != AppBrand()),
+                            "Incorrect modified status for " + brand.name)
+            }
+        }
+        // This fixture has no bundled .icns. Resetting to the system icon would
+        // lose the pearl bird when returning from an alternative silhouette.
+        AppBrand(bird: .swallow).applyDockIcon()
+        let alternate = NSApp.applicationIconImage.tiffRepresentation
+        NSApp.applicationIconImage = nil
+        let system = NSApp.applicationIconImage.tiffRepresentation
+        AppBrand(bird: .swallow).applyDockIcon()
+        AppBrand().applyDockIcon()
+        let primary = NSApp.applicationIconImage.tiffRepresentation
+        try require(primary != nil && primary != alternate && primary != system,
+                    "Returning to the pearl bird must explicitly replace the Dock icon")
+    }
+
+    @MainActor private static func verifyActivity() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        let now = Date(timeIntervalSince1970: 1741622400)
+        func visit(_ host: String, days: Int) throws -> Visit {
+            guard let date = calendar.date(byAdding: .day, value: -days, to: now) else {
+                throw TestFailure(description: "Cannot create a calendar day")
+            }
+            return Visit(id: UUID().uuidString, title: "", url: "https://" + host, visitedAt: date.timeIntervalSince1970)
+        }
+        let history = try [visit("a.test", days: 0), visit("A.test", days: 1), visit("b.test", days: 6),
+                           visit("c.test", days: 7), visit("d.test", days: -1)]
+        let week = ActivitySummary(history: history, span: 7, now: now, calendar: calendar)
+        let month = ActivitySummary(history: history, span: 30, now: now, calendar: calendar)
+        let empty = ActivitySummary(history: [], span: 7, now: now, calendar: calendar)
+        try require(week.days.count == 7 && week.visits == 3 && week.activeDays == 3 && week.sites == 2 &&
+                    month.visits == 4 && empty.visits == 0, "Activity must use calendar days and only retained visits")
+        try require(week.hours.count == 24 && week.hours.reduce(0, +) == week.visits &&
+                    week.days.last?.hours[calendar.component(.hour, from: now)] == 1 &&
+                    month.hours.reduce(0, +) == 4 && empty.hours.allSatisfy { $0 == 0 },
+                    "Hourly activity must match daily totals in local time across daylight saving changes")
+        try require(empty.highlightedDay(nil) == nil &&
+                    empty.highlightedDay(empty.days.first?.id)?.id == empty.days.first?.id &&
+                    week.highlightedDay(nil)?.id == week.days.last?.id,
+                    "Empty charts show a message until a day is chosen, including a day with zero visits")
+        try require(!SettingsSection.available(isPrivate: true).contains(.activity) &&
+                    SettingsSearchIndex.results(for: "итоги", isPrivate: false).first?.section == .activity,
+                    "Only regular profiles should offer activity")
+        let card = FlightPostcard(brand: AppBrand(), created: now, locale: Locale(identifier: "ru_RU"))
+        guard let png = card.png(), let bitmap = NSBitmapImageRep(data: png) else {
+            throw TestFailure(description: "Cannot render the first flight postcard")
+        }
+        guard let background = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
+            throw TestFailure(description: "Missing certificate background")
+        }
+        try require(background.alphaComponent > 0.99 && background.redComponent < 0.01 &&
+                    background.greenComponent < 0.01 && background.blueComponent < 0.01,
+                    "The certificate should have a solid black background")
+        try require(bitmap.pixelsWide == 1800 && bitmap.pixelsHigh == 492, "Postcard export should be high resolution")
+    }
+
+    private static func verifyModifiedSettings() throws {
+        let initial = BrowserModel.preferencesWithFirstRunHomeControls(Preferences())
+        var prefs = initial
+        func modified(_ text: String = "", isPrivate: Bool = false) -> [SettingsSearchEntry] {
+            SettingsSearchIndex.modified(for: text, preferences: prefs, isPrivate: isPrivate, defaults: nil)
+        }
+        try require(modified().isEmpty, "A clean profile must have no modified settings")
+        try require(prefs.appearance.wallpaperTransparency == nil, "Legacy profiles must have no explicit transparency")
+        for background in [HomeBackground.aer, .custom, .solid, .gradient] {
+            var legacy = prefs
+            background.select(in: &legacy)
+            try require(legacy.wallpaperTransparency == (background == .aer ? 100 : 0),
+                        "Legacy transparency must follow the selected wallpaper: \(background)")
+        }
+        prefs.appearance.wallpaperTransparency = 45
+        try require(modified().map(\.id) == ["wallpaper-transparency"],
+                    "Wallpaper transparency must be tracked separately from glass and sidebar settings")
+        prefs = initial
+        prefs.appearance.moveAddressBarWithTabs = true
+        prefs.appearance.moveMusicIslandWithTabs = true
+        prefs.appearance.fullHeightPage = false
+        prefs.appearance.moveToolbarButtonsWithTabs = true
+        try require(modified().isEmpty,
+                    "Legacy flags must not surface as modified settings")
+        for layout in [TabLayout.left, .right, .top, .icons] {
+            let entries = SettingsSearchIndex.settingEntries(hasCustomSpaces: false, shortcutOverrides: nil, tabLayout: layout)
+            let ids = entries.compactMap(\.anchor)
+            try require(Set(ids).isDisjoint(with: ["toolbar-with-tabs", "full-height-page", "address-with-tabs",
+                                                 "music-with-tabs", "fill-window", "tab-press-effect"]) &&
+                        ids.contains("navigation-left") == !layout.hasResizableSidebar,
+                        "Toolbar options must match the actual controls in \(layout)")
+        }
+        prefs.appearance.sidebar.material = .liquid
+        prefs.appearance.sidebar.autoHide = true
+        try require(modified("liquid").map(\.id) == ["sidebar-material"] &&
+                    modified("скрывать панель").map(\.id) == ["sidebar-auto-hide"],
+                    "Window material and auto-hide must be searchable in both languages")
+        prefs = initial
+        prefs.appearance.hiddenHomeItems.removeAll()
+        try require(modified().map(\.id) == ["home-bookmarks"], "Showing bookmarks should differ from first-run defaults")
+        prefs = initial
+        prefs.appearance.frostedGlass = true
+        try require(modified("матовое").map(\.id) == ["glass-style"], "Frosted must be searchable")
+        prefs.appearance.frostedGlass = false
+        try require(!prefs.appearance.adaptiveGlass, "Site tint must be opt-in")
+        try require(AdaptiveGlassColor.accent(.white) == nil && AdaptiveGlassColor.accent(.black) == nil &&
+                    AdaptiveGlassColor.accent(.gray) == nil && AdaptiveGlassColor.accent(.clear) == nil,
+                    "Neutral and transparent pages should allow an icon fallback")
+        let forest = NSColor(srgbRed: 0.04, green: 0.32, blue: 0.10, alpha: 1)
+        guard let accent = AdaptiveGlassColor.accent(forest) else { throw TestFailure(description: "Missing site tint") }
+        try require(abs(accent.hueComponent - forest.hueComponent) < 0.01 && accent.brightnessComponent >= 0.71,
+                    "A dark site's accent must preserve the hue without darkening the glass")
+        prefs.appearance.adaptiveGlass = true
+        try require(modified("цвет сайта").map(\.id) == ["adaptive-glass"] &&
+                    modified("adaptive").map(\.id) == ["adaptive-glass"], "Find adaptive glass in either language")
+        prefs.appearance.adaptiveGlass = false
+        prefs.appearance.glassStrength = 45
+        prefs.appearance.hiddenHomeItems.append(.downloads)
+        prefs.appearance.dimSleepingTabs = true
+        try require(modified().map(\.id).sorted() == ["dim-sleeping-tabs", "glass-strength", "home-downloads"],
+                    "Modified settings must match defaults once per setting")
+        try require(modified("стекла").first?.section == .appearance && modified("dim sleeping").first?.advancedTabOption == true,
+                    "Modified settings should retain bilingual search and disclosure routing")
+        try require(modified(isPrivate: true).isEmpty, "Private settings must not expose changes from the regular profile")
+        prefs = initial
+        try require(modified().isEmpty, "Resetting defaults should clear the filter")
+    }
+
+    private static func verifyTabPreview() throws {
+        var demo = SettingsDemoTabs()
+        var behavior = TabBehavior()
+        behavior.newTabPosition = .afterCurrent
+        demo.add(behavior)
+        try require(demo.tabs == [0, 1, 3, 2] && demo.active == 3, "Insert after the current demo tab")
+        behavior.closeSelection = .recent
+        demo.close(behavior)
+        try require(demo.active == 1, "Return to the most recently viewed demo tab")
+        behavior.closeSelection = .adjacent
+        demo.close(behavior)
+        try require(demo.active == 2, "Closing a demo tab should prefer its right neighbor")
+        behavior.newTabAfterLast = true
+        demo.close(behavior)
+        try require(demo.tabs == [0, 4] && demo.active == 4, "Replace the last regular tab when enabled")
+        demo.select(0)
+        demo.close(behavior)
+        try require(demo.tabs.first == 0 && demo.active == 0, "Keep the pinned sample")
+        behavior.newTabPosition = .beginning
+        demo.add(behavior)
+        try require(demo.tabs == [0, 5, 4], "Pinned tabs precede new tabs")
+        behavior.newTabPosition = .end
+        for _ in 0..<4 { demo.add(behavior) }
+        try require(demo.tabs == [0, 5, 4, 6, 7] && !demo.canAdd, "Bound the demo strip to five tabs")
+    }
+
+    @MainActor private static func verifyWebsiteDataPages() throws {
+        let domains = (1...6).map { "site\($0).example" } + ["other.test"]
+        let first = WebsiteDataPage(domains, query: "", page: 0, name: \.self)
+        try require(first.items.elementsEqual(domains.prefix(5)) && first.total == 7, "Website data should show five sites at a time")
+        let last = WebsiteDataPage(domains, query: "  EXAMPLE ", page: 1, name: \.self)
+        try require(last.items.elementsEqual(["site6.example"]) && last.total == 6, "Filter domains before paginating")
+        let reduced = WebsiteDataPage(Array(domains.prefix(5)), query: "", page: 1, name: \.self)
+        try require(reduced.index == 0 && reduced.items.count == 5, "Deleting the last site on a page should reveal the preceding page")
+        let empty = WebsiteDataPage(domains, query: "missing", page: 1, name: \.self)
+        try require(empty.index == 0 && empty.items.isEmpty, "An unmatched domain must yield an empty list")
     }
 
     @MainActor private static func verifyShortcutValidation() throws {
@@ -132,7 +318,7 @@ import Darwin
         try require(!restored.interfaceAnimations, "Disabling interface animations must survive a save and reload")
     }
 
-    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+    #if AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
     private static func verifyTabOverviewGestureScope() throws {
         let suite = "dev.aer.test.gesture-scope." + UUID().uuidString
         guard let defaults = UserDefaults(suiteName: suite) else {
@@ -389,6 +575,10 @@ import Darwin
         try require(results("обои").first?.section == .appearance &&
                     results("wallpaper").first?.anchor == "home-wallpapers",
                     "Home wallpaper must be searchable under Appearance in both languages")
+        try require(results("Wallpaper transparency").first?.anchor == "wallpaper-transparency" &&
+                    results("Прозрачность обоев").first?.anchor == "wallpaper-transparency" &&
+                    results("Wallpaper transparency", privateWindow: true).isEmpty,
+                    "Wallpaper transparency search must target the regular window slider in both languages")
         try require(results("sidebar on custom wallpapers").first?.anchor == "home-photo-sidebar-style" &&
                     results("боковая панель на своих обоях").first?.anchor == "home-photo-sidebar-style",
                     "The custom wallpaper sidebar style must be searchable in both languages")
@@ -396,14 +586,19 @@ import Darwin
                     results("custom color").first?.anchor == "home-colors",
                     "Custom colors must be discoverable through settings search")
         try require(results("settings background").allSatisfy { $0.anchor != "settings-background" } &&
-                    results("browser colors").allSatisfy { $0.anchor != "browser-colors" } &&
-                    results("theme").allSatisfy { $0.anchor != "theme" },
+                    results("browser colors").allSatisfy { $0.anchor != "browser-colors" },
                     "Search must not link to removed color controls")
+        for query in ["theme", "тема"] {
+            try require(results(query).first?.anchor == "theme" &&
+                        results(query).first?.section == .appearance &&
+                        !results(query, privateWindow: true).contains { $0.anchor == "theme" },
+                        "The theme control must be searchable in both languages in regular windows")
+        }
         try require(results("новая tab position").first?.anchor == "new-tab-position",
                     "Search terms may combine the two languages")
         try require(results("вкладки").contains { $0.section == .tabs },
                     "A broad query must include the tabs section")
-        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        #if AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
         for query in ["trackpad gestures", "pinch", "жесты трекпада", "сведение двух пальцев", "tab overview", "обзор вкладок"] {
             try require(results(query).contains { $0.anchor == "trackpad-gestures" } &&
                         !results(query, privateWindow: true).contains { $0.anchor == "trackpad-gestures" },
@@ -411,7 +606,7 @@ import Darwin
         }
         #else
         try require(!results("pinch").contains { $0.anchor == "trackpad-gestures" },
-                    "The gesture switch must stay out of builds without Tab Overview")
+                    "The gesture switch must stay out of release settings")
         #endif
         try require(results("домен активной вкладки").first?.anchor == "active-tab-domain" &&
                     results("active tab domain").first?.anchor == "active-tab-domain" &&
@@ -441,14 +636,12 @@ import Darwin
                     "Settings search must find the import row in General only for regular windows")
         try require(results("cache").first?.anchor == "website-data", "Search must find website data by its cache alias")
         try require(!results("show bookmarks bar").contains { $0.anchor == "bookmarks-bar" } &&
-                    results("панель закладок").first?.anchor == "home-bookmarksBar" &&
-                    results("bookmarks bar").first?.anchor == "home-bookmarksBar",
-                    "Search must omit the removed toolbar setting and still find the shared bookmarks bar")
+                    results("панель закладок").first?.anchor == "home-bookmarksBar",
+                    "Search must omit the removed toolbar setting and still find the new-tab bookmarks bar")
         try require(results("панель закладок на новой вкладке").first?.anchor == "home-bookmarksBar" &&
-                    results("bookmarks bar on new tabs").first?.anchor == "home-bookmarksBar" &&
                     results("bookmarks button").first?.anchor == "home-bookmarks" &&
                     results("bookmarks bar", privateWindow: true).isEmpty,
-                    "Search must distinguish the regular browser's bookmarks bar and toolbar button")
+                    "Search must distinguish the regular browser's new-tab bookmarks bar and toolbar button")
         for query in ["spaces", "пространства", "external links", "внешние ссылки"] {
             try require(!results(query).contains { ["home-spaces", "space-buttons", "space-link-rules"].contains($0.anchor) },
                         "Settings search must hide Spaces controls until a custom space exists")
@@ -559,7 +752,7 @@ import Darwin
         try await verifyCreateSpaceFromSettings(in: browser, host: host, model: model)
     }
 
-    #if AER_RELEASE_FEATURES || AER_TAB_OVERVIEW_TESTING
+    #if AER_TAB_OVERVIEW_TESTING
     @MainActor private static func verifyTabStripSetting(_ delegate: AerAppDelegate) async throws {
         for query in ["Show the tab strip", "Показывать полосу вкладок", "Open tabs", "Открытые вкладки"] {
             let results = SettingsSearchIndex.results(for: query, isPrivate: false).filter { $0.anchor == "home-tabs" }
@@ -568,14 +761,6 @@ import Darwin
             try require(!SettingsSearchIndex.results(for: query, isPrivate: true).contains { $0.anchor == "home-tabs" },
                         "Private Settings cannot change the regular tab strip")
         }
-        #if AER_RELEASE_FEATURES
-        for query in ["Soften the toolbar edge", "Смягчать границу панели"] {
-            let results = SettingsSearchIndex.results(for: query, isPrivate: false).filter { $0.anchor == "soften-toolbar-edge" }
-            try require(results.count == 1 && results.first?.section == .tabs, "The edge toggle must be searchable in both languages")
-            try require(!SettingsSearchIndex.results(for: query, isPrivate: true).contains { $0.anchor == "soften-toolbar-edge" },
-                        "The edge toggle is not offered in private Settings")
-        }
-        #endif
         try await wait("The browser loads its isolated profile") { delegate.model?.needsStorageRecovery == false }
         guard let model = delegate.model, let browser = browserWindow(for: model), let webHost = browser.contentView else {
             throw TestFailure(description: "Native browser fixture required")
@@ -658,6 +843,7 @@ import Darwin
             window.setFrame(originalFrame, display: true)
         }
         var fixture = original
+        fixture.theme = "system"
         fixture.appearance.homeColors = HomeBackgroundColors()
         fixture.homeBackground = HomeBackground.none.rawValue
         fixture.appearance.interfaceAnimations = !embedded && ProcessInfo.processInfo.environment["AER_TRACE_MOTION"] != "off"
@@ -1103,6 +1289,113 @@ import Darwin
         return find(in: host)
     }
 
+    @MainActor private static func verifySectionMotion(in window: NSWindow, model: BrowserModel) async throws {
+        let view = try host(window)
+        let original = model.preferences
+        defer { model.updatePreferences(original) }
+        for section in [SettingsSection.shortcuts, .general] {
+            var prefs = original
+            prefs.appearance.interfaceAnimations = section == .shortcuts
+            model.updatePreferences(prefs)
+            try await Task.sleep(for: .milliseconds(80))
+            guard let button = layoutFrame("settings-nav-" + section.rawValue, in: view),
+                  let start = layoutFrame("settings-selection", in: view)?.midY else {
+                throw TestFailure(description: "Missing sidebar selection or button for " + section.rawValue)
+            }
+            try click(CGPoint(x: button.midX, y: button.midY), in: view, window: window)
+            var samples: [CGFloat] = []
+            for _ in 0..<30 {
+                try await Task.sleep(for: .milliseconds(12))
+                if let frame = layoutFrame("settings-selection", in: view) { samples.append(frame.midY) }
+            }
+            let animated = prefs.appearance.interfaceAnimations && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let intermediate = samples.contains { $0 > min(start, button.midY) + 1 && $0 < max(start, button.midY) - 1 }
+            try require(view.rootView.navigation.selection == section && abs((samples.last ?? start) - button.midY) < 1 &&
+                        intermediate == animated, "Sidebar selection must slide only with motion enabled: \(samples)")
+        }
+    }
+
+    @MainActor private static func verifySettingsBackdrop(in window: NSWindow, model: BrowserModel) async throws {
+        guard #available(macOS 26, *), CGPreflightScreenCaptureAccess(),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else {
+            print("Skipping settings backdrop sampling")
+            return
+        }
+        let original = model.preferences
+        let background = NSWindow(contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer {
+            background.orderOut(nil)
+            model.updatePreferences(original)
+        }
+        background.order(.below, relativeTo: window.windowNumber)
+        try await Task.sleep(for: .milliseconds(150))
+        // Include only the two fixture windows, even if another app covers them.
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let windows = content.windows.filter {
+            [background.windowNumber, window.windowNumber].contains(Int($0.windowID)) &&
+                $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        }
+        guard windows.count == 2, let bounds = windows.first?.frame,
+              let display = content.displays.first(where: { $0.frame.contains(bounds) }) else {
+            print("Skipping settings backdrop sampling outside a single display")
+            return
+        }
+        let filter = SCContentFilter(display: display, including: windows)
+        let config = SCStreamConfiguration()
+        config.showsCursor = false
+        config.width = 4
+        config.height = 4
+        config.sourceRect = CGRect(x: bounds.minX - display.frame.minX + 5,
+                                   y: bounds.minY - display.frame.minY + 250, width: 4, height: 4)
+        func sample() async throws -> CGFloat {
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            guard let pixel = NSBitmapImageRep(cgImage: image).colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB) else {
+                throw TestFailure(description: "Cannot sample the settings sidebar")
+            }
+            return pixel.greenComponent
+        }
+        var liquidDelta: CGFloat = 0
+        var liquidBlack: CGFloat = 0
+        for (enabled, frosted) in [(true, false), (true, true), (false, true)] {
+            var prefs = original
+            prefs.appearance.frostedGlass = frosted
+            prefs.appearance.settingsGlass = enabled
+            prefs.appearance.glassStrength = 100
+            var intermediate: [CGFloat] = []
+            if enabled && frosted {
+                background.backgroundColor = .black
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            model.updatePreferences(prefs)
+            if enabled && frosted {
+                for _ in 0..<5 {
+                    try await Task.sleep(for: .milliseconds(35))
+                    intermediate.append(try await sample())
+                }
+            }
+            var values: [CGFloat] = []
+            for color in [NSColor.black, .white] {
+                background.backgroundColor = color
+                try await Task.sleep(for: .milliseconds(500))
+                values.append(try await sample())
+            }
+            let delta = values[1] - values[0]
+            print("Settings glass \(enabled), frosted \(frosted), black/white samples \(values)")
+            if !enabled {
+                try require(abs(delta) < 0.02, "Disabled glass must hide the backdrop")
+            } else if frosted {
+                try require(delta > 0.02 && delta < liquidDelta * 0.8, "Frosted should soften the backdrop")
+                let animated = prefs.appearance.interfaceAnimations && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                let between = intermediate.contains { $0 > liquidBlack + 0.025 && $0 < values[0] - 0.025 }
+                try require(between == animated, "Glass transition should respect motion settings: \(intermediate)")
+            } else {
+                liquidBlack = values[0]
+                liquidDelta = delta
+                try require(delta > 0.06, "Liquid should reveal the backdrop")
+            }
+        }
+    }
+
     @MainActor private static func verifySearchDismissal(in window: NSWindow, host: NSView) async throws {
         try await wait("Settings search field is laid out") { layoutFrame("settings-search-field", in: host) != nil }
         guard let field = layoutFrame("settings-search-field", in: host) else {
@@ -1129,6 +1422,94 @@ import Darwin
         }
     }
 
+    @MainActor private static func findSetting(_ text: String, in window: NSWindow) async throws {
+        let view = try host(window)
+        guard let field = layoutFrame("settings-search-field", in: view) else {
+            throw TestFailure(description: "Missing settings search")
+        }
+        try click(NSPoint(x: field.midX, y: field.midY), in: view, window: window)
+        try await wait("Search should focus") { window.firstResponder is NSTextView }
+        for ch in text { try await key(window, code: 0, text: String(ch), flags: []) }
+        try await key(window, code: 36, text: "\r", flags: [])
+    }
+
+    @MainActor private static func verifyHomePreview(in window: NSWindow, model: BrowserModel) async throws {
+        let view = try host(window)
+        let original = model.preferences
+        let pages = model.pages
+        view.rootView.navigation.selection = .search
+        try await wait("Interactive home sample should appear") {
+            layoutFrame("settings-home-preview-logo", in: view) != nil
+        }
+        guard let field = layoutFrame("settings-home-search-field", in: view),
+              let target = layoutFrame("settings-home-preview-logo", in: view) else {
+            throw TestFailure(description: "Home preview needs a search field and logo target")
+        }
+        try require(field.width >= 150 && field.height >= 23, "Keep the preview search field readable")
+        guard let header = layoutFrame("settings-home-controls-header", in: view) else {
+            throw TestFailure(description: "Browser controls header required")
+        }
+        for expanded in [true, false] {
+            try click(NSPoint(x: header.midX, y: header.midY), in: view, window: window)
+            try await wait("Browser controls disclosure should toggle") {
+                (layoutView("settings-home-logo-switch", in: view) != nil) == expanded
+            }
+            try require(layoutFrame("settings-home-controls-header", in: view) == header &&
+                        layoutFrame("settings-home-search-field", in: view) == field,
+                        "Disclosure must preserve the preview and header frames")
+        }
+        for hidden in [true, false] {
+            guard let logo = layoutFrame("settings-home-preview-logo", in: view) else {
+                throw TestFailure(description: "Hidden logo must keep its target")
+            }
+            try require(logo == target && layoutFrame("settings-home-search-field", in: view) == field,
+                        "Hiding the logo must leave its target and search field in place")
+            try click(NSPoint(x: logo.midX, y: logo.midY), in: view, window: window)
+            try await wait("Clicking the sample logo should toggle visibility") {
+                model.preferences.appearance.showHomeLogo == (original.appearance.showHomeLogo != hidden)
+            }
+        }
+        try require(model.preferences == original && model.pages == pages, "Restore the logo without changing other preferences or pages")
+        defer { model.updatePreferences(original) }
+        for item in HomeChromeItem.available(hasCustomSpaces: model.hasCustomSpaces) {
+            let name = "settings-home-preview-" + item.rawValue
+            guard let frame = layoutFrame(name, in: view) else {
+                throw TestFailure(description: "Missing preview button " + name)
+            }
+            func visible() -> Bool {
+                let appearance = model.preferences.appearance
+                return !appearance.hiddenHomeItems.contains(item) && (item != .bookmarksBar || appearance.showBookmarksBar)
+            }
+            let initial = visible()
+            for expected in [!initial, initial] {
+                try click(NSPoint(x: frame.midX, y: frame.midY), in: view, window: window)
+                try await wait("Preview click should change " + name) { visible() == expected }
+                try require(layoutFrame(name, in: view) == frame && model.pages == pages,
+                            "Preview click should preserve the target and live pages for " + name)
+            }
+        }
+    }
+
+    @MainActor private static func waitForAppearanceControl(_ name: String, in settingsHost: NSHostingView<SettingsRootView>) async throws {
+        // Search can expose a control before the scroll position settles.
+        var previousFrame: CGRect?
+        var stableSince = ProcessInfo.processInfo.systemUptime
+        try await wait("Appearance control scrolls into view: \(name)") {
+            guard let control = layoutView(name, in: settingsHost),
+                  let scroll = control.enclosingScrollView, !control.bounds.isEmpty else { return false }
+            // The window also includes the titlebar and the clipped portion of the document.
+            let frame = control.convert(control.bounds, to: scroll.contentView)
+            let position = control.convert(control.bounds, to: settingsHost)
+            if previousFrame != position {
+                previousFrame = position
+                stableSince = ProcessInfo.processInfo.systemUptime
+            }
+            return ProcessInfo.processInfo.systemUptime - stableSince > 0.25 &&
+                settingsHost.rootView.navigation.selection == .appearance &&
+                scroll.contentView.bounds.contains(frame) && layoutFrame("settings-search-results", in: settingsHost) == nil
+        }
+    }
+
     @MainActor private static func verifyGlassControls(in window: NSWindow, model: BrowserModel, profile: URL) async throws {
         let originalPreferences = model.preferences
         defer { model.updatePreferences(originalPreferences) }
@@ -1140,12 +1521,45 @@ import Darwin
         guard let data = image.tiffRepresentation else { throw TestFailure(description: "Test wallpaper required") }
         let wallpaper = profile.appendingPathComponent("wallpaper.tiff")
         try data.write(to: wallpaper)
-        try model.importHomeImage(wallpaper)
         let settingsHost = try host(window)
-        settingsHost.rootView.navigation.selection = .glass
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            var builtIn = originalPreferences
+            HomeBackground.aer.select(in: &builtIn)
+            model.updatePreferences(builtIn)
+            try await findSetting("Wallpaper transparency", in: window)
+            try await wait("Wallpaper transparency must be reachable through Settings search") {
+                guard let control = layoutFrame("settings-wallpaper-transparency", in: settingsHost) else { return false }
+                return settingsHost.bounds.contains(control)
+            }
+            guard let control = layoutFrame("settings-wallpaper-transparency", in: settingsHost) else {
+                throw TestFailure(description: "Wallpaper transparency slider required")
+            }
+            let before = model.preferences.appearance
+            let initialTransparency = model.preferences.wallpaperTransparency
+            try click(NSPoint(x: control.midX, y: control.midY), in: settingsHost, window: window)
+            try await wait("The wallpaper slider must change transparency") {
+                model.preferences.wallpaperTransparency != initialTransparency
+            }
+            let transparency = model.preferences.wallpaperTransparency
+            try require(model.preferences.appearance.glassStrength == before.glassStrength &&
+                        model.preferences.appearance.sidebar == before.sidebar,
+                        "Changing wallpaper transparency must preserve glass and sidebar settings")
+            var changed = model.preferences
+            changed.appearance.glassStrength = before.glassStrength == 0 ? 50 : 0
+            model.updatePreferences(changed)
+            try require(model.preferences.wallpaperTransparency == transparency &&
+                        model.preferences.appearance.sidebar == before.sidebar,
+                        "Changing glass intensity must preserve wallpaper transparency and the sidebar")
+            model.updatePreferences(originalPreferences)
+        }
+        try model.importHomeImage(wallpaper)
+        try await findSetting("Liquid Glass", in: window)
+        try await waitForAppearanceControl("settings-settings-glass", in: settingsHost)
         try await wait("Glass controls are laid out") {
-            layoutFrame("settings-settings-glass", in: settingsHost) != nil &&
-                layoutFrame("settings-glass-strength", in: settingsHost) != nil
+            guard let toggle = layoutFrame("settings-settings-glass", in: settingsHost),
+                  let slider = layoutFrame("settings-glass-strength", in: settingsHost) else { return false }
+            return settingsHost.rootView.navigation.selection == .appearance &&
+                settingsHost.bounds.contains(toggle) && settingsHost.bounds.contains(slider)
         }
         guard let toggle = layoutFrame("settings-settings-glass", in: settingsHost),
               let slider = layoutFrame("settings-glass-strength", in: settingsHost) else {
@@ -1157,6 +1571,25 @@ import Darwin
         }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
             let previousStrength = model.preferences.appearance.glassStrength
+            guard let adaptive = layoutFrame("settings-adaptive-glass", in: settingsHost) else {
+                throw TestFailure(description: "Missing adaptive glass switch")
+            }
+            try click(NSPoint(x: adaptive.midX, y: adaptive.midY), in: settingsHost, window: window)
+            try await wait("Adaptive glass must toggle independently of intensity") {
+                model.preferences.appearance.adaptiveGlass != originalPreferences.appearance.adaptiveGlass &&
+                    model.preferences.appearance.glassStrength == previousStrength
+            }
+            guard let style = layoutFrame("settings-glass-style", in: settingsHost) else {
+                throw TestFailure(description: "Glass style picker required")
+            }
+            for frosted in [true, false] {
+                let x = style.minX + style.width * (frosted ? 0.75 : 0.25)
+                try click(NSPoint(x: x, y: style.midY), in: settingsHost, window: window)
+                try await wait("Switching glass style preserves intensity") {
+                    model.preferences.appearance.frostedGlass == frosted &&
+                        model.preferences.appearance.glassStrength == previousStrength
+                }
+            }
             let x = previousStrength > 50 ? slider.minX + 12 : slider.maxX - 12
             try click(NSPoint(x: x, y: slider.midY), in: settingsHost, window: window)
             try await wait("A custom wallpaper preview must not block the glass intensity slider") {
@@ -1183,6 +1616,81 @@ import Darwin
         }
     }
 
+    @MainActor private static func verifyAdvancedTabs(in window: NSWindow, model: BrowserModel) async throws {
+        let view = try host(window)
+        let pages = model.pages
+        view.rootView.navigation.selection = .tabs
+        try await wait("Tabs should start with a preview and compact options") {
+            layoutFrame("settings-tab-preview", in: view) != nil &&
+            layoutFrame("settings-tabs-advanced", in: view) != nil &&
+            layoutFrame("settings-dim-sleeping-tabs", in: view) == nil
+        }
+        let original = model.preferences
+        for (layout, address, buttons, fullHeight, wallpaper) in [
+            (TabLayout.left, true, false, true, HomeBackground.solid),
+            (.left, false, true, true, .gradient),
+            (.right, false, true, true, .gradient),
+            (.right, false, true, false, .solid),
+            (.left, true, true, true, .opal),
+            (.right, true, true, true, .frost),
+            (.right, true, true, false, .frost)
+        ] {
+            var prefs = original
+            wallpaper.select(in: &prefs)
+            prefs.appearance.interfaceAnimations = false
+            prefs.appearance.tabLayout = layout
+            prefs.appearance.moveAddressBarWithTabs = address
+            prefs.appearance.moveToolbarButtonsWithTabs = buttons
+            prefs.appearance.fullHeightPage = fullHeight
+            prefs.appearance.showBookmarksBar = false
+            prefs.appearance.sidebar.autoHide = false
+            prefs.appearance.tabSidebarWidth = buttons ? 240 : 156
+            prefs.appearance.fillWindow = layout == .right && address
+            prefs.appearance.sidebar.material = fullHeight ? .standard : .liquid
+            model.updatePreferences(prefs)
+            try await wait("Tab preview must keep controls in the sidebar for \(layout), address=\(address), fullHeight=\(fullHeight)") {
+                guard layoutFrame("settings-music-with-tabs", in: view) == nil,
+                      layoutFrame("settings-fill-window", in: view) == nil,
+                      layoutFrame("settings-full-height-page", in: view) == nil,
+                      layoutFrame("settings-toolbar-with-tabs", in: view) == nil,
+                      layoutFrame("settings-address-with-tabs", in: view) == nil,
+                      let actions = layoutFrame("settings-preview-actions", in: view),
+                      let page = layoutFrame("settings-preview-wallpaper-" + wallpaper.rawValue, in: view),
+                      let field = layoutFrame("settings-preview-address", in: view),
+                      let navigation = layoutFrame("settings-preview-navigation", in: view) else { return false }
+                func alongside(_ frame: CGRect) -> Bool {
+                    layout == .left ? frame.maxX <= page.minX : frame.minX >= page.maxX
+                }
+                let ordered = view.isFlipped ? navigation.maxY <= actions.minY : navigation.minY >= actions.maxY
+                guard alongside(navigation), alongside(actions), ordered else { return false }
+                return alongside(field) && !field.intersects(navigation) && !field.intersects(actions) &&
+                    abs(page.height - 140) <= 1
+            }
+        }
+        model.updatePreferences(original)
+        guard let search = layoutFrame("settings-search-field", in: view) else {
+            throw TestFailure(description: "Missing settings search")
+        }
+        try click(NSPoint(x: search.midX, y: search.midY), in: view, window: window)
+        try await wait("Search field is focused") { window.firstResponder is NSTextView }
+        for character in "dim sleeping tabs" {
+            try await key(window, code: 0, text: String(character), flags: [])
+        }
+        try await key(window, code: 36, text: "\r", flags: [])
+        try await wait("Search should expand Advanced and scroll below the fixed preview") {
+            guard let target = layoutFrame("settings-dim-sleeping-tabs", in: view),
+                  let preview = layoutFrame("settings-tab-preview", in: view) else { return false }
+            return view.bounds.contains(target) && target.minY >= preview.maxY
+        }
+        try require(layoutFrame("settings-toolbar-with-tabs", in: view) == nil &&
+                    layoutFrame("settings-address-with-tabs", in: view) == nil &&
+                    layoutFrame("settings-music-with-tabs", in: view) == nil &&
+                    layoutFrame("settings-full-height-page", in: view) == nil &&
+                    layoutFrame("settings-fill-window", in: view) == nil &&
+                    layoutFrame("settings-always-show-tabs", in: view) != nil, "Top tabs should hide sidebar-only options")
+        try require(model.pages == pages, "Preview and search must preserve browser tabs")
+    }
+
     @MainActor private static func verifyPhotoSidebarStyle(in window: NSWindow, model: BrowserModel) async throws {
         let settingsHost = try host(window)
         guard let search = layoutFrame("settings-search-field", in: settingsHost) else {
@@ -1194,16 +1702,12 @@ import Darwin
             try await key(window, code: 0, text: String(character), flags: [])
         }
         try await key(window, code: 36, text: "\r", flags: [])
-        try await wait("The wallpaper sidebar picker scrolls into view") {
-            guard let frame = layoutFrame("settings-home-photo-sidebar-style", in: settingsHost) else { return false }
-            return settingsHost.rootView.navigation.selection == .appearance &&
-                settingsHost.bounds.contains(NSPoint(x: frame.midX, y: frame.midY))
-        }
+        try await waitForAppearanceControl("settings-home-photo-sidebar-style", in: settingsHost)
         guard let picker = layoutFrame("settings-home-photo-sidebar-style", in: settingsHost) else {
             throw TestFailure(description: "Wallpaper sidebar picker bounds required")
         }
         try click(NSPoint(x: picker.minX + picker.width * 0.75, y: picker.midY), in: settingsHost, window: window)
-        try await wait("Choosing Liquid Glass updates the wallpaper sidebar preference") {
+        try await wait("Choosing Liquid Glass updates the wallpaper sidebar preference at \(picker), key=\(window.isKeyWindow)") {
             model.preferences.appearance.homePhotoSidebarLiquidGlass
         }
         try click(NSPoint(x: picker.minX + picker.width * 0.25, y: picker.midY), in: settingsHost, window: window)
@@ -1234,12 +1738,62 @@ import Darwin
         let originalPages = model.pages
         let originalPageID = model.activeID
         try click(NSPoint(x: button.midX, y: button.midY), in: host, window: window)
-        try await wait("Create Space opens a sheet in Settings") { window.attachedSheet != nil }
-        guard let sheet = window.attachedSheet else { throw TestFailure(description: "Space editor sheet required") }
-        try await key(sheet, code: 53, text: "\u{1b}", flags: [])
-        try await wait("Cancel closes the space editor without leaving Settings") { window.attachedSheet == nil && window.isVisible }
+        try await wait("Create Space opens inside Settings without a system sheet") {
+            window.attachedSheet == nil && layoutFrame("settings-space-editor", in: host) != nil
+        }
+        try await wait("The space name field receives focus instead of Settings search") {
+            guard let editor = window.firstResponder as? NSTextView,
+                  let field = editor.delegate as? NSTextField else { return false }
+            return field.placeholderString == AerL10n.string("Name")
+        }
+        guard let title = layoutFrame("settings-space-title", in: host),
+              let mode = layoutFrame("settings-space-mode", in: host),
+              let expanded = layoutFrame("settings-space-editor", in: host) else {
+            throw TestFailure(description: "Space editor title, mode picker and panel bounds required")
+        }
+        // New spaces start with an icon. Switching to Dot removes the entire grid.
+        try click(NSPoint(x: mode.minX + mode.width / 6, y: mode.midY), in: host, window: window)
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(12))
+            guard let current = layoutFrame("settings-space-title", in: host),
+                  let panel = layoutFrame("settings-space-editor", in: host) else {
+                throw TestFailure(description: "The space editor must stay visible during collapse")
+            }
+            try require(abs(current.midY - title.midY) < 1 && panel.contains(current),
+                        "The title must stay anchored inside the panel throughout Icon → Dot: \(title), \(current), \(panel)")
+        }
+        try require((layoutFrame("settings-space-editor", in: host)?.height ?? expanded.height) < expanded.height - 30,
+                    "Choosing Dot must collapse the icon grid")
+        try await key(window, code: 53, text: "\u{1b}", flags: [])
+        try await wait("Escape closes the space editor without leaving Settings") {
+            layoutFrame("settings-space-editor", in: host) == nil && window.attachedSheet == nil && window.isVisible
+        }
         try require(!model.hasCustomSpaces && model.pages == originalPages && model.activeID == originalPageID,
                     "Cancelling the space creator must preserve the owner's tabs")
+        model.previewCreateSpace(name: "Wallpaper test", symbol: "", color: 1, activate: false)
+        guard let other = model.previewSpaces.last?.id, other != "default" else {
+            throw TestFailure(description: "Wallpaper settings require a second space")
+        }
+        func clickWallpaperControl(_ id: String) async throws {
+            // The destination is laid out once before ScrollViewReader scrolls to it.
+            var last: CGRect?
+            try await wait("Wallpaper control must be visible and stationary: \(id)") {
+                guard let view = layoutView(id, in: host) else { return false }
+                let rect = view.convert(view.bounds, to: host)
+                defer { last = rect }
+                return rect == last && !rect.isEmpty && host.bounds.contains(rect) &&
+                    view.visibleRect.contains(CGPoint(x: view.bounds.midX, y: view.bounds.midY))
+            }
+            guard let rect = layoutFrame(id, in: host) else { throw TestFailure(description: "Missing \(id)") }
+            try click(NSPoint(x: rect.midX, y: rect.midY), in: host, window: window)
+        }
+        try await clickWallpaperControl("settings-active-space-wallpaper")
+        try await clickWallpaperControl("settings-space-wallpaper-individual")
+        try await wait("Select individual wallpaper for the active space") { model.usesSpaceWallpaper }
+        try await clickWallpaperControl("settings-space-wallpaper-shared")
+        try await wait("Return to the shared wallpaper") { !model.usesSpaceWallpaper }
+        model.removeSpace(other)
+        try require(model.pages == originalPages && model.activeID == originalPageID, "Changing wallpaper scope must preserve tabs")
     }
 
     @MainActor private static func click(_ point: NSPoint, in host: NSView, window: NSWindow) throws {
@@ -1275,32 +1829,50 @@ import Darwin
         let settings = try await openSettings(delegate, model: regular, owner: browser)
         try require(settings !== browser && settings.styleMask.contains([.titled, .closable, .resizable]),
                     "Settings must be a separate titled, closable, resizable native window")
+        try require(settings.styleMask.contains(.fullSizeContentView) && settings.titlebarAppearsTransparent &&
+                    settings.titlebarSeparatorStyle == .none, "Settings background should extend through the titlebar without a divider")
         let appearances: [NSAppearance.Name] = [.aqua, .darkAqua]
-        try await wait("A legacy dark override must not override the light system appearance") {
-            settings.effectiveAppearance.bestMatch(from: appearances) == .aqua &&
-                browser.effectiveAppearance.bestMatch(from: appearances) == .aqua
+        func waitForTheme(_ expected: NSAppearance.Name, _ message: String) async throws {
+            try await wait(message) {
+                settings.effectiveAppearance.bestMatch(from: appearances) == expected &&
+                    browser.effectiveAppearance.bestMatch(from: appearances) == expected
+            }
         }
+        try await waitForTheme(.darkAqua, "Dark must override a light system in both windows")
         let settingsContent = settings.contentView
+        regularPreferences.theme = "system"
+        regular.updatePreferences(regularPreferences)
+        try await waitForTheme(.aqua, "Returning to System must immediately restore the light appearance")
         NSApp.appearance = NSAppearance(named: .darkAqua)
-        try await wait("Settings and browser follow a live change to dark system appearance") {
-            settings.effectiveAppearance.bestMatch(from: appearances) == .darkAqua &&
-                browser.effectiveAppearance.bestMatch(from: appearances) == .darkAqua
-        }
-        NSApp.appearance = NSAppearance(named: .aqua)
-        try await wait("Settings and browser follow a live change back to light system appearance") {
-            settings.effectiveAppearance.bestMatch(from: appearances) == .aqua &&
-                browser.effectiveAppearance.bestMatch(from: appearances) == .aqua
-        }
+        try await waitForTheme(.darkAqua, "Settings and browser follow a live change to dark system appearance")
         regularPreferences.theme = "light"
         regular.updatePreferences(regularPreferences)
+        try await waitForTheme(.aqua, "Light must override a dark system in both windows")
+        regularPreferences.theme = "system"
+        regular.updatePreferences(regularPreferences)
+        try await waitForTheme(.darkAqua, "Returning to System must immediately restore the dark appearance")
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try await waitForTheme(.aqua, "Settings and browser follow a live change back to light system appearance")
         try require(settings.contentView === settingsContent && settingsWindows(for: regular).first === settings,
                     "Appearance changes must update the existing Settings window and content")
         try require(browser.attachedSheet == nil && regular.panel == nil && regular.pages == originalPages,
                     "Opening Settings must leave browsing available without a panel or sheet")
         try require(try host(settings).rootView.navigation.selection == .general, "Settings starts in General")
+        try await verifySectionMotion(in: settings, model: regular)
+        try await verifySettingsBackdrop(in: settings, model: regular)
         try await verifySearchDismissal(in: settings, host: try host(settings))
+        let initialHost = try host(settings)
+        try require(layoutFrame("settings-downloads-presentation", in: initialHost) == nil,
+                    "Download controls should be collapsed initially")
+        try await findSetting("open downloads in", in: settings)
+        try await wait("Search must expand download controls") {
+            guard let picker = layoutFrame("settings-downloads-presentation", in: initialHost) else { return false }
+            return initialHost.bounds.contains(picker)
+        }
         try await verifyGlassControls(in: settings, model: regular, profile: profile)
         try await verifyPhotoSidebarStyle(in: settings, model: regular)
+        try await verifyAdvancedTabs(in: settings, model: regular)
+        try await verifyHomePreview(in: settings, model: regular)
         try host(settings).rootView.navigation.selection = .search
         let navigation = try host(settings).rootView.navigation
         var mixed = regular.preferences
@@ -1320,6 +1892,7 @@ import Darwin
         try require(settingsWindows(for: regular).count == 1 && settingsWindows(for: regular).first === settings,
                     "Repeated Settings actions must reuse the same window")
         try require(try host(settings).rootView.navigation.selection == .search, "Reopening must preserve the selected category")
+        try await wait("Reopening Settings must restore keyboard focus") { NSApp.keyWindow === settings }
         let next = NSMenuItem(title: "Next Tab", action: NSSelectorFromString("nextPage"), keyEquivalent: "\t")
         try require(!delegate.validateMenuItem(next), "Browser tab commands must be disabled while Settings has focus")
         try await key(settings, code: 48, text: "\t", flags: .control)
@@ -1344,20 +1917,19 @@ import Darwin
         try require(!reopenedNavigation.canUndoHomeVisibility && regular.preferences.appearance == restoredAppearance &&
                     regular.preferences.confirmBeforeQuitting == intervening.confirmBeforeQuitting,
                     "Undo must restore the exact mixed visibility and preserve other edits")
-        reopenedNavigation.setHomeControlsVisible(true, in: regular)
-        try require(HomeChromeItem.allCases.allSatisfy(regular.preferences.appearance.isToolbarItemEnabled),
-                    "Show All must enable every toolbar control including a previously disabled bookmarks bar")
-        reopenedNavigation.undoHomeVisibility(in: regular)
-        try require(regular.preferences.appearance == restoredAppearance, "Undo Show All restores the original bar and buttons")
         reopenedNavigation.setHomeItemVisible(true, item: .bookmarksBar, in: regular)
         try require(regular.preferences.appearance.showBookmarksBar &&
                     !regular.preferences.appearance.hiddenHomeItems.contains(.bookmarksBar) &&
                     regular.preferences.appearance.hiddenHomeItems.contains(.bookmarks),
-                    "Enabling the bookmarks bar must enable its master switch and preserve the separate button preference")
+                    "Enabling the new-tab bar must enable the global bar and preserve the separate button preference")
         reopenedNavigation.setHomeItemVisible(false, item: .bookmarksBar, in: regular)
         try require(!regular.preferences.appearance.showBookmarksBar &&
-                    !regular.preferences.appearance.isToolbarItemEnabled(.bookmarksBar),
-                    "The single bar switch must disable it on both Home and websites")
+                    regular.preferences.appearance.hiddenHomeItems.contains(.bookmarksBar),
+                    "Hiding the bar should also hide it on websites")
+        reopenedNavigation.setHomeControlsVisible(true, in: regular)
+        try require(regular.preferences.appearance.isControlVisible(.bookmarksBar), "Show All includes the bookmarks bar")
+        reopenedNavigation.undoHomeVisibility(in: regular)
+        try require(!regular.preferences.appearance.showBookmarksBar, "Undo restores the bar preference")
         reopenedNavigation.setHomeItemVisible(false, item: .downloads, in: regular)
         try require(regular.preferences.appearance.hiddenHomeItems.contains(.downloads),
                     "The Downloads control must use the shared new-tab visibility preference")
@@ -1410,8 +1982,7 @@ import Darwin
                     "Opening Import again must reuse its tab")
         try await key(browser, code: 13, text: "w", flags: .command)
         try await wait("Command-W closes Import and returns to the previous tab") {
-            regular.selectedTabID == regular.activeTabID && !regular.setupGuidePresented &&
-                !regular.hasImportTab
+            regular.selectedTabID == regular.activeTabID && !regular.welcomePresented && !regular.hasImportTab
         }
         let regularSettings = try await openSettings(delegate, model: regular, owner: browser)
         try host(regularSettings).rootView.navigation.selection = .appearance
@@ -1464,6 +2035,13 @@ import Darwin
         }
         try require(privateModel.preferences == privatePreferences,
                     "Global language changes must not write into private preferences")
+        let regularHost = try host(regularSettings)
+        regularHost.rootView.navigation.selection = .tabs
+        try await wait("Russian tab position must fit a single row without breaking words") {
+            guard let row = layoutFrame("settings-tab-position-row", in: regularHost) else { return false }
+            return row.height >= 44 && row.height <= 48 && regularHost.bounds.contains(row)
+        }
+        regularHost.rootView.navigation.selection = .appearance
         regularPreferences.language = "en"
         regular.updatePreferences(regularPreferences)
         try await wait("Both native Settings titles switch back to English") {
@@ -1519,6 +2097,7 @@ import Darwin
         return settings
     }
     @MainActor private static func focus(_ window: NSWindow) async throws {
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         window.makeKeyAndOrderFront(nil)
         try await wait("Native window receives keyboard focus") { NSApp.keyWindow === window }
     }

@@ -52,7 +52,8 @@ import WebKit
 
         // The straight downward gesture crosses the actual native WKWebView.
         // SwiftUI alone previously lost this sequence at the web-content edge.
-        try await drag(from: tabPoint("B", in: host), to: NSPoint(x: 500, y: 260), host: host, window: window)
+        try await drag(from: tabPoint("B", in: host), to: NSPoint(x: 500, y: 260), host: host, window: window,
+                       capturePreview: "split-drag-preview")
         await settle(host)
         try require(model.visiblePageIDs == ["A", "B"] && model.splitLayout?.rootFraction == 0.5 && model.activeID == "A",
                     "A real row-to-WebKit drag must place B beside A without selecting B: \(model.visiblePageIDs), \(String(describing: model.splitLayout)), active=\(model.activeID)")
@@ -61,6 +62,19 @@ import WebKit
         try require(views.count == 2 && Set(views.map(ObjectIdentifier.init)).count == 2,
                     "The complete root must mount exactly two distinct live native sites")
         guard let first = model.webView(for: "A") else { throw TestFailure(description: "Placed A must retain a live native site") }
+        for id in ["B", "A"] {
+            guard let label = layoutProbe(NSUserInterfaceItemIdentifier("aer-layout-tab-pane-" + id), in: host) else {
+                throw TestFailure(description: "Missing half of split tab: " + id)
+            }
+            let frame = label.convert(label.bounds, to: host)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            try send(.leftMouseDown, at: point, host: host, window: window)
+            try send(.leftMouseUp, at: point, host: host, window: window)
+            await settle(host)
+            try require(model.activeID == id && model.visiblePageIDs == ["A", "B"] &&
+                        Set(mountedViews(in: host).map(ObjectIdentifier.init)) == Set(views.map(ObjectIdentifier.init)),
+                        "Selecting either half must focus its page and preserve both live web views")
+        }
         try require(window.makeFirstResponder(first), "The offscreen fixture must start with a native page responder")
         guard let second = model.webView(for: "B") else { throw TestFailure(description: "Placed B must retain a live native site") }
         let deadline = ContinuousClock.now + .seconds(3)
@@ -166,7 +180,7 @@ import WebKit
         model.activatePage("A")
         await settle(host)
         try await drag(from: tabPoint("B", in: host), to: tabPoint("A", in: host, leading: true), host: host, window: window,
-                       capturePreview: true)
+                       capturePreview: "tab-drag-preview")
         await settle(host)
         try require(model.pages.map(\.id) == ["B", "A", "C", "D"] && model.activeID == "A" && model.splitLayout == nil,
                     "The native fallback and SwiftUI end callback must produce one ordinary row reorder without switching pages")
@@ -181,12 +195,24 @@ import WebKit
             try require(model.activeID == "A" && mountedViews(in: host).contains(where: { $0 === live }),
                         "Switching tab layout must keep the active WebKit page mounted")
         }
+        // The outgoing icon rail can still have probes while the left sidebar settles.
+        let sidebarDeadline = ContinuousClock.now + .seconds(2)
+        var previous: [NSPoint] = []
+        var stable = 0
+        repeat {
+            await settle(host)
+            let points = try ["B", "D"].map { try tabPoint($0, in: host) }
+            stable = points == previous && points.allSatisfy { host.bounds.contains($0) && $0.x < host.bounds.midX }
+                ? stable + 1 : 0
+            previous = points
+        } while stable < 2 && ContinuousClock.now < sidebarDeadline
+        try require(stable == 2, "Left sidebar tab positions must settle before dragging: \(previous)")
         let firstTab = try tabPoint("B", in: host)
         let beforeFirst = NSPoint(x: firstTab.x, y: firstTab.y + (host.isFlipped ? -9 : 9))
         try await drag(from: tabPoint("D", in: host), to: beforeFirst, host: host, window: window)
         await settle(host)
         try require(model.pages.map(\.id) == ["D", "B", "A", "C"] && model.activeID == "A",
-                    "A native sidebar drag must reorder along the vertical axis without selecting the dragged tab")
+                    "A native sidebar drag must reorder along the vertical axis without selecting the dragged tab: \(model.pages.map(\.id)), active=\(String(describing: model.activeID)), key=\(window.isKeyWindow), points=\(previous)")
         print("PASS: all sidebar layouts retain the active native page, and a native vertical drag reorders tabs")
     }
 
@@ -209,20 +235,22 @@ import WebKit
     }
 
     @MainActor private static func drag(from start: NSPoint, to end: NSPoint, host: NSView, window: NSWindow,
-                                       capturePreview: Bool = false) async throws {
+                                       capturePreview: String? = nil) async throws {
         try send(.leftMouseDown, at: start, host: host, window: window)
         for index in 1...6 {
             let fraction = Double(index) / 6
             try send(.leftMouseDragged, at: NSPoint(x: start.x + (end.x - start.x) * fraction,
                                                  y: start.y + (end.y - start.y) * fraction), host: host, window: window)
             try? await Task.sleep(for: .milliseconds(12))
-            if capturePreview && index == 6 { try writeDragPreview(host) }
+            if let capturePreview, index == 6 {
+                await settle(host)
+                let glyph = layoutProbe(NSUserInterfaceItemIdentifier("aer-layout-split-drag-glyph"), in: host)
+                try require((glyph != nil) == (capturePreview == "split-drag-preview"),
+                            "Only a split drop should show a layout glyph on the lifted tab")
+                try writeBitmap(host, named: capturePreview)
+            }
         }
         try send(.leftMouseUp, at: end, host: host, window: window)
-    }
-
-    @MainActor private static func writeDragPreview(_ host: NSView) throws {
-        try writeBitmap(host, named: "tab-drag-preview")
     }
 
     @MainActor private static func writeBitmap(_ host: NSView, named name: String) throws {

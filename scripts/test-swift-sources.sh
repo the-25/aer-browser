@@ -15,6 +15,7 @@ AER_BROWSER_MODEL_SOURCES=(
     Sources/PasswordManager.swift Sources/PageFind.swift Sources/PagePrinting.swift
     Sources/WebPage.swift Sources/SiteIcon.swift Sources/Theme.swift
     Sources/HomeBackground.swift Sources/SavedTabSets.swift
+    Sources/AerIcon.swift Sources/PolarNight.swift Sources/Pearl.swift Sources/SatinRibbon.swift
 )
 
 # The mounted toolbar/shelf is coupled to BrowserRootView's environment keys;

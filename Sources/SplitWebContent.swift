@@ -51,12 +51,36 @@ struct PageZoomScrollState {
 struct SplitWebContent: View {
     @ObservedObject var model: BrowserModel
     let palette: AerPalette
+    var topGlass: TopGlass = .none
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.aerLiftedPaneID) private var liftedPaneID
+
+    // Reuse a single surface across tab switches. When entering or leaving
+    // split view, every surviving pane keeps its own native host.
+    @State private var mountedSlots: [String: Int] = [:]
+
+    private struct Slot: Identifiable {
+        let id: Int
+        let page: SplitPageFrame
+    }
+
+    private func slots(for pages: [SplitPageFrame]) -> [Slot] {
+        if pages.count == 1, let page = pages.first, mountedSlots.count == 1,
+           let single = mountedSlots.values.first {
+            return [Slot(id: single, page: page)]
+        }
+        var next = (mountedSlots.values.max() ?? -1) + 1
+        return pages.map { page in
+            if let id = mountedSlots[page.id] { return Slot(id: id, page: page) }
+            defer { next += 1 }
+            return Slot(id: next, page: page)
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let layout = model.splitGeometry(in: CGRect(origin: .zero, size: geometry.size))
+            let visibleSlots = slots(for: layout.pages)
             let firstPageID = layout.pages.first?.id
             let exitFrame = CGRect(x: 8, y: 8, width: 22, height: 22)
             let showsExit = !layout.pages.contains { page in
@@ -65,13 +89,12 @@ struct SplitWebContent: View {
             ZStack(alignment: .topLeading) {
                 // A nested ForEach would recreate hosts when a leaf changes
                 // branches. One flat collection lets native documents move.
-                ForEach(layout.pages) { page in
-                    Group {
-                        if let webView = model.webView(for: page.id) {
-                            SplitPageHost(webView: webView, pageID: page.id, model: model,
-                                          lifted: liftedPaneID == page.id && !reduceMotion)
-                        }
-                    }
+                ForEach(visibleSlots) { slot in
+                    let page = slot.page
+                    SplitPageHost(webView: model.isNewPage ? nil : model.webView(for: page.id),
+                                  pageID: page.id, model: model, glass: topGlass,
+                                  lifted: liftedPaneID == page.id && !reduceMotion)
+                    .padding(.top, -topGlass.extensionHeight)
                     .frame(width: page.frame.width, height: page.frame.height)
                     // A pickup transform may interpolate, but native viewport
                     // updates must take their final size in one layout pass.
@@ -118,6 +141,9 @@ struct SplitWebContent: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .coordinateSpace(name: "aer-split-content")
+            .onChange(of: layout.pages.map(\.id), initial: true) { _, _ in
+                mountedSlots = Dictionary(uniqueKeysWithValues: visibleSlots.map { ($0.page.id, $0.id) })
+            }
             .overlay(alignment: .topLeading) {
                 if model.splitLayout != nil && showsExit {
                     // Keep the group action separate from each page's controls.
@@ -303,32 +329,41 @@ private struct SplitDivider: View {
 
 @MainActor
 private struct SplitPageHost: NSViewRepresentable {
-    let webView: WKWebView
+    let webView: WKWebView?
     let pageID: String
     let model: BrowserModel
+    let glass: TopGlass
     let lifted: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Coordinator { Coordinator(pageID: pageID, model: model) }
 
-    func makeNSView(context: Context) -> Container {
-        let container = Container()
-        container.attach(webView)
-        container.setLifted(lifted, animated: !reduceMotion && !context.transaction.disablesAnimations)
-        context.coordinator.webView = webView
+    func makeNSView(context: Context) -> GlassPageHost<Container> {
+        let container = GlassPageHost(page: Container())
+        updateNSView(container, context: context)
         context.coordinator.startMonitoring()
         return container
     }
 
-    func updateNSView(_ container: Container, context: Context) {
-        container.attach(webView)
+    func updateNSView(_ host: GlassPageHost<Container>, context: Context) {
+        host.glass = glass
+        let container = host.page
+        context.coordinator.bind(webView, to: pageID)
+        let animate = model.splitLayout == nil && !model.isUtilityTabSelected &&
+            PageReveal.enabled(model.preferences.appearance, reduceMotion: reduceMotion,
+                               powerLimited: PageReveal.systemLimitsMotion)
+        guard let webView else {
+            container.showHome(animate: animate)
+            return
+        }
+        container.attach(webView, animate: animate)
+        model.mountWakeCover(for: pageID, in: container)
         container.setLifted(lifted, animated: !reduceMotion && !context.transaction.disablesAnimations)
-        context.coordinator.webView = webView
     }
 
-    static func dismantleNSView(_ container: Container, coordinator: Coordinator) {
+    static func dismantleNSView(_ host: GlassPageHost<Container>, coordinator: Coordinator) {
         coordinator.stopMonitoring()
-        container.detach()
+        host.page.detach()
     }
 
     final class Container: NSView {
@@ -358,12 +393,26 @@ private struct SplitPageHost: NSViewRepresentable {
             }
         }
 
-        func attach(_ webView: WKWebView) {
+        private var showingHome = false
+
+        func showHome(animate: Bool) {
+            guard !showingHome else { return }
+            showingHome = true
+            detach(crossfade: animate && embedded != nil && window != nil)
+        }
+
+        func attach(_ webView: WKWebView, animate: Bool) {
             guard embedded !== webView || webView.superview !== self else { return }
-            // SwiftUI may briefly keep an old detached host during a replacement.
-            // Never remove a page from a different host that is still on screen.
-            if let parent = webView.superview, parent !== self, parent.window != nil { return }
-            detach()
+            // A split can collapse before SwiftUI dismantles its leaf hosts.
+            // Transfer ownership between our containers in the same update.
+            // Leave WebKit-owned hosts (such as fullscreen) untouched.
+            if let parent = webView.superview, parent !== self, parent.window != nil {
+                guard let previous = parent as? Container, previous.embedded === webView else { return }
+                previous.detach()
+            }
+            wantsLayer = true
+            detach(crossfade: animate && (showingHome || embedded?.superview === self) && window != nil)
+            showingHome = false
             webView.removeFromSuperview()
             embedded = webView
             webView.translatesAutoresizingMaskIntoConstraints = true
@@ -372,16 +421,27 @@ private struct SplitPageHost: NSViewRepresentable {
             addSubview(webView)
         }
 
-        func detach() {
+        func detach(crossfade: Bool = false) {
             setLifted(false, animated: false)
             layer?.removeAnimation(forKey: "aer-pane-pickup")
+            if crossfade, let layer {
+                // Install the transition while the outgoing frame is still
+                // attached. The incoming WKWebView takes focus immediately.
+                PageReveal.crossfade(on: layer)
+            } else {
+                layer?.removeAnimation(forKey: PageReveal.transitionKey)
+            }
+            embedded?.layer?.removeAnimation(forKey: PageReveal.animationKey)
+            for view in subviews where view.identifier?.rawValue.hasPrefix("aer-wake-") == true {
+                view.removeFromSuperview()
+            }
             if embedded?.superview === self { embedded?.removeFromSuperview() }
             embedded = nil
         }
     }
 
     @MainActor final class Coordinator {
-        let pageID: String
+        private var pageID: String
         weak var model: BrowserModel?
         weak var webView: WKWebView?
         private var monitor: Any?
@@ -390,6 +450,12 @@ private struct SplitPageHost: NSViewRepresentable {
         init(pageID: String, model: BrowserModel) {
             self.pageID = pageID
             self.model = model
+        }
+
+        func bind(_ view: WKWebView?, to id: String) {
+            if webView !== view { zoomScroll.reset() }
+            pageID = id
+            webView = view
         }
 
         func startMonitoring() {

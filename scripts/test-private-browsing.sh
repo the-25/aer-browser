@@ -11,12 +11,8 @@ cp Resources/Info.plist "$AER_PRIVATE_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName aer private browsing checks' "$AER_PRIVATE_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName aer private browsing checks' "$AER_PRIVATE_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable private-browsing-checks' "$AER_PRIVATE_APP/Contents/Info.plist"
-xcrun swiftc -swift-version 5 -parse-as-library -module-cache-path .build/private-module-cache \
-    -target "$(uname -m)-apple-macos14.0" -import-objc-header core/include/aer_core.h \
-    Tests/TestSupport.swift Sources/AerLocalization.swift "${AER_BROWSER_MODEL_SOURCES[@]}" \
-    Sources/SplitLayout.swift Tests/PrivateBrowsingTests.swift \
-    -L core/target/release -laer_core -lsqlite3 -liconv \
-    -framework AppKit -framework WebKit -framework Security -o "$AER_PRIVATE_APP/Contents/MacOS/private-browsing-checks"
+compile_aer_app_test .build/private-module-cache Tests/PrivateBrowsingTests.swift \
+    -o "$AER_PRIVATE_APP/Contents/MacOS/private-browsing-checks"
 AER_PRIVATE_PORT_FILE="$(mktemp "$AER_ROOT/.build/tests/private-port.XXXXXX")"
 python3 Tests/navigation_server.py "$AER_PRIVATE_PORT_FILE" > .build/tests/private-browsing-server.log 2>&1 &
 AER_PRIVATE_SERVER_PID=$!

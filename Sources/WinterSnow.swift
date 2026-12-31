@@ -124,6 +124,7 @@ struct WinterSnow: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: SnowView, context: Context) {
+        view.acceptsInput = context.environment.isEnabled
         view.configure(edges, animated, enabled: enabled)
     }
 }
@@ -152,6 +153,11 @@ final class SnowView: NSView {
     private var enabled: Bool?
     private var cleanup: Task<Void, Never>?
     private var pointer: CGPoint?
+    var acceptsInput = true {
+        didSet {
+            if !acceptsInput && play.held { play.release(time: .infinity) }
+        }
+    }
     private var play = SnowPlay()
     private var toys: [(part: Int, facing: Int, art: CALayer)] = []
     private let visitor = WinterVisitor()
@@ -318,7 +324,7 @@ final class SnowView: NSView {
     }
 
     private func handleSnow(_ event: NSEvent) -> NSEvent? {
-        guard event.window === window, window?.isKeyWindow == true, banks["floor"] != nil else { return event }
+        guard acceptsInput, event.window === window, window?.isKeyWindow == true, banks["floor"] != nil else { return event }
         let point = convert(event.locationInWindow, from: nil)
         if event.type == .leftMouseDown {
             guard event.modifierFlags.intersection([.control, .command, .option]).isEmpty,

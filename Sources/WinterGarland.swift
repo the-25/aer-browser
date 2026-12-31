@@ -8,6 +8,7 @@ struct WinterGarland: NSViewRepresentable {
 
     func makeNSView(context: Context) -> GarlandView { GarlandView() }
     func updateNSView(_ view: GarlandView, context: Context) {
+        view.acceptsInput = context.environment.isEnabled
         view.animated = animated && !reduceMotion
     }
 
@@ -31,6 +32,7 @@ struct WinterGarland: NSViewRepresentable {
         private var lamps: [CALayer] = []
         private var hovered: Int?
         private var lastWidth: CGFloat = 0
+        var acceptsInput = true
         var animated = true {
             didSet {
                 if !animated && oldValue {
@@ -69,7 +71,7 @@ struct WinterGarland: NSViewRepresentable {
             guard let window else { return }
             Self.instances.setObject(self, forKey: window)
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown]) { [weak self] event in
-                guard let self, let window = self.window, window === event.window,
+                guard let self, self.acceptsInput, let window = self.window, window === event.window,
                       window.isKeyWindow, !self.isHiddenOrHasHiddenAncestor else { return event }
                 if event.type == .mouseMoved {
                     self.mouseMoved(with: event)

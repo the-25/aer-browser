@@ -242,15 +242,15 @@ import SwiftUI
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard !isSidebar else { return }
         let focused = window?.firstResponder === self
         let emphasized = enabled && (hovered || isDragging || focused)
-        let grip = isSidebar ? NSRect(x: bounds.minX, y: bounds.midY - 18, width: bounds.width, height: 36) : bounds
         if emphasized {
             accent.withAlphaComponent(focused ? 0.14 : 0.08).setFill()
-            NSBezierPath(roundedRect: grip.insetBy(dx: 3, dy: 3), xRadius: 4, yRadius: 4).fill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 3, dy: 3), xRadius: 4, yRadius: 4).fill()
         }
         (emphasized ? accent : rule).setFill()
-        NSRect(x: grip.midX - 0.5, y: isSidebar ? grip.midY - 8 : 8, width: 1, height: 16).fill()
+        NSRect(x: bounds.midX - 0.5, y: 8, width: 1, height: 16).fill()
     }
 
     deinit {

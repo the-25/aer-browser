@@ -4,6 +4,7 @@ import SwiftUI
 struct AerToolbarInteraction: Equatable {
     var animates = true
     var opaqueHighlight = false
+    var disabledOpacity = 0.4
 }
 
 private struct AerToolbarInteractionKey: EnvironmentKey {
@@ -63,8 +64,9 @@ extension View {
         buttonStyle(AerGlowButtonStyle(intensity: intensity, selection: selection, hitCornerRadius: hitCornerRadius))
     }
 
-    func aerToolbarSurface() -> some View {
-        background { AerPointerSurface(shape: .capsule) }
+    func aerToolbarSurface(handleEvent: ((AerToolbarPointerView, NSEvent) -> Bool)? = nil,
+                           cancel: (() -> Void)? = nil) -> some View {
+        background { AerPointerSurface(shape: .capsule, handleEvent: handleEvent, cancelTracking: cancel) }
             .environment(\.aerSharedToolbarSurface, true)
     }
 }
@@ -82,6 +84,12 @@ private struct AerGlowTrackedButton: View {
     @State private var pointer: CGPoint?
     @State private var hovered = false
 
+    private var animates: Bool { interaction.animates && !reduceMotion }
+    private var sharedScale: CGFloat {
+        guard animates, enabled else { return 1 }
+        return pressed ? 0.93 : hovered ? 1.04 : 1
+    }
+
     private var sharedHighlight: Double {
         guard enabled else { return 0 }
         return hovered && !pressed ? 0.09 : 0
@@ -91,7 +99,10 @@ private struct AerGlowTrackedButton: View {
         Group {
             if sharedSurface {
                 label
-                    .opacity(enabled ? 1 : 0.4)
+                    .animation(animates ? .spring(response: pressed ? 0.15 : 0.25, dampingFraction: 0.84) : nil) {
+                        $0.scaleEffect(sharedScale)
+                    }
+                    .opacity(enabled ? 1 : interaction.disabledOpacity)
                     .background {
                         Capsule().fill(enabled ? selection?.opacity(0.10) ?? .clear : .clear)
                             .overlay {
@@ -100,9 +111,9 @@ private struct AerGlowTrackedButton: View {
                             .overlay {
                                 Capsule().fill(.white.opacity(enabled && pressed ? 0.16 : 0))
                             }
-                            .animation(interaction.animates && !reduceMotion ? .spring(response: 0.17, dampingFraction: 0.92) : nil,
+                            .animation(animates ? .spring(response: 0.17, dampingFraction: 0.92) : nil,
                                        value: enabled && pressed)
-                            .animation(interaction.animates && !reduceMotion ? .spring(response: 0.27, dampingFraction: 0.76) : nil,
+                            .animation(animates ? .spring(response: 0.27, dampingFraction: 0.76) : nil,
                                        value: sharedHighlight)
                             .allowsHitTesting(false)
                     }
@@ -184,7 +195,7 @@ private struct AerGlowButtonFace<Label: View>: View {
             .animation(pressSpring) { artwork in
                 artwork.offset(displacement)
             }
-            .opacity(enabled ? 1 : 0.4)
+            .opacity(enabled ? 1 : interaction.disabledOpacity)
             .background { if !isBackdrop { feedback } }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
     }
@@ -231,13 +242,17 @@ private struct AerGlowButtonFace<Label: View>: View {
 /// The feedback sits above the existing material and below the controls.
 struct AerPointerSurface: View {
     let shape: AerPointerSurfaceShape
+    var onPress: (() -> Void)? = nil
+    var handleEvent: ((AerToolbarPointerView, NSEvent) -> Bool)? = nil
+    var cancelTracking: (() -> Void)? = nil
     @State private var pointer = AerToolbarPointerState()
 
     var body: some View {
         AerGlowButtonFace(pressed: pointer.pressed, pointer: pointer.location, isBackdrop: true, shape: shape) { Color.clear }
             .allowsHitTesting(false)
             .background {
-                AerToolbarPointerReader(shape: shape) { next in
+                AerToolbarPointerReader(shape: shape, handleEvent: handleEvent, cancelTracking: cancelTracking) { next in
+                    if next.pressed && !pointer.pressed { onPress?() }
                     if next.pressed { pointer = next }
                     else if pointer.pressed { pointer.pressed = false }
                 }
@@ -251,21 +266,26 @@ struct AerToolbarPointerState: Equatable {
     var pressed = false
 }
 
-private struct AerToolbarPointerReader: NSViewRepresentable {
+struct AerToolbarPointerReader: NSViewRepresentable {
     let shape: AerPointerSurfaceShape
+    var handleEvent: ((AerToolbarPointerView, NSEvent) -> Bool)? = nil
+    var cancelTracking: (() -> Void)? = nil
     let update: (AerToolbarPointerState) -> Void
+
+    private func configure(_ view: AerToolbarPointerView) {
+        view.shape = shape
+        view.onChange = update
+        view.handleEvent = handleEvent
+        view.cancelTracking = cancelTracking
+    }
 
     func makeNSView(context: Context) -> AerToolbarPointerView {
         let view = AerToolbarPointerView()
-        view.shape = shape
-        view.onChange = update
+        configure(view)
         return view
     }
 
-    func updateNSView(_ view: AerToolbarPointerView, context: Context) {
-        view.shape = shape
-        view.onChange = update
-    }
+    func updateNSView(_ view: AerToolbarPointerView, context: Context) { configure(view) }
 
     static func dismantleNSView(_ view: AerToolbarPointerView, coordinator: ()) {
         view.stop()
@@ -278,10 +298,12 @@ private struct AerToolbarPointerReader: NSViewRepresentable {
 }
 
 /// A passive observer covers the capsule, including padding and disabled controls.
-/// Mouse events continue to their original AppKit or SwiftUI targets.
+/// An opted-in navigation surface can take ownership after publishing feedback.
 @MainActor final class AerToolbarPointerView: NSView {
     var shape = AerPointerSurfaceShape.capsule
     var onChange: ((AerToolbarPointerState) -> Void)?
+    var handleEvent: ((AerToolbarPointerView, NSEvent) -> Bool)?
+    var cancelTracking: (() -> Void)?
     private(set) var state = AerToolbarPointerState()
     private var area: NSTrackingArea?
     private var monitor: Any?
@@ -309,13 +331,19 @@ private struct AerToolbarPointerReader: NSViewRepresentable {
             self.dragWindow = dragWindow
             dragWindow.addToolbarSurface(self)
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
-            self?.readPress(event)
-            return event
+        var events: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        if handleEvent != nil { events.insert(.keyDown) }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+            guard let self else { return event }
+            if event.type != .keyDown { self.readPress(event) }
+            return self.handleEvent?(self, event) == true ? nil : event
         }
         let notifications = NotificationCenter.default
         notifications.addObserver(self, selector: #selector(reset(_:)), name: NSWindow.didResignKeyNotification, object: window)
         notifications.addObserver(self, selector: #selector(reset(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
+        if cancelTracking != nil {
+            notifications.addObserver(self, selector: #selector(reset(_:)), name: NSApplication.didResignActiveNotification, object: nil)
+        }
     }
 
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
@@ -354,6 +382,7 @@ private struct AerToolbarPointerReader: NSViewRepresentable {
     @objc private func reset(_: Notification) {
         pressStartedHere = false
         publish(nil, pressed: false)
+        cancelTracking?()
     }
 
     func stop() {

@@ -8,6 +8,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 const SCHEMA_VERSION: i64 = 22;
+const MAX_SPACES: usize = 9;
 const MAX_DOWNLOAD_HISTORY: usize = 200;
 const MAX_DOWNLOAD_URL_BYTES: usize = 8192;
 const MAX_VISIT_URL_BYTES: usize = 8192;
@@ -182,12 +183,60 @@ enum WinterWallpaper { PolarNight, SatinRibbon, Pearl }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum BrandWallpaper { Glass, Aer, Opal, Frost, DayCycle }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SidebarMaterial { Standard, Frosted, Liquid }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SidebarStyle {
+    material: SidebarMaterial,
+    intensity: u8,
+    auto_hide: bool,
+    reveal_delay: u16,
+    hide_delay: u16,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SidebarPreset {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab_sidebar_width: Option<u16>,
+    move_toolbar_buttons_with_tabs: bool,
+    move_address_bar_with_tabs: bool,
+    move_music_island_with_tabs: bool,
+    full_height_page: bool,
+    fill_window: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidebar_style: Option<SidebarStyle>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AppearanceOptions {
     tab_layout: TabLayout,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    icons_on_right: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab_sidebar_width: Option<u16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     move_toolbar_buttons_with_tabs: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    move_address_bar_with_tabs: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    move_music_island_with_tabs: bool,
+    #[serde(default = "enabled_by_default", skip_serializing_if = "enabled")]
+    full_height_page: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fill_window: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidebar_style: Option<SidebarStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_sidebar: Option<SidebarPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right_sidebar: Option<SidebarPreset>,
     navigation_on_left: bool,
     show_site_icons: bool,
     show_reading_progress: bool,
@@ -213,8 +262,14 @@ struct AppearanceOptions {
     toolbar_glass: bool,
     #[serde(default = "enabled_by_default", skip_serializing_if = "enabled")]
     settings_glass: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    frosted_glass: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adaptive_glass: bool,
     #[serde(default = "full_glass_strength", skip_serializing_if = "is_full_glass_strength")]
     glass_strength: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wallpaper_transparency: Option<u8>,
     #[serde(default, rename = "settingsWallpaper", skip_serializing)]
     _legacy_settings_wallpaper: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,8 +304,12 @@ struct AppearanceOptions {
     home_colors: HomeBackgroundColors,
     #[serde(default, rename = "homeWallpaperID", skip_serializing_if = "Option::is_none")]
     home_wallpaper_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    space_wallpapers: BTreeMap<String, SpaceWallpaper>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     winter_wallpaper: Option<WinterWallpaper>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brand_wallpaper: Option<BrandWallpaper>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     home_photo_sidebar_liquid_glass: bool,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -312,6 +371,35 @@ enum DownloadsPresentation {
     #[default]
     Panel,
     Tab,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WallpaperArtwork {
+    selection: String,
+    #[serde(default, rename = "onRight", skip_serializing_if = "Option::is_none")]
+    on_right: Option<bool>,
+}
+
+impl WallpaperArtwork {
+    // Match AppBrand.wallpaper: an empty selection follows the app icon.
+    fn is_valid(&self) -> bool {
+        self.selection.is_empty() || matches!(
+            self.selection.split_once('-'),
+            Some(("bird" | "swallow" | "dive", "pearl" | "polar" | "sunset" | "silver"))
+        )
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SpaceWallpaper {
+    background: String,
+    colors: HomeBackgroundColors,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artwork: Option<WallpaperArtwork>,
+    #[serde(default, rename = "wallpaperID", skip_serializing_if = "Option::is_none")]
+    wallpaper_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -423,7 +511,7 @@ fn migrate_preference_columns(connection: &Connection) -> Result<()> {
     if !has_appearance {
         connection.execute_batch("ALTER TABLE preferences ADD COLUMN appearance TEXT;").map_err(database_error)?;
     }
-    Ok(())
+    prepare_appearance_extras(connection)
 }
 
 fn default_palette() -> String {
@@ -467,11 +555,65 @@ pub(crate) struct SpaceSession {
     external_link_rules: BTreeMap<String, String>,
 }
 
+// 1.3.4 reads schema 22 and rejects both unknown fields and colors above 5
+// in the session JSON. It leaves additional SQLite columns untouched.
+const LEGACY_SPACE_COLOR: usize = 0; // Indigo
+
+fn encode_spaces(mut session: Option<SpaceSession>) -> Result<(Option<String>, Option<String>)> {
+    let Some(ref mut session) = session else { return Ok((None, None)) };
+    let mut colors = BTreeMap::new();
+    for space in &mut session.spaces {
+        if matches!(space.color, 6 | 7) {
+            colors.insert(space.id.as_str(), space.color);
+            space.color = LEGACY_SPACE_COLOR;
+        }
+    }
+    let overrides = if colors.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&colors).map_err(|error| error.to_string())?)
+    };
+    let base = serde_json::to_string(session).map_err(|error| error.to_string())?;
+    Ok((Some(base), overrides))
+}
+
+fn prepare_space_colors(connection: &Connection) -> Result<()> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_state') WHERE name='space_colors')",
+        [], |row| row.get(0),
+    ).map_err(database_error)?;
+    if !present {
+        connection.execute_batch("ALTER TABLE session_state ADD COLUMN space_colors TEXT;")
+            .map_err(database_error)?;
+    }
+
+    // Older lab builds may write 6 and 7 inline even after the column exists.
+    // Project them on open without waiting for another session save.
+    let raw: Option<String> = connection.query_row(
+        "SELECT spaces FROM session_state WHERE singleton=1", [], |row| row.get(0),
+    ).map_err(database_error)?;
+    if let Some(raw) = raw {
+        let session: SpaceSession = serde_json::from_str(&raw).map_err(|error| format!("Invalid spaces: {error}"))?;
+        if session.spaces.iter().any(|space| matches!(space.color, 6 | 7)) {
+            let (base, colors) = encode_spaces(Some(session))?;
+            connection.execute(
+                "UPDATE session_state SET spaces=?1,space_colors=?2 WHERE singleton=1",
+                params![base, colors],
+            ).map_err(database_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn valid_space_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128
+}
+
 fn validate_spaces(session: &SpaceSession, pages: &[PageRecord], active_id: Option<&str>, groups: &[SplitGroup]) -> Result<()> {
-    if session.spaces.is_empty() || session.spaces.len() > 9 { return Err("Invalid number of spaces".into()); }
+    if session.spaces.is_empty() || session.spaces.len() > MAX_SPACES { return Err("Invalid number of spaces".into()); }
     let mut ids = HashSet::new();
     for space in &session.spaces {
-        if space.id.is_empty() || space.id.len() > 128 || space.name.trim().is_empty() || space.name.len() > 256 || space.color >= 6 || space.symbol.len() > 128 || !ids.insert(space.id.as_str()) {
+        if !valid_space_id(&space.id) || space.name.trim().is_empty() || space.name.len() > 256 || space.color >= 8 || space.symbol.len() > 128 || !ids.insert(space.id.as_str()) {
             return Err("Invalid space".into());
         }
     }
@@ -896,6 +1038,19 @@ fn add_pinned_url_column(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn validate_home_artwork(colors: &HomeBackgroundColors, wallpaper_id: Option<&str>) -> Result<()> {
+    if [colors.solid, colors.start, colors.end].into_iter().any(|color| color > 0xFF_FF_FF) {
+        return Err("Home background colors must be 24-bit RGB colors".into());
+    }
+    if [colors.brightness, colors.saturation, colors.contrast].into_iter().any(|value| !(-100..=100).contains(&value)) {
+        return Err("Home color adjustments must be between -100 and 100".into());
+    }
+    if wallpaper_id.is_some_and(|id| !valid_uuid(id)) {
+        return Err("Home wallpaper IDs must be UUIDs".into());
+    }
+    Ok(())
+}
+
 fn validate_preferences(preferences: &Preferences) -> Result<()> {
     if preferences.download_directory.len() > 4096 || preferences.download_directory.contains('\0') || (!preferences.download_directory.is_empty() && !preferences.download_directory.starts_with('/')) {
         return Err("Invalid download directory".into());
@@ -920,24 +1075,47 @@ fn validate_preferences(preferences: &Preferences) -> Result<()> {
     }
     if let Some(appearance) = &preferences.appearance {
         validate_zoom_factor(appearance.default_page_zoom)?;
-        if appearance.tab_sidebar_width.is_some_and(|width| !(156..=320).contains(&width)) {
+        for style in [
+            appearance.sidebar_style.as_ref(),
+            appearance.left_sidebar.as_ref().and_then(|preset| preset.sidebar_style.as_ref()),
+            appearance.right_sidebar.as_ref().and_then(|preset| preset.sidebar_style.as_ref()),
+        ].into_iter().flatten() {
+            if style.intensity > 100 || style.reveal_delay > 1000 || style.hide_delay > 2000 {
+                return Err("Invalid sidebar intensity or delay".into());
+            }
+        }
+        let widths = [
+            appearance.tab_sidebar_width,
+            appearance.left_sidebar.as_ref().and_then(|preset| preset.tab_sidebar_width),
+            appearance.right_sidebar.as_ref().and_then(|preset| preset.tab_sidebar_width),
+        ];
+        if widths.into_iter().flatten().any(|width| !(156..=320).contains(&width)) {
             return Err("Tab sidebar width must be between 156 and 320".into());
         }
         if appearance.glass_strength > full_glass_strength() {
             return Err("Glass strength must be between 0 and 100".into());
         }
+        if appearance.wallpaper_transparency.is_some_and(|value| value > 100) {
+            return Err("Wallpaper transparency must be between 0 and 100".into());
+        }
         if appearance.settings_background.is_some_and(|color| color > 0xFF_FF_FF) {
             return Err("Settings background must be a 24-bit RGB color".into());
         }
-        let colors = &appearance.home_colors;
-        if [colors.solid, colors.start, colors.end].into_iter().any(|color| color > 0xFF_FF_FF) {
-            return Err("Home background colors must be 24-bit RGB colors".into());
+        validate_home_artwork(&appearance.home_colors, appearance.home_wallpaper_id.as_deref())?;
+        if appearance.space_wallpapers.len() > MAX_SPACES {
+            return Err("Too many space wallpapers".into());
         }
-        if [colors.brightness, colors.saturation, colors.contrast].into_iter().any(|value| !(-100..=100).contains(&value)) {
-            return Err("Home color adjustments must be between -100 and 100".into());
-        }
-        if appearance.home_wallpaper_id.as_deref().is_some_and(|id| !valid_uuid(id)) {
-            return Err("Home wallpaper IDs must be UUIDs".into());
+        for (id, wallpaper) in &appearance.space_wallpapers {
+            let background = wallpaper.background.as_str();
+            if !valid_space_id(id) || !(is_wallpaper(background) || matches!(background,
+                "aer" | "opal" | "frost" | "dayCycle" | "solid" | "gradient" | "polarNight" | "satinRibbon" | "pearl"
+            )) {
+                return Err("Invalid space wallpaper".into());
+            }
+            validate_home_artwork(&wallpaper.colors, wallpaper.wallpaper_id.as_deref())?;
+            if wallpaper.artwork.as_ref().is_some_and(|art| !art.is_valid()) {
+                return Err("Invalid space wallpaper artwork".into());
+            }
         }
         let password_exceptions = &appearance.password_options.save_exceptions;
         if password_exceptions.len() > 256 || password_exceptions.windows(2).any(|pair| pair[0] >= pair[1])
@@ -1380,14 +1558,87 @@ fn validate_import(
     Ok(())
 }
 
+// 1.3.4 re-encodes appearance on every preference save, dropping unknown
+// fields. Store only the new keys separately, leaving shared keys editable.
+const APPEARANCE_EXTRAS: &[&str] = &[
+    "spaceWallpapers", "brandWallpaper", "wallpaperTransparency", "adaptiveGlass", "frostedGlass",
+    "iconsOnRight", "moveAddressBarWithTabs", "moveMusicIslandWithTabs", "fullHeightPage",
+    "fillWindow", "sidebarStyle", "leftSidebar", "rightSidebar",
+];
+
+fn split_appearance(mut appearance: serde_json::Value) -> (String, Option<String>) {
+    let mut extras = serde_json::Map::new();
+    if let Some(fields) = appearance.as_object_mut() {
+        for &key in APPEARANCE_EXTRAS {
+            if let Some(value) = fields.remove(key) {
+                extras.insert(key.to_owned(), value);
+            }
+        }
+    }
+    let extended = (!extras.is_empty()).then(|| serde_json::Value::Object(extras).to_string());
+    (appearance.to_string(), extended)
+}
+
+fn prepare_appearance_extras(connection: &Connection) -> Result<()> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('preferences') WHERE name='appearance_extras')",
+        [], |row| row.get(0),
+    ).map_err(database_error)?;
+    if present { return Ok(()); }
+    connection.execute_batch("ALTER TABLE preferences ADD COLUMN appearance_extras TEXT;")
+        .map_err(database_error)?;
+
+    // Migrate inline lab settings before the first downgrade, even if the
+    // user opens this version without saving anything.
+    let raw: Option<String> = connection.query_row(
+        "SELECT appearance FROM preferences WHERE singleton=1", [], |row| row.get(0),
+    ).map_err(database_error)?;
+    if let Some(raw) = raw {
+        let appearance = serde_json::from_str(&raw)
+            .map_err(|error| format!("Database contains invalid appearance options: {error}"))?;
+        if let (base, Some(extras)) = split_appearance(appearance) {
+            connection.execute(
+                "UPDATE preferences SET appearance=?1,appearance_extras=?2 WHERE singleton=1",
+                params![base, extras],
+            ).map_err(database_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_appearance(raw: &str, extras: Option<&str>, background: &str) -> Result<AppearanceOptions> {
+    let invalid = |error| format!("Database contains invalid appearance options: {error}");
+    let Some(extras) = extras else { return serde_json::from_str(raw).map_err(invalid) };
+    let mut base: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw).map_err(invalid)?;
+    let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(extras).map_err(invalid)?;
+    if fields.keys().any(|key| !APPEARANCE_EXTRAS.contains(&key.as_str())) {
+        return Err("Database contains invalid extra appearance fields".into());
+    }
+    // A winter preset, photo or color chosen in 1.3.4 takes precedence over
+    // a newer preset whose fallback was the plain background.
+    if background != "none" || base.contains_key("winterWallpaper") ||
+        base.get("homeColors").and_then(|colors| colors.get("mode")).is_some_and(|mode| mode != "preset") {
+        fields.remove("brandWallpaper");
+    }
+    base.extend(fields);
+    serde_json::from_value(serde_json::Value::Object(base)).map_err(invalid)
+}
+
 fn save_preferences(connection: &Connection, preferences: &Preferences) -> Result<()> {
     let exceptions = serde_json::to_string(&preferences.ad_block_exceptions)
         .map_err(|error| format!("Cannot encode ad blocker exceptions: {error}"))?;
-    let appearance = preferences.appearance.as_ref().map(serde_json::to_string).transpose()
-        .map_err(|error| format!("Cannot encode appearance options: {error}"))?;
+    let (appearance, extras) = match &preferences.appearance {
+        Some(options) => {
+            let value = serde_json::to_value(options)
+                .map_err(|error| format!("Cannot encode appearance options: {error}"))?;
+            let (base, extras) = split_appearance(value);
+            (Some(base), extras)
+        }
+        None => (None, None),
+    };
     connection.execute(
-        "UPDATE preferences SET theme=?1,search_engine=?2,motion_duration=?3,palette=?4,language=?5,block_ads=?6,ad_block_exceptions=?7,home_background=?8,download_directory=?9,ask_download_location=?10,confirm_before_quitting=?11,appearance=?12 WHERE singleton=1",
-        params![preferences.theme, preferences.search_engine, preferences.motion_duration, preferences.palette, preferences.language, preferences.block_ads, exceptions, preferences.home_background, preferences.download_directory, preferences.ask_download_location, preferences.confirm_before_quitting, appearance])
+        "UPDATE preferences SET theme=?1,search_engine=?2,motion_duration=?3,palette=?4,language=?5,block_ads=?6,ad_block_exceptions=?7,home_background=?8,download_directory=?9,ask_download_location=?10,confirm_before_quitting=?11,appearance=?12,appearance_extras=?13 WHERE singleton=1",
+        params![preferences.theme, preferences.search_engine, preferences.motion_duration, preferences.palette, preferences.language, preferences.block_ads, exceptions, preferences.home_background, preferences.download_directory, preferences.ask_download_location, preferences.confirm_before_quitting, appearance, extras])
         .map_err(database_error)?;
     Ok(())
 }
@@ -1453,7 +1704,8 @@ impl Storage {
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                     active_id TEXT,
                     split_layout TEXT,
-                    spaces TEXT
+                    spaces TEXT,
+                    space_colors TEXT
                 );
                 INSERT INTO session_state(singleton,active_id) VALUES(1,NULL);
                 CREATE TABLE app_state (
@@ -1516,6 +1768,7 @@ impl Storage {
             let transaction = connection.transaction().map_err(database_error)?;
             let has_spaces: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_state') WHERE name='spaces')", [], |row| row.get(0)).map_err(database_error)?;
             if !has_spaces { transaction.execute_batch("ALTER TABLE session_state ADD COLUMN spaces TEXT;").map_err(database_error)?; }
+            prepare_space_colors(&transaction)?;
             if version == 1 {
                 transaction
                     .execute_batch(
@@ -1656,11 +1909,15 @@ impl Storage {
             transaction.commit().map_err(database_error)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!("Database schema version {version} is not supported (expected {SCHEMA_VERSION}); existing data was preserved"));
+        } else {
+            let transaction = connection.transaction().map_err(database_error)?;
+            prepare_space_colors(&transaction)?;
+            prepare_appearance_extras(&transaction)?;
+            // Roll back both optional columns if the existing profile is invalid.
+            Self::read_snapshot(&transaction)?;
+            transaction.commit().map_err(database_error)?;
         }
-        let mut storage = Self { connection };
-        // Validate all required tables and persisted invariants before use.
-        storage.execute(Command::Snapshot {})?;
-        Ok(storage)
+        Ok(Self { connection })
     }
 
     pub(crate) fn execute(&mut self, mut command: Command) -> Result<Snapshot> {
@@ -1744,7 +2001,7 @@ impl Storage {
                 split_groups,
                 spaces,
             } => {
-                let serialized_spaces = spaces.map(|value| serde_json::to_string(&value)).transpose().map_err(|error| error.to_string())?;
+                let (serialized_spaces, space_colors) = encode_spaces(spaces)?;
                 let serialized_layout = split_layout
                     .map(|layout| serde_json::to_string(&layout))
                     .transpose()
@@ -1775,8 +2032,8 @@ impl Storage {
                 }
                 transaction
                     .execute(
-                        "UPDATE session_state SET active_id=?1,split_layout=?2,split_groups=?3,spaces=?4 WHERE singleton=1",
-                        params![active_id, serialized_layout, serialized_groups, serialized_spaces],
+                        "UPDATE session_state SET active_id=?1,split_layout=?2,split_groups=?3,spaces=?4,space_colors=?5 WHERE singleton=1",
+                        params![active_id, serialized_layout, serialized_groups, serialized_spaces, space_colors],
                     )
                     .map_err(database_error)?;
             }
@@ -2069,9 +2326,25 @@ impl Storage {
             recover_split_groups(serialized_groups.as_deref(), &pages)
         };
         let split_layout = active_split_layout(&split_groups, active_id.as_deref());
-        let serialized_spaces: Option<String> = connection.query_row("SELECT spaces FROM session_state WHERE singleton=1", [], |row| row.get(0)).map_err(database_error)?;
-        let spaces: Option<SpaceSession> = serialized_spaces.map(|value| serde_json::from_str(&value).map_err(|error| format!("Invalid spaces: {error}"))).transpose()?;
-        if let Some(ref spaces) = spaces { validate_spaces(spaces, &pages, active_id.as_deref(), &split_groups)?; }
+        let (serialized_spaces, colors): (Option<String>, Option<String>) = connection.query_row(
+            "SELECT spaces,space_colors FROM session_state WHERE singleton=1", [],
+            |row| Ok((row.get(0)?, row.get(1).ok().flatten())),
+        ).map_err(database_error)?;
+        let mut spaces: Option<SpaceSession> = serialized_spaces
+            .map(|value| serde_json::from_str(&value).map_err(|error| format!("Invalid spaces: {error}")))
+            .transpose()?;
+        if let Some(session) = &mut spaces {
+            validate_spaces(session, &pages, active_id.as_deref(), &split_groups)?;
+            // Optional metadata must never prevent recovery of the base session.
+            // A different color selected by an older version takes precedence.
+            if let Some(colors) = colors.and_then(|raw| serde_json::from_str::<BTreeMap<String, usize>>(&raw).ok()) {
+                for space in &mut session.spaces {
+                    if let (LEGACY_SPACE_COLOR, Some(&color @ (6 | 7))) = (space.color, colors.get(&space.id)) {
+                        space.color = color;
+                    }
+                }
+            }
+        }
         let bookmarks = connection
             .prepare("SELECT id,title,url FROM bookmarks ORDER BY sequence DESC")
             .map_err(database_error)?
@@ -2111,9 +2384,9 @@ impl Storage {
         {
             return Err("Database contains an invalid visit timestamp".into());
         }
-        let (mut preferences, block_ads, serialized_exceptions, serialized_appearance) = connection
+        let (mut preferences, block_ads, serialized_exceptions, serialized_appearance, appearance_extras) = connection
             .query_row(
-                "SELECT theme,search_engine,motion_duration,palette,language,block_ads,ad_block_exceptions,home_background,download_directory,ask_download_location,confirm_before_quitting,appearance FROM preferences WHERE singleton=1",
+                "SELECT theme,search_engine,motion_duration,palette,language,block_ads,ad_block_exceptions,home_background,download_directory,ask_download_location,confirm_before_quitting,appearance,appearance_extras FROM preferences WHERE singleton=1",
                 [],
                 |row| {
                     Ok((Preferences {
@@ -2129,7 +2402,7 @@ impl Storage {
                         ask_download_location: row.get(9)?,
                         confirm_before_quitting: row.get(10)?,
                         appearance: None,
-                    }, row.get::<_, i64>(5)?, row.get::<_, String>(6)?, row.get::<_, Option<String>>(11)?))
+                    }, row.get::<_, i64>(5)?, row.get::<_, String>(6)?, row.get::<_, Option<String>>(11)?, row.get::<_, Option<String>>(12)?))
                 },
             )
             .map_err(database_error)?;
@@ -2137,8 +2410,9 @@ impl Storage {
             return Err("Database contains an invalid ad blocker state".into());
         }
         preferences.block_ads = block_ads == 1;
-        preferences.appearance = serialized_appearance.as_deref().map(serde_json::from_str).transpose()
-            .map_err(|error| format!("Database contains invalid appearance options: {error}"))?;
+        preferences.appearance = serialized_appearance.as_deref()
+            .map(|raw| read_appearance(raw, appearance_extras.as_deref(), &preferences.home_background))
+            .transpose()?;
         preferences.ad_block_exceptions = serde_json::from_str(&serialized_exceptions)
             .map_err(|error| format!("Database contains invalid ad blocker exceptions: {error}"))?;
         validate_preferences(&preferences)?;

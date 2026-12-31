@@ -265,6 +265,32 @@ extension PasswordDOMBridge: PasswordFillClient {}
         }
     }
 
+    // Reveal always requires its own device confirmation, even when autofill is unprotected.
+    // The selected detail view owns the result. Never publish it to other observers.
+    func revealPassword(for account: SavedPasswordMetadata, isVisible: () -> Bool) async -> String? {
+        guard enabled, !stopped, !busy, !accountsLoading, accountsError == nil,
+              let store, accounts.contains(account), isVisible(), !Task.isCancelled else { return nil }
+        clearFill()
+        let token = revision
+        let list = listRevision
+        busy = true
+        defer { busy = false }
+        func current() -> Bool {
+            !Task.isCancelled && !stopped && token == revision && list == listRevision &&
+                !accountsLoading && accountsError == nil && accounts.contains(account)
+        }
+        let reason = AerL10n.string("Show this saved password in aer.")
+        guard await authorization.confirm(reason: reason), current() else { return nil }
+        // The system sheet can return just before the requesting window becomes key again.
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(200))
+        while current(), !isVisible(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard current(), isVisible(), let secret = try? await store.password(for: account.id),
+              current(), isVisible() else { return nil }
+        return secret
+    }
+
     func reloadAccounts() async {
         guard enabled, !stopped, let store else { return }
         listRevision &+= 1

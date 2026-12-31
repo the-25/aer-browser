@@ -99,7 +99,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(AerL10n.string("Default browser")).font(.system(size: 13, weight: .medium))
+                    Text(AerL10n.string("Default browser")).font(.system(size: 14))
                     Text(AerL10n.string(controller.feedbackKey ?? "Open links from other apps in aer."))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.subtle)
@@ -122,10 +122,12 @@ import SwiftUI
                             if controller.isRequesting { ProgressView().controlSize(.mini) }
                             Text(AerL10n.string(controller.isRequesting ? "Waiting for macOS…" : "Make Default"))
                         }
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.vertical, 7)
+                        .foregroundStyle(palette.ink)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bordered)
-                    .foregroundStyle(palette.ink)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                     .disabled(controller.isRequesting)
                     .accessibilityIdentifier("aer-make-default-browser")
                 }

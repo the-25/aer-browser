@@ -205,7 +205,8 @@ fn appearance_options_survive_reopen_and_reject_unknown_layouts() {
     let appearance = json!({"tabLayout":"right","navigationOnLeft":false,"showSiteIcons":false,
         "showReadingProgress":true,"tabPressEffect":true,"showBookmarksBar":true,
         "savePower":true,"alwaysShowTabs":true,"settingsGlass":false,
-        "glassStrength":45,"settingsBackground":6841293,"tabSidebarWidth":244});
+        "frostedGlass":true,"adaptiveGlass":true,"glassStrength":45,"wallpaperTransparency":67,"settingsBackground":6841293,"tabSidebarWidth":244,
+        "brandWallpaper":"frost"});
     let mut preferences = core.snapshot()["preferences"].clone();
     preferences["appearance"] = appearance.clone();
     core.success(json!({"op":"preferences_save","preferences":preferences}));
@@ -220,6 +221,9 @@ fn appearance_options_survive_reopen_and_reject_unknown_layouts() {
     preferences["appearance"]["glassStrength"] = json!(101);
     assert_error(&reopened.call(json!({"op":"preferences_save","preferences":preferences})));
     preferences["appearance"]["glassStrength"] = json!(45);
+    preferences["appearance"]["wallpaperTransparency"] = json!(101);
+    assert_error(&reopened.call(json!({"op":"preferences_save","preferences":preferences})));
+    preferences["appearance"]["wallpaperTransparency"] = json!(67);
     preferences["appearance"]["settingsBackground"] = json!(0x1000000);
     assert_error(&reopened.call(json!({"op":"preferences_save","preferences":preferences})));
     preferences["appearance"]["settingsBackground"] = json!(6841293);
@@ -229,6 +233,47 @@ fn appearance_options_survive_reopen_and_reject_unknown_layouts() {
     preferences["appearance"]["tabLayout"] = json!("diagonal");
     assert_error(&reopened.call(json!({"op":"preferences_save","preferences":preferences})));
     assert_eq!(reopened.snapshot()["preferences"]["appearance"], appearance);
+
+    preferences["appearance"] = appearance;
+    preferences["appearance"]["wallpaperTransparency"] = json!(0);
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["wallpaperTransparency"], 0);
+    preferences["appearance"]["wallpaperTransparency"] = json!(100);
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    drop(reopened);
+    let restored = fixture.open();
+    assert_eq!(restored.snapshot()["preferences"]["appearance"]["wallpaperTransparency"], 100);
+    preferences["appearance"].as_object_mut().unwrap().remove("wallpaperTransparency");
+    restored.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert!(restored.snapshot()["preferences"]["appearance"].get("wallpaperTransparency").is_none());
+}
+
+#[test]
+fn icon_sidebar_side_survives_layout_changes_and_reopen() {
+    let fixture = DatabaseFixture::new();
+    let core = fixture.open();
+    let mut preferences = core.snapshot()["preferences"].clone();
+    preferences["appearance"] = json!({"tabLayout":"icons","navigationOnLeft":true,"showSiteIcons":true,
+        "showReadingProgress":false,"tabPressEffect":false,"showBookmarksBar":false,
+        "savePower":false,"alwaysShowTabs":false});
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert!(core.snapshot()["preferences"]["appearance"].get("iconsOnRight").is_none());
+
+    preferences["appearance"]["iconsOnRight"] = json!(true);
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    preferences = core.snapshot()["preferences"].clone();
+    preferences["appearance"]["tabLayout"] = json!("left");
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    drop(core);
+
+    let reopened = fixture.open();
+    preferences = reopened.snapshot()["preferences"].clone();
+    assert_eq!(preferences["appearance"]["tabLayout"], "left");
+    assert_eq!(preferences["appearance"]["iconsOnRight"], true);
+    preferences["appearance"]["tabLayout"] = json!("icons");
+    preferences["appearance"]["iconsOnRight"] = json!(false);
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert!(reopened.snapshot()["preferences"]["appearance"].get("iconsOnRight").is_none());
 }
 
 #[test]
@@ -241,11 +286,21 @@ fn sidebar_toolbar_opt_in_survives_reopen_without_changing_legacy_profiles() {
         "savePower":false,"alwaysShowTabs":false});
     core.success(json!({"op":"preferences_save","preferences":preferences}));
     assert!(core.snapshot()["preferences"]["appearance"].get("moveToolbarButtonsWithTabs").is_none());
+    assert!(core.snapshot()["preferences"]["appearance"].get("moveAddressBarWithTabs").is_none());
+    for key in ["moveMusicIslandWithTabs", "fullHeightPage", "fillWindow", "leftSidebar", "rightSidebar"] {
+        assert!(core.snapshot()["preferences"]["appearance"].get(key).is_none());
+    }
+    preferences["appearance"]["moveMusicIslandWithTabs"] = json!(true);
+    preferences["appearance"]["fullHeightPage"] = json!(false);
+    preferences["appearance"]["moveAddressBarWithTabs"] = json!(true);
     preferences["appearance"]["moveToolbarButtonsWithTabs"] = json!(true);
     core.success(json!({"op":"preferences_save","preferences":preferences}));
     drop(core);
     let reopened = fixture.open();
     assert_eq!(reopened.snapshot()["preferences"]["appearance"]["moveToolbarButtonsWithTabs"], true);
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["moveMusicIslandWithTabs"], true);
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["fullHeightPage"], false);
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["moveAddressBarWithTabs"], true);
     assert_eq!(reopened.snapshot()["preferences"]["appearance"]["tabLayout"], "left");
     preferences["appearance"]["tabLayout"] = json!("icons");
     reopened.success(json!({"op":"preferences_save","preferences":preferences}));
@@ -254,6 +309,47 @@ fn sidebar_toolbar_opt_in_survives_reopen_without_changing_legacy_profiles() {
     preferences["appearance"]["moveToolbarButtonsWithTabs"] = json!(false);
     reopened.success(json!({"op":"preferences_save","preferences":preferences}));
     assert!(reopened.snapshot()["preferences"]["appearance"].get("moveToolbarButtonsWithTabs").is_none());
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"]["moveAddressBarWithTabs"], true);
+    preferences["appearance"]["moveAddressBarWithTabs"] = json!(false);
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    assert!(reopened.snapshot()["preferences"]["appearance"].get("moveAddressBarWithTabs").is_none());
+}
+
+#[test]
+fn sidebar_presets_survive_reopen_and_validate_inactive_widths() {
+    let fixture = DatabaseFixture::new();
+    let core = fixture.open();
+    let mut preferences = core.snapshot()["preferences"].clone();
+    let appearance = json!({
+        "tabLayout":"top", "navigationOnLeft":true, "showSiteIcons":true,
+        "showReadingProgress":false, "tabPressEffect":false, "showBookmarksBar":false,
+        "savePower":false, "alwaysShowTabs":false, "fillWindow":true,
+        "sidebarStyle":{"material":"liquid","intensity":74,"autoHide":true,"revealDelay":150,"hideDelay":350},
+        "leftSidebar":{"tabSidebarWidth":156, "moveToolbarButtonsWithTabs":true,
+            "sidebarStyle":{"material":"frosted","intensity":45,"autoHide":false,"revealDelay":0,"hideDelay":0},
+            "moveAddressBarWithTabs":true, "moveMusicIslandWithTabs":true,
+            "fullHeightPage":true, "fillWindow":true},
+        "rightSidebar":{"moveToolbarButtonsWithTabs":false, "moveAddressBarWithTabs":false,
+            "moveMusicIslandWithTabs":false, "fullHeightPage":false, "fillWindow":false}
+    });
+    preferences["appearance"] = appearance.clone();
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    drop(core);
+    let reopened = fixture.open();
+    assert_eq!(reopened.snapshot()["preferences"]["appearance"], appearance);
+    for (field, value) in [("intensity", json!(101)), ("revealDelay", json!(1001)),
+                           ("hideDelay", json!(2001)), ("material", json!("unknown"))] {
+        preferences["appearance"] = appearance.clone();
+        preferences["appearance"]["leftSidebar"]["sidebarStyle"][field] = value;
+        assert_error(&reopened.call(json!({"op":"preferences_save","preferences":preferences})));
+        assert_eq!(reopened.snapshot()["preferences"]["appearance"], appearance);
+    }
+    for (side, width) in [("leftSidebar", 155), ("rightSidebar", 321)] {
+        preferences["appearance"] = appearance.clone();
+        preferences["appearance"][side]["tabSidebarWidth"] = json!(width);
+        assert_error(&reopened.call(json!({"op":"preferences_save","preferences":preferences})));
+        assert_eq!(reopened.snapshot()["preferences"]["appearance"], appearance);
+    }
 }
 
 #[test]
@@ -2150,6 +2246,160 @@ fn custom_home_colors_survive_reopen_and_validate_rgb() {
     core.success(json!({"op":"preferences_save","preferences":prefs}));
     drop(core);
     assert_eq!(fixture.open().snapshot()["preferences"], prefs);
+}
+
+#[test]
+fn space_wallpapers_survive_a_legacy_preferences_save() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = DatabaseFixture::new();
+    let core = fixture.open();
+    let mut preferences = core.snapshot()["preferences"].clone();
+    let mut legacy = json!({
+        "tabLayout":"top","navigationOnLeft":true,"showSiteIcons":true,"showReadingProgress":false,
+        "tabPressEffect":false,"showBookmarksBar":false,"savePower":false,"alwaysShowTabs":false
+    });
+    let wallpapers = json!({"work":{
+        "background":"opal","artwork":{"selection":"dive-polar","onRight":true},
+        "colors":{"mode":"preset","solid":16777215,"start":0,"end":1973790,"direction":"horizontal"}
+    }});
+    preferences["appearance"] = legacy.clone();
+    preferences["appearance"]["spaceWallpapers"] = wallpapers.clone();
+    preferences["appearance"]["brandWallpaper"] = json!("frost");
+    preferences["appearance"]["wallpaperTransparency"] = json!(70);
+    preferences["appearance"]["adaptiveGlass"] = json!(true);
+    preferences["appearance"]["iconsOnRight"] = json!(true);
+    core.success(json!({"op":"preferences_save","preferences":preferences}));
+    drop(core);
+
+    // 1.3.4 re-encodes only the keys it knows, even for an unrelated edit.
+    legacy["savePower"] = json!(true);
+    let db = Connection::open(&fixture.path)?;
+    db.execute("UPDATE preferences SET appearance=?1", [legacy.to_string()])?;
+    let reopened = fixture.open();
+    let updated = reopened.snapshot()["preferences"].clone();
+    preferences["appearance"]["savePower"] = json!(true);
+    if updated != preferences {
+        return Err("A 1.3.4 edit must preserve per-Space artwork and other new appearance fields".into());
+    }
+    drop(reopened);
+    legacy["winterWallpaper"] = json!("pearl");
+    db.execute("UPDATE preferences SET appearance=?1", [legacy.to_string()])?;
+    let reopened = fixture.open();
+    let edited = reopened.snapshot()["preferences"]["appearance"].clone();
+    if edited.get("brandWallpaper").is_some() || edited["winterWallpaper"] != "pearl" ||
+        edited["spaceWallpapers"] != wallpapers {
+        return Err("A new shared winter preset must win without losing individual wallpapers".into());
+    }
+    preferences["appearance"] = legacy.clone();
+    reopened.success(json!({"op":"preferences_save","preferences":preferences}));
+    drop(reopened);
+    legacy["savePower"] = json!(false);
+    db.execute("UPDATE preferences SET appearance=?1", [legacy.to_string()])?;
+    if fixture.open().snapshot()["preferences"]["appearance"] != legacy {
+        return Err("A deliberate reset must survive a later 1.3.4 save".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn inline_space_wallpapers_migrate_before_a_legacy_save() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = DatabaseFixture::new();
+    drop(fixture.open());
+    let db = Connection::open(&fixture.path)?;
+    db.execute_batch("ALTER TABLE preferences DROP COLUMN appearance_extras")?;
+    let mut appearance = json!({
+        "tabLayout":"top","navigationOnLeft":true,"showSiteIcons":true,"showReadingProgress":false,
+        "tabPressEffect":false,"showBookmarksBar":false,"savePower":false,"alwaysShowTabs":false
+    });
+    let legacy = appearance.to_string();
+    appearance["spaceWallpapers"] = json!({"work":{
+        "background":"custom","wallpaperID":"EA1F77EA-452F-4F47-B57A-A4855D9158C9",
+        "colors":{"mode":"preset","solid":16777215,"start":0,"end":1973790,"direction":"horizontal"}
+    }});
+    let mut invalid = appearance.clone();
+    invalid["spaceWallpapers"]["work"]["wallpaperID"] = json!("../invalid");
+    db.execute("UPDATE preferences SET appearance=?1", [invalid.to_string()])?;
+    if fixture.open().call(json!({"op":"snapshot"}))["ok"] != false {
+        return Err("Invalid inline wallpaper must fail migration".into());
+    }
+    let original: String = db.query_row("SELECT appearance FROM preferences", [], |row| row.get(0))?;
+    let added: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('preferences') WHERE name='appearance_extras')",
+        [], |row| row.get(0),
+    )?;
+    if added || original != invalid.to_string() {
+        return Err("Failed migration must leave the original profile untouched".into());
+    }
+    db.execute("UPDATE preferences SET appearance=?1", [appearance.to_string()])?;
+    if fixture.open().snapshot()["preferences"]["appearance"] != appearance {
+        return Err("Opening a lab profile must migrate inline wallpapers".into());
+    }
+    db.execute("UPDATE preferences SET appearance=?1", [legacy])?;
+    if fixture.open().snapshot()["preferences"]["appearance"] != appearance {
+        return Err("Migrated wallpaper IDs must survive a 1.3.4 save before any new edits".into());
+    }
+    db.execute("UPDATE preferences SET appearance=NULL", [])?;
+    if fixture.open().snapshot()["preferences"].get("appearance").is_some() {
+        return Err("A legacy appearance reset must leave the profile readable with defaults".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn space_wallpapers_round_trip_and_validate_independently_of_the_shared_background() {
+    let fixture = DatabaseFixture::new();
+    let core = fixture.open();
+    let mut prefs = core.snapshot()["preferences"].clone();
+    prefs["appearance"] = json!({
+        "tabLayout":"top","navigationOnLeft":true,"showSiteIcons":true,"showReadingProgress":false,
+        "tabPressEffect":false,"showBookmarksBar":false,"savePower":false,"alwaysShowTabs":false,
+        "brandWallpaper":"opal"
+    });
+    let shared = prefs.clone();
+    let colors = json!({"mode":"preset","solid":16777215,"start":0,"end":1973790,"direction":"horizontal"});
+    let mut gradient = colors.clone();
+    gradient["mode"] = json!("gradient");
+    gradient["brightness"] = json!(-30);
+    prefs["appearance"]["spaceWallpapers"] = json!({
+        "personal":{"background":"aer","colors":colors,"artwork":{"selection":"swallow-silver","onRight":false}},
+        "reading":{"background":"opal","colors":colors,"artwork":{"selection":"dive-polar","onRight":true}},
+        "auto":{"background":"frost","colors":colors,"artwork":{"selection":""}},
+        "default":{"background":"gradient","colors":gradient},
+        "work":{"background":"custom","colors":colors,"wallpaperID":"EA1F77EA-452F-4F47-B57A-A4855D9158C9"},
+        "legacy":{"background":"custom","colors":colors},
+        "study":{"background":"frost","colors":colors},
+        "sky":{"background":"dayCycle","colors":colors}
+    });
+    core.success(json!({"op":"preferences_save","preferences":prefs}));
+    drop(core);
+    let core = fixture.open();
+    assert_eq!(core.snapshot()["preferences"], prefs);
+    for (path, value) in [
+        ("/personal/artwork/selection", json!("unknown-pearl")),
+        ("/personal/artwork/selection", json!("bird-unknown")),
+        ("/personal/artwork/selection", json!("bird-pearl-extra")),
+        ("/personal/artwork/onRight", json!(1)),
+        ("/personal/artwork", json!({"onRight":false})),
+        ("/work/background", json!("unknown")),
+        ("/work/wallpaperID", json!("../photo")),
+        ("/default/colors/brightness", json!(101)),
+        ("/default/colors/start", json!(16777216)),
+    ] {
+        let mut invalid = prefs.clone();
+        *invalid["appearance"]["spaceWallpapers"].pointer_mut(path).unwrap() = value;
+        assert_error(&core.call(json!({"op":"preferences_save","preferences":invalid})));
+    }
+    for ids in [vec![String::new()], vec!["a".repeat(129)], (0..10).map(|n| n.to_string()).collect()] {
+        let mut invalid = shared.clone();
+        for id in ids {
+            invalid["appearance"]["spaceWallpapers"][id] = prefs["appearance"]["spaceWallpapers"]["work"].clone();
+        }
+        assert_error(&core.call(json!({"op":"preferences_save","preferences":invalid})));
+    }
+    assert_eq!(core.snapshot()["preferences"], prefs);
+    prefs["appearance"]["spaceWallpapers"] = json!({});
+    core.success(json!({"op":"preferences_save","preferences":prefs}));
+    drop(core);
+    assert_eq!(fixture.open().snapshot()["preferences"], shared);
 }
 
 #[test]

@@ -65,22 +65,21 @@ struct BrowserRootView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var powerLimitsMotion = Self.systemLimitsMotion
+    @State private var commandMenu: NSMenu?
     @State private var showingSpacesMenu = false
     @State private var showingSpaceAppearance = false
     @State private var newSpaceName = ""
     @State private var editingSpaceID: String?
     @State private var spaceToRemove: BrowserSpace?
-    @State private var newSpaceSymbol = "square.stack.3d.up.fill"
+    @State private var newSpaceSymbol = SpaceMarkers.stack.symbol
     @State private var newSpaceColor = 0
-    @State private var useSpaceColor = false
+    @State private var departingPhotos: [HomeBackgroundView.DepartingPhoto] = []
     @State private var spaceTransitionOffset: CGFloat = 0
     @State private var spaceTransitionImage: NSImage?
     @State private var spaceTransitionOpacity = 0.0
     @State private var spaceTransitionToken = 0
     @State private var spaceDirection: CGFloat = 1
     @State private var spaceTabsVisible = true
-    private let spaceColors = SpaceMarkers.colors
-    private let spaceSymbols = SpaceMarkers.symbols
     @State private var selectedResult: String?
     @State private var hoveredResult: String?
     @State private var addressFocused = false
@@ -88,8 +87,9 @@ struct BrowserRootView: View {
     @State private var toolbarAddressSlot: CGRect = .zero
     @State private var toolbarSettledDocking: Bool?
     @State private var toolbarCompositorRunning = false
-    @State private var openSettingsAfterGuide = false
+    @State private var photoCanvasSize = CGSize.zero
     @State private var sidebarWidthDraft: CGFloat?
+    @StateObject private var sidebarReveal = SidebarReveal()
     @State private var fieldSessionToken = 0
     @State private var bookmarksPresented = false
     @State private var siteInformationLocation: SiteInformationLocation?
@@ -98,7 +98,7 @@ struct BrowserRootView: View {
     @StateObject private var tabDrag = TabDragState()
     @StateObject private var tabHover = TabHoverState()
     #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
-    @StateObject private var overviewSnapshots = TabOverviewSnapshots()
+    private var overviewSnapshots: TabOverviewSnapshots { model.overviewSnapshots }
     @StateObject private var overviewArrangement = TabOverviewArrangement()
     @State private var overviewItems: [TabOverviewItem] = []
     @State private var overviewFocusedID = ""
@@ -124,53 +124,117 @@ struct BrowserRootView: View {
         false
         #endif
     }
+    #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+    @StateObject private var backHistory = BackHistoryPreviewState()
+    #endif
+
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+    private var islandPreferences = IslandPreferences()
+    @State private var hasPlayerTrack = false
+    @State private var pocketEditor: PocketEditorSession?
+    @State private var sidebarPocketOpen = false
+    @StateObject private var sidebarPlayer = SidebarPlayerReveal()
+    private var sidebarPocketEnabled: Bool {
+        canDockToolbar && !model.isPrivate && !model.isUtilityTabSelected && islandPreferences.showsPocket
+    }
+    #endif
 
     private var toolbarHeight: CGFloat { 56 }
     private var appearance: BrowserAppearance { model.preferences.appearance }
-    private var glassStrength: Double { reduceTransparency ? 0 : Double(appearance.glassStrength) / 100 }
+    private var glass: AerGlass {
+        AerGlass(strength: reduceTransparency ? 0 : Double(appearance.glassStrength) / 100,
+                 frosted: appearance.frostedGlass)
+    }
+    private var glassStrength: Double { glass.transmission }
     private var usesGlass: Bool { glassStrength > 0 }
     private var toolbarInteraction: AerToolbarInteraction {
         AerToolbarInteraction(animates: appearance.interfaceAnimations && !reduceMotion,
                               opaqueHighlight: reduceTransparency)
     }
     private static var systemLimitsMotion: Bool {
-        let info = ProcessInfo.processInfo
-        return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+        PageReveal.systemLimitsMotion
     }
     private var reduceMotion: Bool { systemReduceMotion || (appearance.savePower && powerLimitsMotion) }
     private var customizesNewTab: Bool {
         model.isNewPage && !model.isPrivate && !model.isUtilityTabSelected && model.splitLayout == nil
     }
-    private func showsConfiguredToolbarItem(_ item: HomeChromeItem) -> Bool {
-        guard !model.isPrivate, !model.isUtilityTabSelected else { return true }
-        return appearance.isToolbarItemEnabled(item)
+    private func showsHomeItem(_ item: HomeChromeItem) -> Bool {
+        model.isPrivate || model.isUtilityTabSelected || appearance.isControlVisible(item)
     }
     private var showsNavigation: Bool {
-        showsConfiguredToolbarItem(.back) || showsConfiguredToolbarItem(.forward) || showsConfiguredToolbarItem(.reload)
+        showsHomeItem(.back) || showsHomeItem(.forward) || showsHomeItem(.reload)
     }
-    private var showsBookmarksButton: Bool { !model.isPrivate && (showsConfiguredToolbarItem(.bookmarks) || bookmarksPresented) }
-    private var showsDownloadsButton: Bool { showsConfiguredToolbarItem(.downloads) || model.panel == .downloads }
+    private var showsBookmarksButton: Bool { !model.isPrivate && (showsHomeItem(.bookmarks) || bookmarksPresented) }
+    private var showsDownloadsButton: Bool { showsHomeItem(.downloads) || model.panel == .downloads }
     private var showsToolbarActions: Bool {
-        showsBookmarksButton || showsDownloadsButton || showsConfiguredToolbarItem(.newTab) || showsConfiguredToolbarItem(.menu)
+        showsBookmarksButton || showsDownloadsButton || showsHomeItem(.newTab) || showsHomeItem(.menu)
     }
-    private var showsSpacesButton: Bool { model.hasCustomSpaces && showsConfiguredToolbarItem(.spaces) }
+    private var showsSpacesButton: Bool { model.hasCustomSpaces && showsHomeItem(.spaces) }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+    private var showsPlayer: Bool {
+        hasPlayerTrack && !model.isPrivate && !model.isUtilityTabSelected &&
+            (model.isNewPage ? islandPreferences.showsHomePlayer : islandPreferences.showsMusic)
+    }
+    private var docksPlayer: Bool { showsTabStrip && appearance.docksMusicIsland }
+    #endif
+    private var sidebarOnly: Bool { showsTabStrip && appearance.usesFullHeightPage }
+    private var floatingInset: CGFloat { floatingSidebar ? 6 : 0 }
+    private var floatingSidebar: Bool { showsTabStrip && appearance.floatsSidebar }
+    private var sidebarHidden: Bool { floatingSidebar && !sidebarReveal.visible }
+    private var sidebarHasTitle: Bool { sidebarOnly && !showsBookmarksBar && !floatingSidebar }
+    private var floatingTitleHeight: CGFloat { floatingSidebar && sidebarOnly && !showsBookmarksBar ? 36 : 0 }
+    private var sidebarMotion: Animation? {
+        guard toolbarInteraction.animates else { return nil }
+        return .smooth(duration: sidebarHidden ? 0.24 : 0.32, extraBounce: 0)
+    }
+    private var sidebarInteractionBusy: Bool {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+        if sidebarPlayer.open || sidebarPocketOpen || pocketEditor != nil { return true }
+        #endif
+        return (compactHomeSearch && addressFocused) || suppressesTabHover || bookmarksPresented || sidebarWidthDraft != nil || showingSpaceAppearance || model.tabsPinned
+    }
+    private var hidesDockedAddress: Bool { sidebarHidden && docksAddress && (!showsField || compactHomeSearch) }
+    private var sidebarPalette: AerPalette { AerPalette(sidebarScheme, isPrivate: model.isPrivate, neutral: true) }
+    private var customWindowMaterial: Bool { canDockToolbar && appearance.sidebar.material != .standard }
+
+
+    // The native traffic lights occupy the outer 88 points on either side.
+    private func stacksNavigation(_ width: CGFloat) -> Bool {
+        sidebarHasTitle && showsNavigation && width < 88 + navigationWidth + 12
+    }
+
+    private func sidebarTitleHeight(_ width: CGFloat) -> CGFloat {
+        sidebarHasTitle ? (stacksNavigation(width) ? 72 : 36) : 0
+    }
+
+    private func sidebarAddressTop(_ width: CGFloat) -> CGFloat {
+        sidebarTitleHeight(width) + (sidebarHasTitle ? 6 : 12)
+    }
     private var showsToolbar: Bool {
-        // Websites keep their header and address/update affordances even if all buttons are hidden.
-        !model.isNewPage || showsNavigation || showsSpacesButton || showsToolbarActions ||
-            (!model.isPrivate && model.hasInstalledExtensions)
+        guard !sidebarOnly else { return false }
+        return !model.isNewPage || showsNavigation || showsSpacesButton || showsToolbarActions || model.hasInstalledExtensions
     }
     private var centersHomeField: Bool {
-        customizesNewTab && !appearance.showHomeLogo && !showsToolbar && !showsTabStrip && !showsBookmarksBar
+        customizesNewTab && !showsToolbar && !showsTabStrip && !showsBookmarksBar
     }
     private var showsTabStrip: Bool {
-        showsConfiguredToolbarItem(.tabs) && (appearance.alwaysShowTabs || appearance.tabLayout.isVertical ||
+        showsHomeItem(.tabs) && (appearance.alwaysShowTabs || appearance.tabLayout.isVertical ||
             model.selectableTabCount > 1 || !model.pinnedPages.isEmpty ||
             model.topLevelPages.contains { model.tabPaneCount($0.id) > 1 })
     }
     private var showsTopTabs: Bool { showsTabStrip && appearance.tabLayout == .top }
     private var canDockToolbar: Bool { showsTabStrip && appearance.tabLayout.hasResizableSidebar }
     private var docksToolbar: Bool { canDockToolbar && appearance.docksToolbarButtons }
-    private var showsBookmarksBar: Bool { !model.isPrivate && appearance.isToolbarItemEnabled(.bookmarksBar) }
+    private var docksAddress: Bool { showsTabStrip && appearance.docksAddressBar }
+    private var sidebarHome: Bool { docksAddress && customizesNewTab }
+    private var compactHomeSearch: Bool { sidebarHome && !model.searchExpanded }
+    private var reservesSidebarAddress: Bool { docksAddress && (!model.isNewPage || sidebarHome) && !model.isUtilityTabSelected }
+    private var sidebarAddressHeight: CGFloat { sidebarHome ? SearchMotion.homeHeight : SidebarAddress.height }
+    private enum SidebarAddress {
+        static let inset: CGFloat = 12
+        static let height: CGFloat = 36
+    }
+    private var showsBookmarksBar: Bool { !model.isPrivate && appearance.isControlVisible(.bookmarksBar) }
     private func sidebarWidth(in size: CGSize) -> CGFloat {
         guard showsTabStrip, appearance.tabLayout.isVertical else { return 0 }
         let layout = appearance.tabLayout
@@ -178,44 +242,65 @@ struct BrowserRootView: View {
         let preferred = sidebarWidthDraft ?? appearance.tabSidebarWidth.map { CGFloat($0) } ?? layout.sidebarWidth
         return min(TabSidebarWidth.maximum(in: size.width), max(CGFloat(TabSidebarWidth.minimum), preferred))
     }
+    private var liquidFrame: Bool {
+        canDockToolbar && appearance.sidebar.material == .liquid && appearance.sidebar.intensity > 0 && !reduceTransparency
+    }
     private var pageCardInset: CGFloat {
-        showsTabStrip && appearance.tabLayout.isVertical && !model.isNewPage && !model.isUtilityTabSelected ? 10 : 0
+        guard showsTabStrip, appearance.tabLayout.isVertical, !model.isUtilityTabSelected else { return 0 }
+        return appearance.tabLayout == .icons ? 10 : 8
+    }
+    private var pageInsets: EdgeInsets {
+        let inset = pageCardInset
+        return EdgeInsets(top: inset, leading: canDockToolbar && !floatingSidebar && appearance.tabLayout == .left ? 0 : inset,
+                          bottom: inset, trailing: canDockToolbar && !floatingSidebar && appearance.tabLayout == .right ? 0 : inset)
     }
     private var topTabHeight: CGFloat { showsTopTabs ? appearance.tabDensity.stripHeight : 0 }
     private var headerHeight: CGFloat {
-        (showsToolbar ? toolbarHeight : 0) + topTabHeight + (showsBookmarksBar ? BrowserBookmarksBar.height : 0)
+        (showsToolbar ? toolbarHeight : floatingTitleHeight) + topTabHeight + (showsBookmarksBar ? BrowserBookmarksBar.height : 0)
     }
-    private var layoutAnimation: Animation? {
-        AerControlMotion.pageLayout(reduceMotion: reduceMotion)
+    private var controlVisibilityAnimation: Animation? {
+        toolbarInteraction.animates ? .easeInOut(duration: 0.22) : nil
     }
 
-    private var preferredScheme: ColorScheme? { model.isPrivate ? .dark : nil }
+    private var layoutAnimation: Animation? {
+        AerControlMotion.pageLayout(reduceMotion: !toolbarInteraction.animates)
+    }
+
+    private var preferredScheme: ColorScheme? { model.isPrivate ? .dark : ColorScheme.interfaceScheme(for: model.preferences.theme) }
 
     private var palette: AerPalette {
         AerPalette(preferredScheme ?? systemScheme, isPrivate: model.isPrivate, neutral: true)
     }
     private var homeBackground: HomeBackground {
-        HomeBackground.selected(in: model.preferences)
+        HomeBackground.selected(in: model.homePreferences)
+    }
+    @Environment(\.controlActiveState) private var wallpaperActivity
+    private var wallpaperZoom: Int {
+        homeBackground == .custom ? model.selectedHomeWallpaper?.zoom ?? 100 : 100
+    }
+    private var playingWallpaper: URL? {
+        guard fullWindowPhoto, toolbarInteraction.animates, wallpaperActivity != .inactive,
+              !showsTabOverview, !model.tabsPresented, !model.welcomePresented else { return nil }
+        return model.selectedHomeWallpaper?.videoURL
     }
     private var homeArtwork: some View {
-        Group {
-            if homeBackground.colorMode != .preset {
-                HomeColorPreviewLayer(preview: model.homeColorPreview, stored: appearance.homeColors) {
-                    homeArtworkSurface($0)
-                }
-            } else {
-                homeArtworkSurface(appearance.homeColors)
-            }
+        HomeColorPreviewLayer(preview: model.homeColorPreview, stored: model.homePreferences.appearance.homeColors) { colors in
+            let percent = model.homeColorPreview.transparencyDraft ?? model.homePreferences.wallpaperTransparency
+            homeArtworkSurface(colors, transmission: reduceTransparency ? 0 : Double(percent) / 100,
+                               departingPhotos: departingPhotos, videoURL: playingWallpaper)
         }
             .id(homeBackground)
             .transition(.opacity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: homeBackground)
             .allowsHitTesting(false)
     }
-    private func homeArtworkSurface(_ colors: HomeBackgroundColors) -> some View {
+    private func homeArtworkSurface(_ colors: HomeBackgroundColors, transmission: Double = 0,
+                                    departingPhotos: [HomeBackgroundView.DepartingPhoto] = [], videoURL: URL? = nil) -> some View {
         HomeBackgroundView(background: homeBackground, palette: palette,
                            dark: (preferredScheme ?? systemScheme) == .dark,
-                           customImage: model.customHomeImage, customColors: colors)
+                           customImage: model.customHomeImage, customColors: colors, artwork: model.spaceArtwork,
+                           fixedBirdOnRight: appearance.fixedBirdOnRight, windowTransmission: transmission,
+                           departingPhotos: departingPhotos, videoURL: videoURL, zoom: wallpaperZoom)
     }
 
     private struct HomeInk: Equatable {
@@ -232,9 +317,9 @@ struct BrowserRootView: View {
     private func updateDraftHomeInk(_ draft: HomeBackgroundColors?) {
         var next: HomeInk?
         if showsCustomHomeColors, !model.isUtilityTabSelected,
-           let draft, draft.mode == appearance.homeColors.mode {
+           let draft, draft.mode == model.homePreferences.appearance.homeColors.mode {
             let candidate = homeInk(draft)
-            if candidate != homeInk(appearance.homeColors) { next = candidate }
+            if candidate != homeInk(model.homePreferences.appearance.homeColors) { next = candidate }
         }
         // Only an actual contrast threshold crossing should wake the whole
         // chrome; live color rendering stays inside the wallpaper otherwise.
@@ -244,58 +329,69 @@ struct BrowserRootView: View {
     private var showsCustomHomeImage: Bool {
         model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && homeBackground == .custom && model.customHomeImage != nil
     }
+    private var fullWindowPhoto: Bool { customizesNewTab && showsCustomHomeImage }
     private var showsCustomHomeColors: Bool {
         model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected && (homeBackground.colorMode != .preset || homeBackground.isWinter)
     }
     private var showsCustomHomeSurface: Bool { showsCustomHomeImage || showsCustomHomeColors }
     private var chromeScheme: ColorScheme {
-        if showsCustomHomeImage { return model.customHomeUsesDarkControls ? .light : .dark }
+        if showsCustomHomeImage { return photoHeader.scheme }
         if showsCustomHomeColors,
-           let scheme = draftHomeInk?.chrome ?? homeInk(appearance.homeColors).chrome { return scheme }
-        guard let color = siteThemeColor else {
-            return preferredScheme ?? systemScheme
-        }
+           let scheme = draftHomeInk?.chrome ?? homeInk(model.homePreferences.appearance.homeColors).chrome { return scheme }
+        // The window material, not the document, determines the toolbar's contrast.
+        if usesTopChrome { return preferredScheme ?? systemScheme }
+        guard let color = siteThemeColor else { return preferredScheme ?? systemScheme }
         return SearchPageColor.isDark(color) ? .dark : .light
     }
-    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
-    private struct EdgeRequest: Equatable {
-        let id: String
-        let url: URL
-        let scroll: PageScrollPosition?
-        let loading: Bool
-    }
-    @AppStorage(ToolbarPageEdgeColor.enabledKey) private var softensToolbarEdge = ToolbarPageEdgeColor.enabledByDefault
-    @State private var sampledToolbarEdge: (request: EdgeRequest, color: NSColor)?
 
-    private var edgeRequest: EdgeRequest? {
-        guard softensToolbarEdge, !showsTabStrip, !showsBookmarksBar, !model.isPrivate, !model.isUtilityTabSelected,
-              model.splitLayout == nil, !appearance.darkenLightPages,
-              let link = model.currentPageLink, let url = URL(string: link),
-              url.scheme == "http" || url.scheme == "https" else { return nil }
-        return EdgeRequest(id: model.activeID, url: url, scroll: model.activePage?.scrollPosition, loading: model.loading)
+    @AppStorage(TopGlass.enabledKey) private var softensToolbarEdge = TopGlass.enabledByDefault
+
+    private var usesTopChrome: Bool {
+        !model.isNewPage && !model.isPrivate && !model.isUtilityTabSelected &&
+            (!showsTabStrip || appearance.tabLayout == .top)
     }
 
-    private var matchingToolbarEdge: NSColor? {
-        guard let request = edgeRequest, let sample = sampledToolbarEdge,
-              sample.request.id == request.id, sample.request.url == request.url else { return nil }
-        return sample.color
+    private var topGlass: TopGlass {
+        guard usesTopChrome, usesGlass, model.splitLayout == nil, !appearance.darkenLightPages,
+              model.pageError == nil, model.currentPageLink != nil else { return .none }
+        return TopGlass(header: headerHeight, transmission: glassStrength,
+                        adaptive: adaptsGlass, soften: softensToolbarEdge, animates: toolbarInteraction.animates)
     }
 
-    private func sampleToolbarEdge() async {
-        guard let request = edgeRequest else { sampledToolbarEdge = nil; return }
-        guard !request.loading else { return }
-        // Wait for navigation or scrolling to settle; no work during a drag.
-        try? await Task.sleep(for: .milliseconds(170))
-        guard !Task.isCancelled, edgeRequest == request, let web = model.webView(for: request.id),
-              web.url == request.url else { return }
-        let color = await ToolbarPageEdgeColor.read(from: web)
-        guard !Task.isCancelled, edgeRequest == request, web.url == request.url else { return }
-        sampledToolbarEdge = color.map { (request, $0) }
+    @ViewBuilder private var topGlassBackground: some View {
+        // The existing behindWindow material remains visible through the entire plane.
+        // Overscan the glass rim so it cannot draw a second baseline above WebKit.
+        if usesGlass {
+            ZStack {
+                if glass.frosted {
+                    Rectangle().fill(.thickMaterial).transition(.opacity)
+                } else if #available(macOS 26, *) {
+                    Color.clear.glassEffect(.clear, in: Rectangle())
+                        .environment(\.appearsActive, true)
+                        .padding(-32)
+                        .transition(.opacity)
+                } else {
+                    Rectangle().fill(.regularMaterial).transition(.opacity)
+                }
+            }
+            .animation(toolbarInteraction.animates ? AerGlass.transition : nil, value: glass.frosted)
+            .clipped()
+            .mask(LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black.opacity(0.84), location: 0.54),
+                .init(color: .black.opacity(0.32), location: 0.74),
+                .init(color: .black.opacity(0.05), location: 0.88),
+                .init(color: .clear, location: 0.95)
+            ], startPoint: .top, endPoint: .bottom))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        } else {
+            chromePalette.canvas
+        }
     }
-    #endif
 
     private var siteThemeColor: NSColor? {
-        guard !model.isNewPage, !model.isPrivate, !model.isDownloadsTabSelected,
+        guard (!usesTopChrome || adaptsGlass), !model.isNewPage, !model.isPrivate, !model.isDownloadsTabSelected,
               let color = model.pageThemeColor?.usingColorSpace(.sRGB), color.alphaComponent > 0.5 else { return nil }
         return color
     }
@@ -307,14 +403,59 @@ struct BrowserRootView: View {
               let color = model.pageBackgroundColor?.usingColorSpace(.sRGB), color.alphaComponent > 0.99 else { return nil }
         return color
     }
+    @State private var sampledGlassIcon: (image: NSImage, color: NSColor?)?
+
+    private var adaptsGlass: Bool {
+        appearance.adaptiveGlass && usesGlass && !model.isPrivate && !model.isUtilityTabSelected &&
+            !model.isNewPage && model.pageError == nil && model.currentPageLink != nil
+    }
+
+    private var pageAccent: NSColor? {
+        guard adaptsGlass else { return nil }
+        return AdaptiveGlassColor.accent(siteThemeColor) ?? AdaptiveGlassColor.accent(siteBackground)
+    }
+
+    private var fallbackGlassIcon: NSImage? {
+        guard adaptsGlass, pageAccent == nil else { return nil }
+        return model.pageIcons[model.activeID]
+    }
+
+    private var siteGlassTint: some View {
+        let icon = sampledGlassIcon
+        let accent = pageAccent ?? (icon?.image === fallbackGlassIcon ? icon?.color : nil)
+        let color = accent.map { Color(nsColor: $0) } ?? .clear
+        return LinearGradient(colors: [color.opacity(0.22 * glassStrength), color.opacity(0.11 * glassStrength)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing)
+            .animation(toolbarInteraction.animates ? AerGlass.transition : nil, value: accent)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     private var pageCanvas: Color {
         if let siteBackground { return Color(nsColor: siteBackground) }
         return model.isUtilityTabSelected ? palette.canvas : chromePalette.canvas
     }
     private var sidebarScheme: ColorScheme {
-        if let siteBackground { return SearchPageColor.isDark(siteBackground) ? .dark : .light }
-        if sidebarPhotoGlass { return chromeScheme }
+        if sidebarPhotoGlass { return photoRail.scheme }
+        if showsCustomHomeColors && liquidFrame { return chromeScheme }
         return preferredScheme ?? systemScheme
+    }
+    private var photoHeader: HomePhotoContrast.Region {
+        let size = photoCanvasSize
+        return model.homePhotoContrast.sample(CGRect(x: 0, y: 0, width: size.width, height: headerHeight), in: size, zoom: wallpaperZoom)
+    }
+    private var photoRail: HomePhotoContrast.Region {
+        let size = photoCanvasSize
+        let width = sidebarWidth(in: size)
+        let x = appearance.tabsOnRight ? size.width - width : 0
+        return model.homePhotoContrast.sample(CGRect(x: x, y: 0, width: width, height: size.height), in: size, zoom: wallpaperZoom)
+    }
+    private var photoRailTint: Double {
+        guard sidebarPhotoGlass else { return 0 }
+        let style = appearance.sidebar
+        let intensity = style.material == .standard ? 1 : Double(style.intensity) / 100
+        return photoRail.tintOpacity(transmission: glassStrength * intensity,
+                                     liquid: appearance.homePhotoSidebarLiquidGlass)
     }
     private var sidebarWallpaperGlass: Double {
         model.isNewPage && !model.isPrivate && !model.isUtilityTabSelected ? glassStrength : 0
@@ -323,11 +464,13 @@ struct BrowserRootView: View {
         showsCustomHomeImage && !model.isUtilityTabSelected && !reduceTransparency
     }
     private var searchScheme: ColorScheme {
+        if compactHomeSearch { return sidebarScheme }
         if showsCustomHomeColors,
-           let scheme = draftHomeInk?.search ?? homeInk(appearance.homeColors).search { return scheme }
+           let scheme = draftHomeInk?.search ?? homeInk(model.homePreferences.appearance.homeColors).search { return scheme }
         return model.isNewPage ? (preferredScheme ?? systemScheme) : chromeScheme
     }
     private var searchPalette: AerPalette {
+        if compactHomeSearch { return sidebarPalette }
         if showsCustomHomeColors { return AerPalette(searchScheme, neutral: true) }
         return model.isNewPage || model.isPrivate ? palette : chromePalette
     }
@@ -340,14 +483,16 @@ struct BrowserRootView: View {
         // Keep the page visible; the opaque search surfaces provide contrast.
         Color.black.opacity(searchScheme == .dark ? 0.20 : 0.12)
     }
+    private var panelPresented: Bool { model.panel != nil && model.panel != .settings }
+    private var coversHomeSearch: Bool { model.isNewPage && panelPresented }
     private var showsField: Bool { !model.isUtilityTabSelected && (model.isNewPage || model.searchExpanded) }
     private var showsToolbarAddress: Bool { model.persistentToolbarAddress != nil }
     private var suppressesTabHover: Bool {
-        showsTabOverview || model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
-        model.preparingWelcome || model.dataImportBusy || siteInformationLocation != nil || showingSpacesMenu ||
+        showsTabOverview || model.linkPeekURL != nil || model.searchExpanded || model.tabsPresented || model.panel != nil || model.welcomePresented ||
+        model.preparingWelcome || model.dataImportBusy || siteInformationLocation != nil || commandMenu != nil || showingSpacesMenu ||
         tabDrag.draggingID != nil || tabDrag.landing != nil
     }
-    private var movesSearchField: Bool { !reduceMotion && appearance.animateSearchField }
+    private var movesSearchField: Bool { toolbarInteraction.animates && appearance.animateSearchField }
     private var searchFieldAnimation: Animation? {
         SearchMotion.animation(reduceMotion: !movesSearchField)
     }
@@ -372,43 +517,233 @@ struct BrowserRootView: View {
     @AppStorage("winterGarlandEnabled") private var garlandEnabled = true
     @AppStorage("winterSnowEnabled") private var snowEnabled = true
 
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+    private func musicPlacement(in size: CGSize, contentShift: CGFloat) -> MusicPlacement {
+        // A full-height site has no toolbar spacer to measure. Respect both side panels.
+        let rail = floatingSidebar ? 0 : sidebarWidth(in: size)
+        let x = appearance.tabsOnRight ? 0 : rail
+        let slot = sidebarOnly ? CGRect(x: x + 12, y: 0, width: max(0, size.width + 2 * (contentShift - x) - 24),
+                                        height: toolbarHeight) : toolbarAddressSlot
+        return MusicPlacement(playback: model.musicPlayback, pocket: model.islandPocket,
+            homeNavigationRevision: model.homeNavigationRevision,
+            editor: $pocketEditor, availableHeight: size.height, openLink: model.navigate,
+            slot: slot, toolbarPalette: chromePalette, enabled: !model.isPrivate && !model.isUtilityTabSelected &&
+                !showsTabOverview && !model.tabsPresented && !model.welcomePresented &&
+                model.panel == nil && siteInformationLocation == nil && commandMenu == nil,
+            animated: !reduceMotion && appearance.interfaceAnimations, sidebarPlayer: docksPlayer, sidebarPocket: sidebarPocketEnabled)
+    }
+    #endif
+
+    private func browserAddress(in size: CGSize, width: CGFloat, contentShift: CGFloat) -> some View {
+        let toolbarAddress = model.persistentToolbarAddress
+        let side: CGFloat = appearance.tabsOnRight ? 1 : -1
+        let addressShift: CGFloat
+        let addressWidth: CGFloat?
+        if docksAddress {
+            addressShift = side * ((size.width - width) / 2 - floatingInset)
+            addressWidth = model.loading && toolbarAddress == nil ? 44 : width - SidebarAddress.inset * 2
+        } else {
+            addressShift = toolbarAddress == nil ? navigationShift(in: size) : toolbarAddressShift(in: size)
+            addressWidth = toolbarAddress.map { toolbarAddressWidth($0, in: size) }
+        }
+        let sidebarY = headerHeight + floatingInset + sidebarAddressTop(width) + sidebarAddressHeight / 2
+        return SearchMorph(
+            progress: showsField ? 1 : 0,
+            collapsedCenterY: docksAddress ? sidebarY : toolbarHeight / 2,
+            separatePlayerCenterY: docksAddress ? toolbarHeight / 2 : nil,
+            home: model.isNewPage ? 1 : 0,
+            expandedWidth: compactHomeSearch ? width - SidebarAddress.inset * 2 : searchWidth(in: size),
+            expandedCenterY: compactHomeSearch ? sidebarY : searchCenterY(in: size),
+            canvasWidth: size.width,
+            expanded: showsField,
+            focused: addressFocused,
+            palette: searchPalette,
+            surfaceColor: searchSurface,
+            neutralOutline: model.isNewPage && !model.isPrivate,
+            subtleOutline: model.isPrivate,
+            usesGlass: usesGlass,
+            glassStrength: glassStrength,
+            floatingGlass: false,
+            loading: model.loading,
+            loadingProgress: model.progress,
+            siteHost: SearchSiteLabel.host(for: model.currentPageLink),
+            siteIsUnsecured: currentSiteURL?.scheme?.lowercased() == "http",
+            collapsedShift: addressShift,
+            expandedShift: compactHomeSearch ? addressShift : contentShift,
+            siteInformationControl: addressSiteInformation,
+            showsPointerFeedback: !model.isUtilityTabSelected && !panelPresented && commandMenu == nil,
+            collapsedAddress: toolbarAddress,
+            collapsedAddressWidth: addressWidth,
+            hiddenAddressShift: hidesDockedAddress ? side * (width + floatingInset) : 0,
+            open: model.openSearch,
+            content: Group {
+                if !model.isUtilityTabSelected { addressEntry }
+            }
+        )
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+        .animation(movesSearchField && islandPreferences.showsHomePlayer && model.musicPlayback.track != nil
+                   ? .timingCurve(0.32, 0, 0.48, 1, duration: 0.40) : searchFieldAnimation,
+                   value: model.homeNavigationRevision)
+        .environment(\.musicPlacement, musicPlacement(in: size, contentShift: contentShift))
+        #endif
+        .environment(\.colorScheme, searchScheme)
+        .environment(\.aerToolbarInteraction, toolbarInteraction)
+        .animation(movesSearchField ? layoutAnimation : nil, value: appearance.tabLayout)
+        .animation(searchFieldAnimation, value: compactHomeSearch)
+        .animation(searchFieldAnimation, value: showsField)
+        .animation(movesSearchField ? controlVisibilityAnimation : nil, value: appearance.hiddenHomeItems)
+        .animation(movesSearchField ? controlVisibilityAnimation : nil, value: appearance.showBookmarksBar)
+        .transaction(value: showsField) { transaction in
+            if !movesSearchField {
+                // Return starts loading and collapses the field in the same update.
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
+        // Keep the native field mounted while the central panel owns input.
+        .opacity(model.isUtilityTabSelected || coversHomeSearch ? 0 : 1)
+        .animation(searchFieldAnimation, value: showsField)
+        .animation(sidebarMotion, value: sidebarHidden)
+        .animation(AerControlMotion.panel(reduceMotion: !toolbarInteraction.animates), value: coversHomeSearch)
+        .allowsHitTesting(!model.isUtilityTabSelected)
+        .accessibilityHidden(model.isUtilityTabSelected)
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+        .modifier(TabOverviewToolbarArrival(progress: showsField ? 0 : overviewToolbarProgress))
+        #endif
+        .zIndex(2)
+    }
+
+    private func recordToolbarSlot(_ slot: CGRect) {
+        // Preserve the last measured destination while the entire header is absent.
+        if !sidebarOnly { toolbarAddressSlot = slot }
+    }
+
+    private func pageLayout(width: CGFloat, panelWidth: CGFloat, maximumSidebarWidth: CGFloat) -> some View {
+        let leftTabWidth = appearance.tabsOnRight ? 0 : width
+        let rightTabWidth = appearance.tabsOnRight ? width : 0
+        return VStack(spacing: 0) {
+            header.zIndex(1)
+            HStack(spacing: 0) {
+                sideTabs(width: leftTabWidth, maximumWidth: maximumSidebarWidth, onRight: false)
+                pageSurface
+                if #available(macOS 15.4, *), panelWidth > 0,
+                   let library = model.extensionHost as? ExtensionLibrary {
+                    StorePanelShelf(library:library).frame(width:panelWidth).clipped()
+                }
+                sideTabs(width: rightTabWidth, maximumWidth: maximumSidebarWidth, onRight: true)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if floatingSidebar && floatingTitleHeight == 0 {
+                sidebarRevealButton.padding(.leading, 80).padding(.top, showsToolbar ? (toolbarHeight - 32) / 2 : 0)
+            }
+        }
+        .background {
+            SidebarWindowControls(onRight: sidebarHasTitle && appearance.tabsOnRight)
+        }
+        .animation(layoutAnimation, value: appearance.tabLayout)
+        .overlayPreferenceValue(ToolbarDockSlotsKey.self) { anchors in
+            if canDockToolbar {
+                GeometryReader { slots in dockableToolbar(anchors, in: slots, actionWidth: sidebarActionWidth(width)) }
+                    .transition(.identity)
+            }
+        }
+        .animation(controlVisibilityAnimation, value: appearance.hiddenHomeItems)
+        .animation(controlVisibilityAnimation, value: appearance.showBookmarksBar)
+    }
+
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+    @ViewBuilder private func sidebarMusicPanel(width: CGFloat) -> some View {
+        if docksPlayer && showsPlayer {
+            let motion = toolbarInteraction.animates && islandPreferences.motion
+            ZStack {
+                if sidebarPlayer.open {
+                    SidebarMusicDetail(playback: model.musicPlayback, palette: sidebarPalette,
+                                       reveal: sidebarPlayer, animated: motion, glass: glass)
+                        .environment(\.colorScheme, sidebarScheme)
+                        .transition(.opacity.combined(with: .offset(x: appearance.tabsOnRight ? 8 : -8)))
+                }
+            }
+            .padding(appearance.tabsOnRight ? .trailing : .leading, width + floatingInset + 10)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: appearance.tabsOnRight ? .bottomTrailing : .bottomLeading)
+            .animation(motion ? .smooth(duration: islandPreferences.delay.duration) : nil, value: sidebarPlayer.open)
+            .zIndex(11)
+        }
+    }
+    #endif
+
+    private func windowBackdrop(sidebarWidth: CGFloat) -> some View {
+        let split = customizesNewTab && !fullWindowPhoto && canDockToolbar && !floatingSidebar
+        let rail = BrowserWindowBackdrop(palette: sidebarPalette, strength: glassStrength,
+                                         sidebar: appearance.sidebar, liquidWallpaper: !appearance.frostedGlass,
+                                         managesWindow: false)
+            .frame(width: sidebarWidth)
+        return HStack(spacing: 0) {
+            if split && !appearance.tabsOnRight { rail }
+            BrowserWindowBackdrop(palette: sidebarPalette, strength: customizesNewTab ? 1 : glassStrength,
+                                  sidebar: canDockToolbar && !customizesNewTab ? appearance.sidebar : nil,
+                                  liquidWallpaper: customizesNewTab && !appearance.frostedGlass)
+            if split && appearance.tabsOnRight { rail }
+        }
+    }
+
+    @ViewBuilder private func canvasBackdrop(width: CGFloat, size: CGSize) -> some View {
+        windowBackdrop(sidebarWidth: width)
+            .overlay { siteGlassTint }
+            .onChange(of: fallbackGlassIcon, initial: true) { _, icon in
+                // Downsample only when the fallback changes, never during scrolling or resizing.
+                sampledGlassIcon = icon.map { ($0, AdaptiveGlassColor.accent(SearchPageColor.average($0))) }
+            }
+            .environment(\.colorScheme, sidebarScheme)
+            .ignoresSafeArea()
+        // Measure only while a photo spans both the rail and the page.
+        if fullWindowPhoto {
+            homeArtwork
+                .inspectTabsLayout("window-photo")
+                .ignoresSafeArea()
+                .onChange(of: size, initial: true) { _, value in photoCanvasSize = value }
+        }
+    }
+
     private var browserCanvas: some View {
         GeometryReader { geometry in
-            let width = sidebarWidth(in: geometry.size)
-            let leftTabWidth = appearance.tabLayout == .right ? 0 : width
-            let rightTabWidth = appearance.tabLayout == .right ? width : 0
+            let panelSpan = sidebarWidth(in: geometry.size)
+            let width: CGFloat = floatingSidebar ? 0 : panelSpan
+            let leftTabWidth = appearance.tabsOnRight ? 0 : width
+            let rightTabWidth = appearance.tabsOnRight ? width : 0
             let room = max(0,geometry.size.width - width)
             let panelWidth: CGFloat = model.extensionPanelOpen && !model.isPrivate && !model.isUtilityTabSelected
                 ? min(380,max(274,room * 0.34),room * 0.56) : 0
             let contentShift = (leftTabWidth - rightTabWidth - panelWidth) / 2
-            let toolbarAddress = model.persistentToolbarAddress
             let maximumSidebarWidth = TabSidebarWidth.maximum(in: geometry.size.width)
-            let contentBounds = CGRect(x: leftTabWidth + pageCardInset, y: headerHeight + pageCardInset,
-                                       width: max(0, geometry.size.width - width - panelWidth - pageCardInset * 2),
-                                       height: max(0, geometry.size.height - headerHeight - pageCardInset * 2))
+            let contentBounds = CGRect(x: leftTabWidth + pageInsets.leading, y: headerHeight + pageInsets.top,
+                                       width: max(0, geometry.size.width - width - panelWidth - pageInsets.leading - pageInsets.trailing),
+                                       height: max(0, geometry.size.height - headerHeight - pageInsets.top - pageInsets.bottom))
             ZStack(alignment: .top) {
-                (model.isNewPage ? palette.canvas : pageCanvas).ignoresSafeArea()
-                if model.isNewPage && !model.isPrivate && !model.isDownloadsTabSelected {
-                    homeArtwork
-                        .ignoresSafeArea()
-                }
-                VStack(spacing: 0) {
-                    header
-                    HStack(spacing: 0) {
-                        sideTabs(width: leftTabWidth, maximumWidth: maximumSidebarWidth, onRight: false)
-                        pageSurface
-                        if #available(macOS 15.4, *), panelWidth > 0,
-                           let library = model.extensionHost as? ExtensionLibrary {
-                            StorePanelShelf(library:library).frame(width:panelWidth).clipped()
+                canvasBackdrop(width: width, size: geometry.size)
+                    // Swap the image atomically. Animating both photos exposes the light canvas.
+                    .transaction(value: model.previewSpaceID) { transaction in
+                        transaction.animation = nil
+                        transaction.disablesAnimations = true
+                    }
+                pageLayout(width: panelSpan, panelWidth: panelWidth, maximumSidebarWidth: maximumSidebarWidth)
+                    // Keep snow on the tabs behind the expanded address and music controls.
+                    .overlayPreferenceValue(SnowEdges.self) { anchors in
+                        if !customizesNewTab && headerHeight > 0 && !model.isPrivate &&
+                            !showsTabOverview && !model.tabsPresented && !model.welcomePresented {
+                            GeometryReader { proxy in
+                                WinterSnow(edges: WinterSnow.surfaces(anchors, in: proxy, search: nil),
+                                           enabled: snowEnabled, animated: appearance.interfaceAnimations && !reduceMotion)
+                                    .disabled(panelPresented)
+                                    .frame(width: proxy.size.width, height: headerHeight)
+                                    .clipped()
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                         }
-                        sideTabs(width: rightTabWidth, maximumWidth: maximumSidebarWidth, onRight: true)
                     }
-                }
-                .overlayPreferenceValue(ToolbarDockSlotsKey.self) { anchors in
-                    if canDockToolbar {
-                        GeometryReader { slots in dockableToolbar(anchors, in: slots) }
-                    }
-                }
                 if !model.isNewPage {
                     #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
                     // Dim the existing browser chrome and page as one backdrop.
@@ -448,77 +783,58 @@ struct BrowserRootView: View {
                     .accessibilityHidden(!model.searchExpanded || model.tabsPinned)
                     // Suggestions also open on the home page, where the field
                     // is already expanded. Animate their own presentation state.
-                    .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.25, 1, duration: 0.20),
+                    .animation(toolbarInteraction.animates ? .timingCurve(0.2, 0.8, 0.25, 1, duration: 0.20) : nil,
                                value: model.searchExpanded)
                     .zIndex(2)
                 searchExtras(in: geometry.size)
+                    .animation(controlVisibilityAnimation, value: appearance.showHomeLogo)
+                    .animation(controlVisibilityAnimation, value: appearance.hiddenHomeItems)
                     .offset(x: contentShift)
                     .environment(\.colorScheme, searchScheme)
-                    .opacity(showsField ? 1 : 0)
+                    .opacity(showsField && !coversHomeSearch ? 1 : 0)
+                    .animation(AerControlMotion.panel(reduceMotion: !toolbarInteraction.animates), value: coversHomeSearch)
                     .allowsHitTesting(showsField && !model.tabsPinned)
                     .accessibilityHidden(!showsField || model.tabsPinned)
                     .animation(searchFieldAnimation, value: showsField)
                     .zIndex(2)
-                SearchMorph(
-                    progress: showsField ? 1 : 0,
-                    collapsedCenterY: toolbarHeight / 2,
-                    expandedWidth: searchWidth(in: geometry.size),
-                    expandedCenterY: searchCenterY(in: geometry.size),
-                    canvasWidth: geometry.size.width,
-                    expanded: showsField,
-                    focused: addressFocused,
-                    palette: searchPalette,
-                    surfaceColor: searchSurface,
-                    neutralOutline: model.isNewPage && !model.isPrivate,
-                    subtleOutline: model.isPrivate,
-                    usesGlass: usesGlass,
-                    glassStrength: glassStrength,
-                    loading: model.loading,
-                    loadingProgress: model.progress,
-                    siteHost: SearchSiteLabel.host(for: model.currentPageLink),
-                    siteIsUnsecured: currentSiteURL?.scheme?.lowercased() == "http",
-                    collapsedShift: toolbarAddress == nil ? navigationShift(in: geometry.size) : toolbarAddressShift(in: geometry.size),
-                    expandedShift: contentShift,
-                    siteInformationControl: addressSiteInformation,
-                    showsPointerFeedback: !model.isUtilityTabSelected,
-                    collapsedAddress: toolbarAddress,
-                    collapsedAddressWidth: toolbarAddress.map { toolbarAddressWidth($0, in: geometry.size) },
-                    open: model.openSearch,
-                    content: Group {
-                        if !model.isUtilityTabSelected { addressEntry }
-                    }
-                )
-                .environment(\.colorScheme, searchScheme)
-                .environment(\.aerToolbarInteraction, toolbarInteraction)
-                .animation(searchFieldAnimation, value: showsField)
-                .transaction(value: showsField) { transaction in
-                    if !movesSearchField {
-                        // Return starts loading and collapses the field in the same update.
-                        transaction.animation = nil
-                        transaction.disablesAnimations = true
-                    }
-                }
-                .opacity(model.isUtilityTabSelected ? 0 : 1)
-                .allowsHitTesting(!model.isUtilityTabSelected)
-                .accessibilityHidden(model.isUtilityTabSelected)
-                #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
-                .modifier(TabOverviewToolbarArrival(progress: showsField ? 0 : overviewToolbarProgress))
-                #endif
-                .zIndex(2)
+                browserAddress(in: geometry.size, width: panelSpan, contentShift: contentShift)
                 statusMessages
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(18)
                     .zIndex(3)
-                if centersHomeField && appearance.showHomeSettingsButton {
+                if centersHomeField && !appearance.showHomeLogo && appearance.showHomeSettingsButton {
                     homeSettingsButton
                         .padding(.top, 12)
                         .padding(.trailing, 18)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+                sidebarMusicPanel(width: panelSpan)
+                if sidebarPocketEnabled {
+                    SidebarPocketPanel(pocket: model.islandPocket, open: $sidebarPocketOpen,
+                                       palette: sidebarPalette, sideWidth: panelSpan + floatingInset,
+                                       onRight: appearance.tabsOnRight, size: geometry.size)
+                        .environment(\.musicPlacement, musicPlacement(in: geometry.size, contentShift: contentShift))
+                        .environment(\.colorScheme, sidebarScheme)
+                        .zIndex(11)
+                }
+                if let session = pocketEditor {
+                    PocketImageEditor(session: session, pocket: model.islandPocket, palette: palette) {
+                        pocketEditor = nil
+                    }
+                    .zIndex(14)
+                    .transition(.identity)
+                }
+                #endif
                 SplitPlacementOverlay(preview: tabDrag.splitPreview)
                     .zIndex(8)
-                TabDragPreviewLayer(state: tabDrag, model: model, palette: palette)
+                TabDragPreviewLayer(state: tabDrag, model: model, palette: chromePalette)
+                    .environment(\.colorScheme, chromeScheme)
                     .zIndex(9)
+                #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+                BackHistoryPreviewLayer(state: backHistory, palette: palette)
+                    .zIndex(10)
+                #endif
                 #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
                 if showsTabOverview {
                     TabOverviewSurface(items: overviewItems, focusedID: overviewFocusedID,
@@ -551,7 +867,25 @@ struct BrowserRootView: View {
                 #endif
             }
             .animation(layoutAnimation, value: appearance.tabLayout)
+            .animation(toolbarInteraction.animates ? layoutAnimation : nil, value: appearance.iconsOnRight)
+            // Resize the live page and move the search, logo and controls on the same curve.
+            .animation(sidebarMotion, value: floatingSidebar)
             .coordinateSpace(name: "aer-tabs")
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+            .onChange(of: sidebarPocketEnabled) { _, enabled in if !enabled { sidebarPocketOpen = false } }
+            .onChange(of: islandPreferences.hover) { _, enabled in if !enabled { sidebarPlayer.close() } }
+            .onChange(of: sidebarPlayer.open) { _, open in if open { sidebarPocketOpen = false } }
+            .onChange(of: sidebarPocketOpen) { _, open in if open { sidebarPlayer.close() } }
+            .onChange(of: sidebarHidden) { _, hidden in
+                if hidden { sidebarPocketOpen = false; sidebarPlayer.close() }
+            }
+            .onChange(of: model.activeID) { _, _ in sidebarPocketOpen = false; sidebarPlayer.close() }
+            .onChange(of: model.searchExpanded) { _, active in if active { sidebarPocketOpen = false } }
+            .onPreferenceChange(MusicPanelBounds.self) { bounds in
+                tabDrag.coveredArea = bounds
+                tabHover.coveredArea = bounds
+            }
+            #endif
             #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
             .onAppear {
                 overviewLastContentSize = contentBounds.size
@@ -594,19 +928,42 @@ struct BrowserRootView: View {
             }
             #endif
             .coordinateSpace(name: "aer-toolbar-address")
-            .onPreferenceChange(ToolbarAddressSlotKey.self) { toolbarAddressSlot = $0 }
+            .onPreferenceChange(ToolbarAddressSlotKey.self, perform: recordToolbarSlot)
             .onChange(of: canDockToolbar) { _, eligible in
                 if !eligible { toolbarSettledDocking = nil; toolbarCompositorRunning = false }
             }
             .onPreferenceChange(PaneDragFramesKey.self) { tabDrag.setPaneHandles($0) }
             .onChange(of: model.activeTabID) { _, _ in tabDrag.validateLanding(in: model) }
+            .onChange(of: appearance.iconsOnRight) { _, _ in
+                tabDrag.cancel()
+                tabHover.cancel()
+            }
+            .onChange(of: model.searchExpanded) { _, expanded in
+                if expanded && floatingSidebar { sidebarReveal.close() }
+            }
+            .onChange(of: floatingSidebar) { _, _ in sidebarReveal.close() }
+            .onChange(of: floatingSidebar && compactHomeSearch && addressFocused, initial: true) { _, focused in
+                if focused && !sidebarReveal.visible { sidebarReveal.toggle() }
+            }
             .onChange(of: appearance.tabLayout) { _, _ in
+                if !compactHomeSearch { sidebarReveal.close() }
                 sidebarWidthDraft = nil
                 tabDrag.cancel()
                 tabHover.cancel()
             }
-            .background { TabDragWindowBridge(state: tabDrag, model: model, contentBounds: model.isUtilityTabSelected ? .zero : contentBounds) }
+            .background {
+                TabDragWindowBridge(state: tabDrag, model: model,
+                                    contentBounds: model.isUtilityTabSelected ? .zero : contentBounds,
+                                    commandMenuPresented: commandMenu != nil)
+            }
             .background { TabHoverWindowBridge(state: tabHover) }
+            .background {
+                if floatingSidebar {
+                    SidebarEdgeObserver(reveal: sidebarReveal, style: appearance.sidebar, width: panelSpan + floatingInset,
+                                        onRight: appearance.tabsOnRight, blocked: sidebarInteractionBusy,
+                                        headerHeight: headerHeight)
+                }
+            }
             .overlay(alignment: .top) {
                 if customizesNewTab && !showsTabOverview && !model.tabsPresented &&
                     !model.welcomePresented && !model.preparingWelcome {
@@ -615,6 +972,7 @@ struct BrowserRootView: View {
                         Color.clear
                         if garlandEnabled {
                             WinterGarland(animated: motion)
+                                .disabled(panelPresented || commandMenu != nil)
                                 .transition(.offset(y: -86))
                         }
                     }
@@ -629,15 +987,17 @@ struct BrowserRootView: View {
             }
             .overlayPreferenceValue(SnowEdges.self) { anchors in
                 if !model.isPrivate && !showsTabOverview && !model.tabsPresented &&
-                    !model.welcomePresented && (customizesNewTab || headerHeight > 0) {
+                    !model.welcomePresented && customizesNewTab {
                     GeometryReader { proxy in
                         let w = searchWidth(in: geometry.size)
                         let search = CGRect(x: (geometry.size.width - w) / 2 + contentShift + 21,
-                                            y: searchCenterY(in: geometry.size) - 32, width: w - 42, height: 64)
-                        let edges = WinterSnow.surfaces(anchors, in: proxy, search: customizesNewTab ? search : nil)
-                        WinterSnow(edges: edges, enabled: snowEnabled,
+                                            y: searchCenterY(in: geometry.size) - SearchMotion.homeHeight / 2,
+                                            width: w - 42, height: SearchMotion.homeHeight)
+                        let edges = WinterSnow.surfaces(anchors, in: proxy, search: compactHomeSearch ? nil : search)
+                        WinterSnow(edges: coversHomeSearch ? edges.filter { $0.key != "search" } : edges, enabled: snowEnabled,
                                    animated: appearance.interfaceAnimations && !reduceMotion)
-                            .frame(width: proxy.size.width, height: customizesNewTab ? proxy.size.height : headerHeight)
+                            .disabled(panelPresented || commandMenu != nil)
+                            .frame(width: proxy.size.width, height: proxy.size.height)
                             .clipped()
                     }
                     .allowsHitTesting(false)
@@ -651,7 +1011,8 @@ struct BrowserRootView: View {
                                       fillStyle: .init(glassStrength: glassStrength,
                                                        animates: appearance.interfaceAnimations && !reduceMotion,
                                                        requiresConfirmation: appearance.passwordOptions.requireFillConfirmation))
-                        .padding(.top, headerHeight + 10).padding(.trailing, 18 + panelWidth)
+                        .padding(.top, headerHeight + 10)
+                        .padding(.trailing, rightTabWidth + min(panelWidth + 18, max(0, room - 390)))
                 }
             }
             .overlayPreferenceValue(TabsPopupAnchorKey.self) { iconAnchor in
@@ -672,6 +1033,11 @@ struct BrowserRootView: View {
                     }
                 }
                 .allowsHitTesting(false)
+            }
+            .allowsHitTesting(commandMenu == nil && !panelPresented)
+            .accessibilityHidden(commandMenu != nil || panelPresented)
+            .overlayPreferenceValue(ActionPanelAnchorKey.self) { anchor in
+                actionPanelLayer(anchor: anchor, page: contentBounds)
             }
             .opacity(model.welcomePresented || model.preparingWelcome ? 0 : 1)
             .allowsHitTesting(!model.welcomePresented && !model.preparingWelcome)
@@ -694,11 +1060,8 @@ struct BrowserRootView: View {
                 } else if model.preparingWelcome { palette.canvas }
             }
         }
-        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
-        .task(id: edgeRequest) { await sampleToolbarEdge() }
-        #endif
         .dismissSearchOnOutsideClick(when: !model.isUtilityTabSelected && model.panel == nil &&
-                                    !model.welcomePresented && !model.preparingWelcome && !model.setupGuidePresented &&
+                                    !model.welcomePresented && !model.preparingWelcome &&
                                     !model.tabsPinned && (model.searchExpanded || (model.isNewPage && addressFocused))) { window in
             dismissSearch()
             if model.isNewPage && addressFocused { window.makeFirstResponder(nil) }
@@ -730,7 +1093,7 @@ struct BrowserRootView: View {
             .accessibilityLabel(AerL10n.string("Site information"))
             .accessibilityIdentifier("aer-site-information")
             .popover(isPresented: siteInformationPresented(at: .address), arrowEdge: .bottom) {
-                siteInformationCard(for: url, origin: origin, palette: palette)
+                siteInformationCard(for: url, origin: origin)
             }
             .onDisappear {
                 if siteInformationLocation == .address { siteInformationLocation = nil }
@@ -739,32 +1102,17 @@ struct BrowserRootView: View {
     }
 
     var body: some View {
-        browserWithObservers.sheet(isPresented: browserPanelPresented, onDismiss: {
-            fieldSessionToken += 1
-            if !showsField && !model.welcomePresented { returnFocusToPage() }
-        }) {
-            Group {
-                if model.panel == .createSpace { spaceCreator }
-                else { BrowserPanelView(model: model, palette: palette) }
+        browserWithObservers
+        .alert(AerL10n.string("Put the remaining tabs to sleep?"),
+               isPresented: Binding(get: { model.sleepConfirmation != nil },
+                                    set: { if !$0 { model.sleepConfirmation = nil } }),
+               presenting: model.sleepConfirmation) { pending in
+            Button(AerL10n.string("Keep awake"), role: .cancel) {}
+            Button(AerL10n.string("Put to sleep"), role: .destructive) {
+                Task { await model.sleepInactivePages(manually: true, confirming: pending) }
             }
-            .preferredColorScheme(preferredScheme)
-            .environment(\.locale, Locale(identifier: model.preferences.language == "ru" ? "ru_RU" : "en_US"))
-        }
-        .sheet(isPresented: Binding(get: { model.setupGuidePresented }, set: { if !$0 { model.dismissSetupGuide() } }),
-               onDismiss: {
-                   if openSettingsAfterGuide {
-                       openSettingsAfterGuide = false
-                       model.openSettings()
-                   }
-               }) {
-            SetupGuideView(
-                openSettings: {
-                    openSettingsAfterGuide = true
-                    model.dismissSetupGuide()
-                },
-                dismiss: model.dismissSetupGuide
-            )
-            .preferredColorScheme(preferredScheme)
+        } message: { pending in
+            Text(AerL10n.format("Background tabs at risk · %d. Unsaved changes, playback positions and temporary sign-ins may be lost. Calls and downloads may stop.", pending.count))
         }
         .alert(siteDataAlert?.title ?? "", isPresented: siteDataAlertPresented,
                presenting: siteDataAlert) { alert in
@@ -789,9 +1137,82 @@ struct BrowserRootView: View {
         }
     }
 
-    private var browserPanelPresented: Binding<Bool> {
-        Binding(get: { model.panel != nil && model.panel != .downloads && model.panel != .settings },
-                set: { if !$0 && model.panel != .downloads { model.panel = nil } })
+    @ViewBuilder
+    private func actionPanel(_ panel: BrowserPanel, available: CGSize) -> some View {
+        switch panel {
+        case .history:
+            HistoryPanel(model: model, palette: palette)
+                .frame(width: min(410, available.width), height: min(460, available.height))
+        case .createSpace:
+            spaceCreator
+        case .downloads:
+            DownloadsView(manager: model.downloads, palette: palette, interfaceAnimations: appearance.interfaceAnimations, dismiss: { model.panel = nil })
+                .frame(width: min(360, available.width))
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
+        case .savedTabSets:
+            SavedTabSetsSheet(model: model, dismiss: { model.panel = nil })
+        #endif
+        case .settings:
+            EmptyView()
+        }
+    }
+
+    private func actionPanelLayer(anchor: Anchor<CGRect>?, page: CGRect) -> some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let controls = anchor.map { proxy[$0] } ?? CGRect(x: size.width - 48, y: 10, width: 36, height: 36)
+            let above = controls.midY > size.height / 2
+            let left = controls.midX < size.width / 2
+            let gap = max(12, above ? size.height - controls.minY + 10 : controls.maxY + 10)
+            let followsPage = showsTabStrip && appearance.tabLayout.isVertical &&
+                (model.panel == .history || model.panel == .downloads)
+            let bounds = followsPage ? page : CGRect(origin: .zero, size: size)
+            let available = CGSize(width: max(0, bounds.width - 24), height: max(0, bounds.height - 24))
+            let animates = toolbarInteraction.animates
+            ZStack {
+                if let panel = model.panel, panel != .settings {
+                    // The invisible dismissal target must leave immediately,
+                    // even while the panel itself is still fading out.
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { model.panel = nil }
+                        .transition(.identity)
+                        .accessibilityHidden(true)
+                    actionPanel(panel, available: available)
+                        .modifier(FloatingSurface(palette: palette, glass: glass))
+                        // Blank areas belong to the panel too, never the outside dismissal target.
+                        .background { Color.clear.contentShape(Rectangle()).onTapGesture {} }
+                        .contentShape(Rectangle())
+                        .inspectTabsLayout("action-panel-\(panel.rawValue)")
+                        // Limit the proposal without stretching the glass or its hit target.
+                        .frame(maxHeight: panel == .downloads ? available.height : nil)
+                        .environment(\.locale, Locale(identifier: model.preferences.language == "ru" ? "ru_RU" : "en_US"))
+                        .id(panel)
+                        .offset(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
+                        .transition(animates ? .asymmetric(
+                            insertion: .scale(scale: 0.95).combined(with: .offset(y: 14)).combined(with: .opacity),
+                            removal: .opacity.animation(.easeOut(duration: 0.12))) : .identity)
+                } else if let menu = commandMenu {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { commandMenu = nil }
+                        .accessibilityHidden(true)
+                    ToolbarCommandPanel(menu: menu, palette: palette, animates: animates,
+                                        dismiss: { commandMenu = nil })
+                        .modifier(FloatingSurface(palette: palette, glass: glass))
+                        .inspectTabsLayout("toolbar-command-panel")
+                        .transition(animates ? .scale(scale: 0.88, anchor: UnitPoint(x: left ? 0.12 : 0.88, y: above ? 1 : 0))
+                            .combined(with: .opacity) : .identity)
+                        .padding(above ? .bottom : .top, gap)
+                        .padding(left ? .leading : .trailing, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: Alignment(horizontal: left ? .leading : .trailing, vertical: above ? .bottom : .top))
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .animation(animates ? .spring(duration: 0.32, bounce: 0.08) : nil, value: model.panel)
+            .animation(animates ? .spring(duration: 0.24, bounce: 0.09) : nil, value: commandMenu != nil)
+            .onChange(of: model.panel) { _, _ in commandMenu = nil }
+            .onChange(of: model.activeID) { _, _ in commandMenu = nil }
+        }
     }
 
     private var siteDataAlertPresented: Binding<Bool> {
@@ -800,6 +1221,11 @@ struct BrowserRootView: View {
 
     private var browserWithHomeInk: some View {
         browserCanvas
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+            .onReceive(model.musicPlayback.$track.map { $0 != nil }.removeDuplicates()) { playing in
+                if hasPlayerTrack != playing { hasPlayerTrack = playing }
+            }
+            #endif
             .onReceive(model.homeColorPreview.$draft) { updateDraftHomeInk($0) }
             .onChange(of: model.isUtilityTabSelected || !showsCustomHomeColors) { _, _ in
                 updateDraftHomeInk(model.homeColorPreview.draft)
@@ -837,8 +1263,20 @@ struct BrowserRootView: View {
 
     private var browserWithObservers: some View {
         browserWithOverviewObservers
+        .allowsHitTesting(model.linkPeekURL == nil)
+        .accessibilityHidden(model.linkPeekURL != nil)
+        .overlayPreferenceValue(PeekPocketAnchor.self) { pocket in
+            PeekOverlay(model: model, palette: palette, glass: glass,
+                        animated: toolbarInteraction.animates, pocket: pocket)
+        }
+        .onChange(of: model.panel != nil || model.isUtilityTabSelected || model.searchExpanded ||
+                      model.tabsPresented || showsTabOverview || commandMenu != nil) { _, covered in
+            if covered && model.linkPeekURL != nil { model.linkPeekURL = nil }
+        }
+        .animation(toolbarInteraction.animates ? AerGlass.transition : nil, value: glass.frosted)
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
+        .animation(toolbarInteraction.animates ? ColorScheme.themeTransition : nil, value: preferredScheme ?? systemScheme)
         .preferredColorScheme(preferredScheme)
         .frame(minWidth: 700, minHeight: 500)
         .environment(\.locale, Locale(identifier: model.preferences.language == "ru" ? "ru_RU" : "en_US"))
@@ -850,20 +1288,24 @@ struct BrowserRootView: View {
             powerLimitsMotion = Self.systemLimitsMotion
         }
         .onAppear {
-            model.updateWebAppearance(effectiveDark: (preferredScheme ?? systemScheme) == .dark)
+            model.syncWebAppearance(effectiveDark: (preferredScheme ?? systemScheme) == .dark)
             tabHover.setSuppressed(suppressesTabHover)
         }
         .onChange(of: suppressesTabHover) { _, suppressed in tabHover.setSuppressed(suppressed) }
         .onDisappear { tabHover.cancel() }
         .onChange(of: preferredScheme ?? systemScheme) { _, scheme in
-            model.updateWebAppearance(effectiveDark: scheme == .dark)
+            model.syncWebAppearance(effectiveDark: scheme == .dark)
         }
         .onChange(of: model.previewShortcutRequest) { _, id in
             if let id { switchPreviewSpace(id); model.previewShortcutRequest = nil }
         }
         .onChange(of: model.searchText) { _, _ in selectedResult = nil }
         .onChange(of: model.activeID) { _, _ in
+            if floatingSidebar && !compactHomeSearch && tabDrag.draggingID == nil { sidebarReveal.close() }
             siteInformationLocation = nil
+            #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+            backHistory.cancel()
+            #endif
             tabDrag.selectionChanged(in: model)
             tabHover.cancel()
             selectedResult = nil
@@ -897,8 +1339,12 @@ struct BrowserRootView: View {
         }
         .onChange(of: model.panel) { _, panel in
             if panel != nil {
+                if model.searchExpanded { model.dismissSearch() }
                 model.dismissTabs(restoreSearch: false)
                 model.dismissPageFind()
+            } else {
+                fieldSessionToken += 1
+                if !showsField && !model.welcomePresented { returnFocusToPage() }
             }
         }
         .onChange(of: model.welcomePresented) { _, presented in
@@ -915,9 +1361,8 @@ struct BrowserRootView: View {
     private func beginSpaceEditing(_ space: BrowserSpace? = nil) {
         editingSpaceID = space?.id
         newSpaceName = space?.name ?? ""
-        newSpaceSymbol = (space?.symbol.isEmpty == false ? space?.symbol : nil) ?? "square.stack.3d.up.fill"
+        newSpaceSymbol = space?.symbol ?? SpaceMarkers.stack.symbol
         newSpaceColor = space?.color ?? 0
-        useSpaceColor = space?.symbol.isEmpty ?? false
     }
 
     private func cancelSpaceEditing() {
@@ -927,11 +1372,10 @@ struct BrowserRootView: View {
 
     private func saveSpaceEditing() {
         guard canSaveSpace else { return }
-        let symbol = useSpaceColor ? "" : newSpaceSymbol
         if let id = editingSpaceID {
-            model.updateSpace(id, name: trimmedSpaceName, symbol: symbol, color: newSpaceColor)
+            model.updateSpace(id, name: trimmedSpaceName, symbol: newSpaceSymbol, color: newSpaceColor)
         } else {
-            model.previewCreateSpace(name: trimmedSpaceName, symbol: symbol, color: newSpaceColor)
+            model.previewCreateSpace(name: trimmedSpaceName, symbol: newSpaceSymbol, color: newSpaceColor)
         }
         dismissSpaceEditor()
     }
@@ -945,20 +1389,31 @@ struct BrowserRootView: View {
     }
 
     private var spaceCreator: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(AerL10n.string("New Space")).font(.system(size: 20, weight: .medium))
+        VStack(alignment: .leading, spacing: 15) {
+            Text(AerL10n.string("New Space")).font(.system(size: 15, weight: .semibold))
             inlineSpaceEditor
-            HStack {
+            HStack(spacing: 6) {
                 Spacer()
-                Button(AerL10n.string("Cancel"), action: dismissSpaceEditor)
-                    .keyboardShortcut(.cancelAction)
-                Button(AerL10n.string("Create"), action: saveSpaceEditing)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSaveSpace)
+                Button(action: dismissSpaceEditor) {
+                    Text(AerL10n.string("Cancel")).padding(.horizontal, 12).frame(height: 30)
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(action: saveSpaceEditing) {
+                    Label(AerL10n.string("Create"), systemImage: "plus")
+                        .padding(.horizontal, 13).frame(height: 30)
+                        .foregroundStyle(palette.canvas)
+                        .background(palette.ink, in: Capsule())
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSaveSpace)
+                .animation(AerControlMotion.feedback(reduceMotion: !toolbarInteraction.animates), value: canSaveSpace)
             }
+            .font(.system(size: 12, weight: .medium))
+            .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 15))
         }
-        .padding(24)
-        .frame(width: 360)
+        .foregroundStyle(palette.ink)
+        .padding(18)
+        .frame(width: 340)
         .onAppear { beginSpaceEditing() }
         .onDisappear { cancelSpaceEditing() }
     }
@@ -966,69 +1421,59 @@ struct BrowserRootView: View {
     private var inlineSpaceEditor: some View {
         HStack(spacing: 6) {
             Button { showingSpaceAppearance.toggle() } label: {
-                Group {
-                    if useSpaceColor { Circle().fill(spaceColors[newSpaceColor]).frame(width: 15, height: 15) }
-                    else { Image(systemName: newSpaceSymbol).frame(width: 15, height: 15) }
-                }
+                SpaceMark(symbol: newSpaceSymbol, color: newSpaceColor, size: 16)
                 .frame(width: 28, height: 28).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AerControlButtonStyle(palette: palette, cornerRadius: 10))
             .accessibilityLabel(AerL10n.string("Appearance"))
             .popover(isPresented: $showingSpaceAppearance, arrowEdge: .trailing) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(AerL10n.string("Icon")).font(.caption).foregroundStyle(.secondary)
-                    HStack(spacing: 2) {
-                        ForEach(spaceSymbols, id: \.self) { symbol in
-                            Button {
-                                newSpaceSymbol = symbol; useSpaceColor = false; showingSpaceAppearance = false
-                            } label: {
-                                Image(systemName: symbol).frame(width: 28, height: 28).contentShape(Rectangle())
-                                    .background(!useSpaceColor && newSpaceSymbol == symbol ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                            }.buttonStyle(SpaceChoiceButtonStyle()).help(symbol)
-                        }
-                    }
-                    Text(AerL10n.string("Color")).font(.caption).foregroundStyle(.secondary)
-                    HStack(spacing: 2) {
-                        ForEach(spaceColors.indices, id: \.self) { index in
-                            Button {
-                                newSpaceColor = index; useSpaceColor = true; showingSpaceAppearance = false
-                            } label: {
-                                Circle().fill(spaceColors[index]).frame(width: 17, height: 17)
-                                    .overlay { if useSpaceColor && newSpaceColor == index { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white) } }
-                                    .frame(width: 28, height: 28).contentShape(Rectangle())
-                            }.buttonStyle(SpaceChoiceButtonStyle()).accessibilityLabel(AerL10n.format("Color %d", index + 1))
-                        }
-                    }
-                }.padding(12)
+                VStack(spacing: 12) {
+                    SpaceIconPicker(symbol: $newSpaceSymbol, color: $newSpaceColor,
+                                    interfaceAnimations: appearance.interfaceAnimations)
+                    Button(AerL10n.string("Done")) { showingSpaceAppearance = false }
+                        .keyboardShortcut(.defaultAction)
+                }
+                .frame(width: 264)
+                .padding(14)
             }
-            SpaceNameField(text: $newSpaceName, placeholder: AerL10n.string("Name"), submit: saveSpaceEditing, cancel: dismissSpaceEditor)
-                .padding(.horizontal, 8).frame(height: 28)
-                .background(palette.shade, in: RoundedRectangle(cornerRadius: 6))
+            SpaceNameField(text: $newSpaceName, label: AerL10n.string("Name"), submit: saveSpaceEditing, cancel: dismissSpaceEditor)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(palette.ink.opacity(0.075), in: Capsule())
         }
         .onExitCommand(perform: dismissSpaceEditor)
     }
 
     private var pageSurface: some View {
-        Group {
+        // Keep the native layer mounted so the outgoing site can blend
+        // into the artwork without keeping an inactive WebKit view attached.
+        ZStack {
             if model.isNewPage {
-                Color.clear
-            } else {
-                SplitWebContent(model: model, palette: palette)
-                    .environment(\.aerLiftedPaneID, tabDrag.isPaneDrag ? tabDrag.draggingID : nil)
-                    .transaction { $0.animation = nil }
-                    .blur(radius: movesSearchField && !usesGlass && model.searchExpanded ? 3 : 0, opaque: true)
-                    .animation(searchFieldAnimation, value: model.searchExpanded)
+                Group {
+                    if model.isPrivate || model.isUtilityTabSelected { palette.canvas }
+                    else if fullWindowPhoto { Color.clear }
+                    else { homeArtwork }
+                }
+                .inspectTabsLayout("home-card")
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
+            SplitWebContent(model: model, palette: palette, topGlass: topGlass)
+                .inspectTabsLayout("web-viewport")
+                .environment(\.aerLiftedPaneID, tabDrag.isPaneDrag ? tabDrag.draggingID : nil)
+                .transaction { $0.animation = nil }
+                .blur(radius: !model.isNewPage && movesSearchField && !usesGlass && model.searchExpanded ? 3 : 0, opaque: false)
+                .animation(searchFieldAnimation, value: model.searchExpanded)
+                .allowsHitTesting(!model.isNewPage)
+                .accessibilityHidden(model.isNewPage)
         }
-        .clipShape(RoundedRectangle(cornerRadius: pageCardInset > 0 ? 14 : 0, style: .continuous))
-        .overlay {
-            if pageCardInset > 0 {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder((sidebarScheme == .dark ? Color.white : .black).opacity(0.10))
-                    .allowsHitTesting(false)
-            }
-        }
-        .padding(pageCardInset)
+        .animation(reduceMotion || !appearance.interfaceAnimations || model.isUtilityTabSelected
+                   ? nil : .timingCurve(0.34, 0.04, 0.36, 1, duration: PageReveal.switchDuration),
+                   value: model.isNewPage)
+        .padding(.top, topGlass.extensionHeight)
+        .modifier(PageCardFrame(insets: pageInsets, dark: sidebarScheme == .dark, showsBorder: !fullWindowPhoto))
+        .padding(.top, -topGlass.extensionHeight)
+        // In the top layout the wallpaper extends behind the tab row.
+        .padding(.top, model.isNewPage && pageCardInset == 0 ? -headerHeight : 0)
+        .animation(layoutAnimation, value: appearance.tabLayout)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .opacity(model.isUtilityTabSelected ? 0 : 1)
         .allowsHitTesting(!model.isUtilityTabSelected)
@@ -1053,7 +1498,7 @@ struct BrowserRootView: View {
                 settings
                     .inspectTabsLayout("settings-page")
             } else if model.isDownloadsTabSelected {
-                DownloadsView(manager: model.downloads, palette: palette, expanded: true)
+                DownloadsView(manager: model.downloads, palette: palette, expanded: true, interfaceAnimations: appearance.interfaceAnimations)
                     .frame(maxWidth: 720)
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1063,42 +1508,143 @@ struct BrowserRootView: View {
         }
     }
 
+    private var sidebarRevealButton: some View {
+        let label = AerL10n.string(sidebarHidden ? "Show sidebar" : "Hide sidebar")
+        return Button { sidebarReveal.toggle() } label: {
+            Image(systemName: appearance.tabsOnRight ? "sidebar.right" : "sidebar.left")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(chromePalette.ink)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AerControlButtonStyle(palette: chromePalette, cornerRadius: 9))
+        .keyboardShortcut("s", modifiers: [.command, .option])
+        .accessibilityLabel(label)
+        .help(label + " · ⌥⌘S")
+        .inspectTabsLayout("sidebar-reveal")
+    }
+
+    private func sidebarContents(width: CGFloat, palette sidePalette: AerPalette) -> some View {
+        ToolbarSidebarReflow(progress: docksToolbar ? 1 : 0) {
+            // The same mounted scroll view gets the remaining space.
+            // The control anchors themselves sit at the fixed edges.
+            TabStrip(model: model, palette: sidePalette, dragState: tabDrag, hoverState: tabHover,
+                     layout: appearance.tabLayout, sidebarWidth: width, strongInk: sidebarPhotoGlass || sidebarWallpaperGlass > 0,
+                     onPhoto: sidebarPhotoGlass)
+                .opacity(spaceTabsVisible ? 1 : 0)
+                .offset(y: spaceTabsVisible ? 0 : spaceDirection * 12)
+            VStack(spacing: 4) {
+                if showsNavigation && !sidebarHasTitle { toolbarNavigationSlot(mounted: docksToolbar) }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, showsNavigation && !sidebarHasTitle ? 11 : 0)
+
+            VStack(spacing: 4) {
+                if docksToolbar {
+                    if let updateControl {
+                        ToolbarUpdateButton(control: updateControl, palette: sidePalette, reduceMotion: reduceMotion, inSidebar: true)
+                    }
+                    toolbarAccessories(sidePalette)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .animation(toolbarInteraction.animates ? ToolbarDockMotion.reflow(entering: docksToolbar) : nil,
+                   value: docksToolbar)
+    }
+
     private func sideTabs(width: CGFloat, maximumWidth: CGFloat, onRight: Bool) -> some View {
         let scheme = sidebarScheme
         let sidePalette = AerPalette(scheme, isPrivate: model.isPrivate, neutral: true)
+        // Extend only the paint under the title bar, keeping controls and resize targets below it.
+        let backdropInset = model.isNewPage && canDockToolbar && !floatingSidebar && !showsBookmarksBar ? headerHeight : 0
         let innerEdge: Alignment = onRight ? .leading : .trailing
         return ZStack(alignment: innerEdge) {
             if width > 0 {
-                ToolbarSidebarReflow(progress: docksToolbar ? 1 : 0) {
-                    // The same mounted scroll view gets the remaining space.
-                    // The control anchors themselves sit at the fixed edges.
-                    TabStrip(model: model, palette: sidePalette, dragState: tabDrag, hoverState: tabHover,
-                             layout: appearance.tabLayout, sidebarWidth: width, strongSidebarInk: sidebarPhotoGlass || sidebarWallpaperGlass > 0,
-                             photoSidebar: sidebarPhotoGlass)
-                    VStack(spacing: 4) {
-                        if showsNavigation { toolbarNavigationSlot(mounted: docksToolbar) }
-                        if showsSpacesButton { toolbarSpacesSlot(mounted: docksToolbar) }
+                VStack(spacing: 0) {
+                    sidebarContents(width: width, palette: sidePalette)
+                    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+                    if sidebarPocketEnabled {
+                        SidebarPocketButton(pocket: model.islandPocket, open: $sidebarPocketOpen,
+                                            palette: sidePalette, animated: toolbarInteraction.animates && islandPreferences.motion) {
+                            if sidebarHidden { sidebarReveal.revealPocket() }
+                        }
+                        .anchorPreference(key: PeekPocketAnchor.self, value: .bounds) { $0 }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, showsNavigation || showsSpacesButton ? 11 : 0)
-
-                    VStack(spacing: 0) {
-                        if showsToolbarActions { toolbarActionsSlot(controlWidth: 28, mounted: docksToolbar) }
+                    if docksPlayer && showsPlayer {
+                        SidebarMusicIsland(playback: model.musicPlayback, palette: sidePalette, glass: glass,
+                                           motion: toolbarInteraction.animates, reveal: sidebarPlayer)
+                            .frame(height: 44)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, showsToolbarActions ? 11 : 0)
+                    #endif
+                    if docksToolbar && (showsSpacesButton || showsToolbarActions) {
+                        HStack(spacing: 2) {
+                            if showsSpacesButton { toolbarSpacesSlot(mounted: true) }
+                            if showsToolbarActions {
+                                toolbarActionsSlot(controlWidth: sidebarActionWidth(width), mounted: true)
+                                    .layoutPriority(1)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 11)
+                    }
                 }
-                .animation(toolbarInteraction.animates ? ToolbarDockMotion.reflow(entering: docksToolbar) : nil,
-                           value: appearance.moveToolbarButtonsWithTabs)
+                #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+                .animation(islandPreferences.motion ? controlVisibilityAnimation : nil, value: docksPlayer && showsPlayer)
+                #endif
+                .padding(.top, reservesSidebarAddress ? sidebarAddressTop(width) + sidebarAddressHeight : sidebarTitleHeight(width))
+                .overlay(alignment: .top) {
+                    if sidebarHasTitle && showsNavigation {
+                        toolbarNavigationSlot(mounted: true)
+                            .frame(maxWidth: .infinity, alignment: stacksNavigation(width) ? .center : (onRight ? .leading : .trailing))
+                            .padding(.horizontal, 12)
+                            .padding(.top, stacksNavigation(width) ? 36 : 0)
+                    }
+                }
+                .padding(.top, backdropInset)
                 .background {
-                    SidebarCardSurface(palette: sidePalette, dark: scheme == .dark,
-                                       wallpaperGlass: sidebarWallpaperGlass, reduceTransparency: reduceTransparency,
-                                       photoGlass: sidebarPhotoGlass,
-                                       liquidPhotoGlass: appearance.homePhotoSidebarLiquidGlass)
+                    if appearance.tabLayout.hasResizableSidebar {
+                        Group {
+                            if floatingSidebar {
+                                SidebarWindowMaterial(style: appearance.sidebar, palette: sidePalette, overlay: true,
+                                                      onWallpaper: model.isNewPage && !model.isPrivate && !model.isUtilityTabSelected)
+                                    .overlay { siteGlassTint }
+                            } else if sidebarPhotoGlass {
+                                ZStack {
+                                    if appearance.homePhotoSidebarLiquidGlass {
+                                        if #available(macOS 26, *) {
+                                            Color.clear.glassEffect(.regular, in: Rectangle())
+                                                .environment(\.appearsActive, true)
+                                                .modifier(GlassHighlight(shape: Rectangle(), strength: scheme == .dark ? 0.02 : 0.065))
+                                                .inspectTabsLayout("photo-sidebar-liquid-glass")
+                                        } else {
+                                            Rectangle().fill(.regularMaterial).inspectTabsLayout("photo-sidebar-liquid-glass")
+                                        }
+                                    }
+                                    sidePalette.canvas.opacity(photoRailTint)
+                                }
+                            } else if model.isNewPage && (showsCustomHomeImage || showsCustomHomeColors) {
+                                sidePalette.canvas.opacity(reduceTransparency ? 1 : 0.22)
+                            } else {
+                                Color.clear
+                            }
+                        }
                         .inspectTabsLayout("tab-sidebar-card")
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
                         .allowsHitTesting(false)
+                    } else {
+                        SidebarCardSurface(palette: sidePalette, dark: scheme == .dark,
+                                           wallpaperGlass: sidebarWallpaperGlass, reduceTransparency: reduceTransparency,
+                                           photoGlass: sidebarPhotoGlass,
+                                           liquidPhotoGlass: appearance.homePhotoSidebarLiquidGlass,
+                                           photoTint: photoRailTint)
+                            .overlay { siteGlassTint.clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous)) }
+                            .inspectTabsLayout("tab-sidebar-card")
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 5)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .transition(.offset(x: onRight ? 20 : -20, y: 0).combined(with: .opacity))
             }
@@ -1116,12 +1662,28 @@ struct BrowserRootView: View {
                                        onCommit: saveSidebarWidth)
                     .frame(width: 12)
                     .padding(.vertical, 9)
+                    .padding(.top, backdropInset)
             }
         }
-        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: floatingSidebar ? 18 : 0, style: .continuous))
+        .padding(.top, -backdropInset)
+        .overlay {
+            if floatingSidebar && width > 0 {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.white.opacity(scheme == .dark ? 0.18 : 0.50), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
-        .allowsHitTesting(width > 0)
-        .accessibilityHidden(width == 0)
+        .allowsHitTesting(width > 0 && !sidebarHidden)
+        .accessibilityHidden(width == 0 || sidebarHidden)
+        .shadow(color: floatingSidebar && !sidebarHidden ? .black.opacity(0.18) : .clear, radius: 12)
+        .padding(.vertical, floatingInset)
+        .offset(x: (onRight ? 1 : -1) * (sidebarHidden ? width : -floatingInset))
+        .opacity(sidebarHidden ? 0 : 1)
+        .modifier(SidebarReservation(reservedWidth: floatingSidebar ? 0 : width, onRight: onRight))
+        .animation(sidebarMotion, value: sidebarHidden)
+        .zIndex(floatingSidebar ? 1 : 0)
         .environment(\.colorScheme, scheme)
         .environment(\.aerToolbarInteraction, toolbarInteraction)
     }
@@ -1136,65 +1698,94 @@ struct BrowserRootView: View {
     }
 
     private var header: some View {
-        let revealsTopTabs = showsTopTabs && model.isNewPage && appearance.interfaceAnimations && !reduceMotion
+        let revealsTopTabs = showsTopTabs && model.isNewPage && toolbarInteraction.animates
+        let stripMotion: Animation? = !toolbarInteraction.animates ? nil :
+            (revealsTopTabs ? TabEntranceMotion.animation : .easeInOut(duration: 0.32))
         return VStack(spacing: 0) {
-            if showsToolbar { toolbar }
+            // The sidebar owns its own controls. Retiring header buttons must leave immediately.
+            ZStack {
+                if showsToolbar { toolbar.transition(.identity) }
+            }
+            .modifier(TabRowVisibility(progress: showsToolbar ? 1 : 0, height: toolbarHeight, onWebsite: false))
+            if floatingTitleHeight > 0 {
+                HStack(spacing: 0) {
+                    sidebarRevealButton
+                    Spacer()
+                }
+                .padding(.leading, 80)
+                .frame(height: floatingTitleHeight)
+                .overlay {
+                    if sidebarHidden && !model.isNewPage && !model.isUtilityTabSelected,
+                       let host = SearchSiteLabel.host(for: model.currentPageLink) {
+                        Button(action: model.openSearch) {
+                            Text(verbatim: host).font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(chromePalette.ink)
+                                .lineLimit(1).truncationMode(.middle).padding(.horizontal, 12).frame(height: 26)
+                        }
+                        .buttonStyle(AerControlButtonStyle(palette: chromePalette, cornerRadius: 8))
+                        .padding(.horizontal, 120)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(sidebarMotion, value: sidebarHidden)
+            }
             ZStack(alignment: .bottom) {
                 if showsTopTabs {
                     TabStrip(model: model, palette: chromePalette, dragState: tabDrag, hoverState: tabHover,
-                             translucentBackground: showsCustomHomeSurface, glassStrength: glassStrength)
+                             translucentBackground: showsCustomHomeSurface,
+                             backdrop: TopTabBackdrop(site: !model.isNewPage && !model.isUtilityTabSelected && !model.isPrivate,
+                                                      wallpaper: showsCustomHomeSurface, scheme: chromeScheme),
+                             glass: glass, strongInk: fullWindowPhoto || topGlass.extensionHeight > 0, onPhoto: fullWindowPhoto)
                         .transition(revealsTopTabs ? .asymmetric(insertion: TabEntranceMotion.reveal, removal: .identity) : .opacity)
                         .opacity(spaceTabsVisible ? 1 : 0)
-                        .offset(y: spaceTabsVisible || reduceMotion ? 0 : 4)
+                        .offset(x: spaceTabsVisible ? 0 : spaceDirection * 16)
                 }
             }
-            .animation(revealsTopTabs ? TabEntranceMotion.animation : nil, value: showsTopTabs)
-            .frame(height: topTabHeight, alignment: .bottom)
-            .clipped()
+            .modifier(TabRowVisibility(progress: showsTopTabs ? 1 : 0, height: appearance.tabDensity.stripHeight,
+                                       onWebsite: !model.isNewPage))
+            .animation(layoutAnimation, value: appearance.tabLayout)
+            .animation(stripMotion, value: showsTopTabs)
             .contentShape(Rectangle())
             .allowsHitTesting(showsTopTabs)
             .accessibilityHidden(!showsTopTabs)
             if showsBookmarksBar {
                 BrowserBookmarksBar(model: model, palette: chromePalette, presented: $bookmarksPresented)
+                    .padding(.leading, sidebarOnly ? (floatingSidebar ? 116 : 88) : 0)
                     .inspectTabsLayout("bookmarks-bar")
+                    .transition(.opacity.combined(with: .offset(y: -5)))
             }
         }
         #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
         .modifier(TabOverviewToolbarArrival(progress: overviewToolbarProgress))
         #endif
         .background {
-            if !model.isNewPage {
-                chromePalette.canvas
-                    .overlay {
-                        if let color = siteThemeColor {
-                            Color(nsColor: color).opacity(0.85)
-                        }
+            if fullWindowPhoto && headerHeight > 0 {
+                let tint = chromePalette.canvas.opacity(photoHeader.headerOpacity(transmission: glassStrength))
+                VStack(spacing: 0) {
+                    tint
+                    LinearGradient(colors: [tint, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 32)
+                }
+                .padding(.bottom, -32)
+                .allowsHitTesting(false)
+            } else if !model.isNewPage && !customWindowMaterial && (pageCardInset == 0 || !usesGlass) {
+                if usesTopChrome {
+                    HomeColorPreviewLayer(preview: model.homeColorPreview, stored: model.homePreferences.appearance.homeColors) { _ in
+                        let percent = model.homeColorPreview.transparencyDraft ?? model.homePreferences.wallpaperTransparency
+                        topGlassBackground.opacity(glass.toolbarMaterialOpacity(wallpaperTransparency: percent))
                     }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: siteThemeColor)
-                    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW
-                    // Taper only the final points of the toolbar. The native web viewport remains untouched.
-                    .overlay(alignment: .bottom) {
-                        if let matchingToolbarEdge {
-                            let edge = Color(nsColor: matchingToolbarEdge)
-                            LinearGradient(stops: [
-                                .init(color: edge.opacity(0), location: 0),
-                                .init(color: edge.opacity(0.10), location: 0.20),
-                                .init(color: edge.opacity(0.50), location: 0.52),
-                                .init(color: edge.opacity(0.92), location: 0.83),
-                                .init(color: edge, location: 1)
-                            ], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 6)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                } else {
+                    chromePalette.canvas
+                        .overlay {
+                            if let color = siteThemeColor { Color(nsColor: color).opacity(0.85) }
                         }
-                    }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: matchingToolbarEdge)
-                    #endif
-                    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
-                    // The buttons move; their base stays flush with the page.
-                    .modifier(TabOverviewToolbarArrival(progress: overviewToolbarProgress, lift: 0))
-                    .background(pageCanvas)
-                    #endif
+                        .animation(toolbarInteraction.animates ? .easeInOut(duration: 0.25) : nil, value: siteThemeColor)
+                        .overlay { siteGlassTint }
+                        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
+                        .modifier(TabOverviewToolbarArrival(progress: overviewToolbarProgress, lift: 0))
+                        .background(pageCanvas)
+                        #endif
+                }
             }
         }
         .environment(\.colorScheme, chromeScheme)
@@ -1202,15 +1793,28 @@ struct BrowserRootView: View {
     }
 
     private var toolbar: some View {
-        Group {
-            if usesGlass, #available(macOS 26.0, *) {
-                GlassEffectContainer(spacing: 0) { toolbarControls }
-            } else {
-                toolbarControls
-            }
+        var interaction = toolbarInteraction
+        if fullWindowPhoto { interaction.disabledOpacity = 0.6 }
+        return toolbarControls
+            .frame(height: toolbarHeight)
+            .shadow(color: fullWindowPhoto ? chromePalette.canvas.opacity(0.85) : .clear, radius: 2, y: 1)
+            .environment(\.aerToolbarInteraction, interaction)
+    }
+
+    @ViewBuilder private func toolbarAccessories(_ palette: AerPalette) -> some View {
+        if model.isPrivate { privateBadge }
+        if #available(macOS 15.4, *), !model.isPrivate,
+           let library = model.extensionHost as? ExtensionLibrary {
+            StoreInstallButton(model: model, library: library,
+                               id: StoreSite.extensionID(model.extensionPage?.webView.url),
+                               palette: palette, animates: toolbarInteraction.animates)
         }
-        .frame(height: toolbarHeight)
-        .environment(\.aerToolbarInteraction, toolbarInteraction)
+        if model.canZoomPage && model.hasPageZoomOverride {
+            PageZoomControl(model: model, palette: palette)
+        }
+        if !docksToolbar, let updateControl {
+            ToolbarUpdateButton(control: updateControl, palette: palette, reduceMotion: reduceMotion)
+        }
     }
 
     private var toolbarControls: some View {
@@ -1219,7 +1823,7 @@ struct BrowserRootView: View {
             HStack(spacing: model.isPrivate ? 4 : 6) {
                 if showsNavigation && appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette).anchorPreference(key: SnowEdges.self, value: .bounds) { ["navigation": $0] } }
                 if showsSpacesButton { headerToolbarItem(.spaces, palette: palette) }
-                Spacer(minLength: showsToolbarAddress ? 106 : nil)
+                Spacer(minLength: showsToolbarAddress && !docksAddress ? 106 : nil)
                     .background {
                         GeometryReader { gap in
                             Color.clear.preference(key: ToolbarAddressSlotKey.self,
@@ -1229,39 +1833,17 @@ struct BrowserRootView: View {
                         .accessibilityHidden(true)
                     }
                 if showsNavigation && !appearance.navigationOnLeft { headerToolbarItem(.navigation, palette: palette) }
-                if model.isPrivate { privateBadge }
-                if #available(macOS 15.4, *), !model.isPrivate,
-                   let library = model.extensionHost as? ExtensionLibrary {
-                    StoreInstallButton(model: model, library: library,
-                                       id: StoreSite.extensionID(model.extensionPage?.webView.url),
-                                       palette: palette, animates: toolbarInteraction.animates)
-                }
-                if model.canZoomPage && model.hasPageZoomOverride {
-                    PageZoomControl(model: model, palette: palette)
-                }
-                if let updateControl {
-                    ToolbarUpdateButton(control: updateControl, palette: palette, reduceMotion: reduceMotion)
-                }
+                if !docksToolbar { toolbarAccessories(palette) }
                 if showsToolbarActions { headerToolbarItem(.actions, palette: palette).anchorPreference(key: SnowEdges.self, value: .bounds) { ["actions": $0] } }
             }
-            .padding(.leading, 112)
+            .padding(.leading, floatingSidebar ? 120 : 112)
             .padding(.trailing, 24)
             .frame(maxHeight: .infinity)
         }
     }
 
     @ViewBuilder private func headerToolbarItem(_ item: ToolbarDockItem, palette: AerPalette) -> some View {
-        if canDockToolbar {
-            // Reserve the same gap for a persistent URL in either setting, but
-            // don't mount a second toolbar or any native view in these slots.
-            if !docksToolbar || showsToolbarAddress {
-                switch item {
-                case .navigation: toolbarNavigationSlot(mounted: !docksToolbar)
-                case .spaces: toolbarSpacesSlot(mounted: !docksToolbar)
-                case .actions: toolbarActionsSlot(controlWidth: 32, mounted: !docksToolbar)
-                }
-            }
-        } else {
+        if !docksToolbar {
             switch item {
             case .navigation: navigationButtons(palette)
             case .spaces: spacesToolbar(palette)
@@ -1270,10 +1852,13 @@ struct BrowserRootView: View {
         }
     }
 
+    private var navigationWidth: CGFloat {
+        let count = [HomeChromeItem.back, .forward, .reload].filter(showsHomeItem).count
+        return ToolbarDockSlotsKey.groupWidth(buttonCount: count, controlWidth: 32)
+    }
+
     private func toolbarNavigationSlot(mounted: Bool) -> some View {
-        let count = [HomeChromeItem.back, .forward, .reload].filter(showsConfiguredToolbarItem).count
-        return Color.clear
-            .frame(width: ToolbarDockSlotsKey.capsuleWidth(buttonCount: count, controlWidth: 32), height: 36)
+        Color.clear.frame(width: navigationWidth, height: 36)
             .modifier(ToolbarDockSlot(item: .navigation, mounted: mounted))
     }
 
@@ -1292,15 +1877,24 @@ struct BrowserRootView: View {
         .modifier(ToolbarDockSlot(item: .spaces, mounted: mounted))
     }
 
+    private func sidebarActionWidth(_ width: CGFloat) -> CGFloat {
+        guard showsSpacesButton else { return 28 }
+        // Keep space for the switcher even when all four actions are visible.
+        let count = [showsBookmarksButton, showsDownloadsButton, showsHomeItem(.newTab), showsHomeItem(.menu)].filter { $0 }.count
+        guard count > 0 else { return 28 }
+        let fixed = 24 + 34 + 2 + ToolbarDockSlotsKey.groupWidth(buttonCount: count, controlWidth: 0)
+        return min(28, floor((width - fixed) / CGFloat(count)))
+    }
+
     private func toolbarActionsSlot(controlWidth: CGFloat, mounted: Bool) -> some View {
-        let otherButtons = [showsBookmarksButton, showsConfiguredToolbarItem(.newTab), showsConfiguredToolbarItem(.menu)].filter { $0 }.count
+        let otherButtons = [showsBookmarksButton, showsHomeItem(.newTab), showsHomeItem(.menu)].filter { $0 }.count
         return ToolbarDockActionsSlot(manager: model.downloads, otherButtons: otherButtons,
                                       showsDownloads: showsDownloadsButton, visibility: appearance.downloadButtonVisibility,
                                       downloadsPresented: model.panel == .downloads, controlWidth: controlWidth)
             .modifier(ToolbarDockSlot(item: .actions, mounted: mounted))
     }
 
-    private func dockableToolbar(_ anchors: [ToolbarDockItem: Anchor<CGRect>], in space: GeometryProxy) -> some View {
+    private func dockableToolbar(_ anchors: [ToolbarDockItem: Anchor<CGRect>], in space: GeometryProxy, actionWidth: CGFloat) -> some View {
         let docked = docksToolbar
         let scheme = docked ? sidebarScheme : chromeScheme
         let palette = docked ? AerPalette(scheme, isPrivate: model.isPrivate, neutral: true) : chromePalette
@@ -1313,15 +1907,14 @@ struct BrowserRootView: View {
         let slots = anchors.mapValues { space[$0] }
         let tiles: [ToolbarDockPresentation.Tile] = ToolbarDockItem.allCases.compactMap { item in
             guard let frame = slots[item] else { return nil }
-            let capsules = usesGlass ? toolbarDockCapsules(item, size: frame.size) : []
-            return ToolbarDockPresentation.Tile(frame: frame, capsules: capsules, artwork: AnyView(
-                toolbarDockArtwork(item, palette: palette, docked: docked, width: frame.width)
+            return ToolbarDockPresentation.Tile(frame: frame, inTitleRow: sidebarHasTitle && item == .navigation, artwork: AnyView(
+                toolbarDockArtwork(item, palette: palette, docked: docked, width: frame.width, actionWidth: actionWidth)
                     .frame(width: frame.width, height: frame.height)
                     .environment(\.colorScheme, scheme)))
         }
         return ZStack(alignment: .topLeading) {
             ToolbarDockCompositor(presentation: ToolbarDockPresentation(docked: docked, tiles: tiles,
-                scheme: scheme, glassStrength: glassStrength, tint: palette.floating, rule: palette.rule),
+                scheme: scheme),
                 animates: animates, paintsLiveControls: !hidesArtwork) { newMode, isRunning in
                     if !isRunning { toolbarSettledDocking = newMode }
                     toolbarCompositorRunning = isRunning
@@ -1334,7 +1927,7 @@ struct BrowserRootView: View {
                 ZStack(alignment: .topLeading) {
                     ForEach(ToolbarDockItem.allCases, id: \.self) { item in
                         if let frame = slots[item] {
-                            toolbarDockControls(item, palette: palette, docked: docked, paint: hidesArtwork ? 0 : 1, canAct: canAct)
+                            toolbarDockControls(item, palette: palette, docked: docked, actionWidth: actionWidth, paint: hidesArtwork ? 0 : 1, canAct: canAct)
                                 .frame(width: frame.width, height: frame.height)
                                 .position(x: frame.midX, y: frame.midY)
                         }
@@ -1342,35 +1935,31 @@ struct BrowserRootView: View {
                 }
             }
             .environment(\.toolbarDockPaintOpacity, hidesArtwork ? 0 : 1)
-            .environment(\.toolbarDockOwnsMaterial, true)
+            .environment(\.toolbarGlyphs, ToolbarGlyphs())
             .environment(\.colorScheme, scheme)
             .environment(\.aerToolbarInteraction, toolbarInteraction)
             .animation(nil, value: docked)
         }
+        .opacity(docked && sidebarHidden ? 0 : 1)
+        .allowsHitTesting(!docked || !sidebarHidden)
+        .accessibilityHidden(docked && sidebarHidden)
+        .animation(sidebarMotion, value: sidebarHidden)
         .frame(width: space.size.width, height: space.size.height)
-    }
-
-    private func toolbarDockCapsules(_ item: ToolbarDockItem, size: CGSize) -> [CGRect] {
-        guard size.width > 0, size.height > 0 else { return [] }
-        if item != .spaces { return [CGRect(origin: .zero, size: size)] }
-        let shortcuts = max(0, Int((size.width - 36) / 36))
-        return [CGRect(x: 0, y: 0, width: 34, height: 34)] + (0..<shortcuts).map {
-            CGRect(x: 38 + CGFloat($0) * 36, y: 0, width: 34, height: 34)
-        }
     }
 
     /// Reuses the native toolbar's glyphs and palette; there are no controls,
     /// focus targets, website pixels or retained view screenshots in it.
-    private func toolbarDockArtwork(_ item: ToolbarDockItem, palette: AerPalette, docked: Bool, width: CGFloat) -> some View {
-        let controlWidth: CGFloat = docked ? 28 : 32
+    private func toolbarDockArtwork(_ item: ToolbarDockItem, palette: AerPalette, docked: Bool, width: CGFloat, actionWidth: CGFloat) -> some View {
+        let controlWidth: CGFloat = docked ? actionWidth : 32
+        let glyphs = ToolbarGlyphs()
         return Group {
             switch item {
             case .navigation:
                 HStack(spacing: 2) {
-                    if showsConfiguredToolbarItem(.back) { toolbarArtworkIcon(.back, 18, 32, palette.ink, enabled: model.canGoBack && !model.isUtilityTabSelected) }
-                    if showsConfiguredToolbarItem(.forward) { toolbarArtworkIcon(.forward, 18, 32, palette.ink, enabled: model.canGoForward && !model.isUtilityTabSelected) }
-                    if showsConfiguredToolbarItem(.reload) {
-                        toolbarArtworkIcon(model.loading ? .close : .reload, 18, 32, palette.ink,
+                    if showsHomeItem(.back) { glyphs.artwork(.back, 32, palette.ink, enabled: model.canGoBack && !model.isUtilityTabSelected) }
+                    if showsHomeItem(.forward) { glyphs.artwork(.forward, 32, palette.ink, enabled: model.canGoForward && !model.isUtilityTabSelected) }
+                    if showsHomeItem(.reload) {
+                        glyphs.artwork(model.loading ? .close : .reload, 32, palette.ink,
                                            enabled: !model.isUtilityTabSelected && !model.isNewPage)
                     }
                 }
@@ -1378,20 +1967,20 @@ struct BrowserRootView: View {
             case .actions:
                 HStack(spacing: 2) {
                     if showsBookmarksButton {
-                        Image(systemName: "bookmark").font(.system(size: 17, weight: .regular))
+                        glyphs.bookmark
                             .foregroundStyle(bookmarksPresented ? palette.accent : palette.subtle)
                             .frame(width: controlWidth, height: 32)
                     }
                     if showsDownloadsButton && appearance.downloadButtonVisibility.showsButton(activeCount: model.downloads.activeCount,
                                                                                               presented: model.panel == .downloads) {
-                        toolbarArtworkIcon(.download, 19, controlWidth,
+                        glyphs.artwork(.download, controlWidth,
                             model.panel == .downloads || model.isDownloadsTabSelected ? palette.accent : palette.subtle)
                             .overlay(alignment: .topTrailing) {
                                 if model.downloads.activeCount > 0 { Circle().fill(palette.accent).frame(width: 5, height: 5).padding(3) }
                             }
                     }
-                    if showsConfiguredToolbarItem(.newTab) { toolbarArtworkIcon(.plus, 18, controlWidth, palette.ink) }
-                    if showsConfiguredToolbarItem(.menu) { toolbarArtworkIcon(.menu, 19, controlWidth, palette.subtle) }
+                    if showsHomeItem(.newTab) { glyphs.artwork(.plus, controlWidth, palette.ink) }
+                    if showsHomeItem(.menu) { glyphs.artwork(.menu, controlWidth, palette.subtle) }
                 }
                 .padding(.horizontal, 4).padding(.vertical, 2)
             case .spaces:
@@ -1420,23 +2009,16 @@ struct BrowserRootView: View {
         }
     }
 
-    private func toolbarArtworkIcon(_ icon: AerIcon.Symbol, _ size: CGFloat, _ width: CGFloat, _ ink: Color,
-                                    enabled: Bool = true) -> some View {
-        AerIcon(icon).frame(width: size, height: size)
-            .foregroundStyle(ink.opacity(enabled ? 1 : 0.4))
-            .frame(width: width, height: 32)
-    }
-
-    @ViewBuilder private func toolbarDockControls(_ item: ToolbarDockItem, palette: AerPalette, docked: Bool, paint: Double,
+    @ViewBuilder private func toolbarDockControls(_ item: ToolbarDockItem, palette: AerPalette, docked: Bool, actionWidth: CGFloat, paint: Double,
                                                  canAct: @escaping @MainActor () -> Bool) -> some View {
         switch item {
         case .navigation:
-            navigationButtons(palette)
+            navigationButtons(palette, canAct: canAct)
                 .inspectTabsLayout(docked ? "toolbar-sidebar-navigation" : "toolbar-top-navigation")
         case .spaces:
             spacesToolbar(palette, paint: paint, canAct: canAct)
         case .actions:
-            toolbarActions(palette, controlWidth: docked ? 28 : 32)
+            toolbarActions(palette, controlWidth: docked ? actionWidth : 32)
                 .inspectTabsLayout(docked ? "toolbar-sidebar-actions" : "toolbar-top-actions")
         }
     }
@@ -1462,7 +2044,6 @@ struct BrowserRootView: View {
                             .foregroundStyle(palette.ink.opacity(paint))
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
-                            .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
                     }
                     .aerInteractive(hitCornerRadius: 17)
                     .help(space.name)
@@ -1478,12 +2059,7 @@ struct BrowserRootView: View {
     }
 
     @ViewBuilder private func spaceSwitcherIcon(_ space: BrowserSpace, paint: Double = 1) -> some View {
-        if space.symbol.isEmpty {
-            Circle().fill(spaceColors[space.color].opacity(paint)).frame(width: 11, height: 11)
-        } else {
-            Image(systemName: space.id == "default" && space.symbol == "house.fill"
-                  ? "square.stack.3d.up" : space.symbol)
-        }
+        SpaceMark(symbol: space.symbol, color: space.color, size: 13).opacity(paint)
     }
 
     private func spaceSwitcher(_ palette: AerPalette, paint: Double, canAct: @escaping @MainActor () -> Bool) -> some View {
@@ -1492,12 +2068,12 @@ struct BrowserRootView: View {
                 if let space = model.previewSpaces.first(where: { $0.id == model.previewSpaceID }) {
                     spaceSwitcherIcon(space, paint: paint)
                     .id(space.id)
-                    .transition(reduceMotion ? .identity : .asymmetric(
+                    .transition(!toolbarInteraction.animates ? .identity : .asymmetric(
                         insertion: .offset(y: spaceDirection * 18).combined(with: .opacity),
                         removal: .offset(y: -spaceDirection * 18).combined(with: .opacity)))
                 }
             }.font(.system(size: 12, weight: .medium)).foregroundStyle(palette.ink.opacity(paint))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: model.previewSpaceID)
+                .animation(toolbarInteraction.animates ? .easeInOut(duration: 0.24) : nil, value: model.previewSpaceID)
                 .frame(width: 19, height: 26)
                 .mask(LinearGradient(stops: [
                     .init(color: .clear, location: 0),
@@ -1512,7 +2088,6 @@ struct BrowserRootView: View {
                         .foregroundStyle(palette.ink.opacity(paint))
                 }
                 .frame(width: 34, height: 34).contentShape(Rectangle())
-                .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
         }
         .aerInteractive(hitCornerRadius: 17)
         .popover(isPresented: $showingSpacesMenu, arrowEdge: .bottom) {
@@ -1523,8 +2098,7 @@ struct BrowserRootView: View {
                     } else {
                         Button { showingSpacesMenu = false; switchPreviewSpace(space.id) } label: {
                             HStack {
-                                if space.symbol.isEmpty { Circle().fill(spaceColors[space.color]).frame(width: 12, height: 12) }
-                                else { Image(systemName: space.symbol).frame(width: 12) }
+                                SpaceMark(symbol: space.symbol, color: space.color, size: 13)
                                 Text(space.name).lineLimit(1)
                                 Spacer()
                                 if space.id == model.previewSpaceID { Image(systemName: "checkmark") }
@@ -1578,19 +2152,19 @@ struct BrowserRootView: View {
                                     }), visibility: appearance.downloadButtonVisibility,
                                     tabSelected: model.isDownloadsTabSelected, controlWidth: controlWidth, open: model.openDownloads)
             }
-            if showsConfiguredToolbarItem(.newTab) {
+            if showsHomeItem(.newTab) {
                 AerIconButton(symbol: .plus, label: AerText.newPage, palette: palette,
                               isToolbarControl: true, controlWidth: controlWidth, action: model.newPage)
                     .inspectTabsLayout("add-tab")
                     .anchorPreference(key: TabsPopupAnchorKey.self, value: .bounds) { $0 }
             }
-            if showsConfiguredToolbarItem(.menu) {
+            if showsHomeItem(.menu) {
                 toolbarMenu(palette, controlWidth: controlWidth)
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
         .aerToolbarSurface()
-        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        .anchorPreference(key: ActionPanelAnchorKey.self, value: .bounds) { $0 }
     }
 
     private func toolbarMenu(_ palette: AerPalette, controlWidth: CGFloat) -> some View {
@@ -1614,12 +2188,12 @@ struct BrowserRootView: View {
                               createSpace: createSpace, savedTabSets: savedTabSets,
                               newPrivateWindow: model.newPrivateWindow,
                               isPrivate: model.isPrivate, shortcuts: toolbarMenuShortcuts,
-                              animatesFeedback: toolbarInteraction.animates, controlWidth: controlWidth)
+                              animatesFeedback: toolbarInteraction.animates, showPanel: { commandMenu = $0 }, controlWidth: controlWidth)
             .frame(width: controlWidth, height: 32)
             .inspectTabsLayout("toolbar-menu")
             .popover(isPresented: siteInformationPresented(at: .menu), arrowEdge: .bottom) {
                 if let url, let origin {
-                    siteInformationCard(for: url, origin: origin, palette: palette)
+                    siteInformationCard(for: url, origin: origin)
                 }
             }
     }
@@ -1631,9 +2205,10 @@ struct BrowserRootView: View {
         })
     }
 
-    private func siteInformationCard(for url: URL, origin: String, palette: AerPalette) -> some View {
+    private func siteInformationCard(for url: URL, origin: String) -> some View {
         SiteInfoPopover(model: model, url: url, origin: origin, palette: palette,
                         dismiss: { siteInformationLocation = nil })
+            .environment(\.colorScheme, preferredScheme ?? systemScheme)
     }
 
     private func requestSiteDataClear() {
@@ -1647,29 +2222,51 @@ struct BrowserRootView: View {
         }
     }
 
-    private var toolbarMenuShortcuts: [String: (key: String, modifiers: NSEvent.ModifierFlags)] {
+    private var toolbarMenuShortcuts: [String: AerKeyBinding] {
         let overrides = appearance.shortcutOverrides
         let ids = ["history", "downloads", AerKeyboardShortcuts.reopenPageID, "settings", "new-private-window"]
         return Dictionary(uniqueKeysWithValues: ids.compactMap { id in
-            AerKeyboardShortcuts.bindings(for: id, overrides: overrides).first.map { (id, ($0.menuKey, $0.modifiers)) }
+            AerKeyboardShortcuts.bindings(for: id, overrides: overrides).first.map { (id, $0) }
         })
     }
 
-    private func navigationButtons(_ palette: AerPalette) -> some View {
-        HStack(spacing: 2) {
-            if showsConfiguredToolbarItem(.back) {
+    private var navigationHistoryHandler: ((AerToolbarPointerView, NSEvent) -> Bool)? {
+        #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+        guard !model.isPrivate else { return nil }
+        return { surface, event in
+            backHistory.handle(event, on: surface, model: model,
+                               enabled: showsHomeItem(.back) && !showingSpacesMenu && siteInformationLocation == nil,
+                               animates: toolbarInteraction.animates)
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private var cancelNavigationHistory: (() -> Void)? {
+        #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+        return model.isPrivate ? nil : { backHistory.cancel() }
+        #else
+        return nil
+        #endif
+    }
+
+    private func navigationButtons(_ palette: AerPalette, canAct: @escaping @MainActor () -> Bool = { true }) -> some View {
+        let history = navigationHistoryHandler
+        return HStack(spacing: 2) {
+            if showsHomeItem(.back) {
                 AerIconButton(symbol: .back, label: AerText.back, palette: palette,
                               enabled: !model.isUtilityTabSelected && model.canGoBack,
                               isToolbarControl: true, action: model.goBack)
                     .inspectTabsLayout("toolbar-back")
             }
-            if showsConfiguredToolbarItem(.forward) {
+            if showsHomeItem(.forward) {
                 AerIconButton(symbol: .forward, label: AerText.forward, palette: palette,
                               enabled: !model.isUtilityTabSelected && model.canGoForward,
                               isToolbarControl: true, action: model.goForward)
                     .inspectTabsLayout("toolbar-forward")
             }
-            if showsConfiguredToolbarItem(.reload) {
+            if showsHomeItem(.reload) {
                 AerIconButton(symbol: model.loading ? .close : .reload, label: model.loading ? AerText.stop : AerText.reload,
                               palette: palette, enabled: !model.isUtilityTabSelected && !model.isNewPage,
                               isToolbarControl: true, action: model.reloadOrStop)
@@ -1677,8 +2274,9 @@ struct BrowserRootView: View {
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
-        .aerToolbarSurface()
-        .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: palette))
+        .aerToolbarSurface(handleEvent: history.map { handler in
+            { view, event in canAct() && handler(view, event) }
+        }, cancel: cancelNavigationHistory)
     }
 
     private func navigationShift(in size: CGSize) -> CGFloat {
@@ -1713,8 +2311,10 @@ struct BrowserRootView: View {
         .help(AerText.privateHistory)
     }
 
+    private var searchHeight: CGFloat { model.isNewPage ? SearchMotion.homeHeight : 64 }
+
     private func searchWidth(in size: CGSize) -> CGFloat {
-        min(model.isNewPage ? 440 : 560, max(260, size.width - sidebarWidth(in: size) - 112))
+        min(model.isNewPage ? SearchMotion.homeWidth : 560, max(260, size.width - (floatingSidebar ? 0 : sidebarWidth(in: size)) - 112))
     }
 
     private func searchTop(in size: CGSize) -> CGFloat {
@@ -1726,64 +2326,85 @@ struct BrowserRootView: View {
 
     private func searchCenterY(in size: CGSize) -> CGFloat {
         if centersHomeField { return size.height / 2 }
-        let homeOffset: CGFloat = model.isNewPage ? (appearance.showHomeLogo ? (model.isPrivate ? 108 : 100) : 58) : 0
-        return searchTop(in: size) + homeOffset + 32
+        let homeOffset: CGFloat = model.isNewPage ? (model.isPrivate ? 108 : 100) : 0
+        return searchTop(in: size) + homeOffset + searchHeight / 2
     }
 
     private func switchPreviewSpace(_ id: String) {
-        guard id != model.previewSpaceID else { return }
-        let fromIndex = model.previewSpaces.firstIndex(where: { $0.id == model.previewSpaceID }) ?? 0
-        let toIndex = model.previewSpaces.firstIndex(where: { $0.id == id }) ?? 0
-        spaceDirection = toIndex > fromIndex ? 1 : -1
+        // A request for the current space can cancel a pending WebKit snapshot.
         spaceTransitionToken += 1
         let token = spaceTransitionToken
-        guard !reduceMotion, !model.isNewPage, let view = model.webView(for: model.activeID) else {
-            spaceTransitionImage = nil
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { performSpaceSwitch(id) }
+        spaceTransitionImage = nil
+        spaceTabsVisible = true
+        guard id != model.previewSpaceID,
+              let toIndex = model.previewSpaces.firstIndex(where: { $0.id == id }) else { return }
+        let fromIndex = model.previewSpaces.firstIndex(where: { $0.id == model.previewSpaceID }) ?? 0
+        spaceDirection = toIndex > fromIndex ? 1 : -1
+        guard toolbarInteraction.animates, !model.isNewPage, !model.isUtilityTabSelected,
+              model.splitLayout == nil, let view = model.webView(for: model.activeID) else {
+            performSpaceSwitch(id)
             return
         }
         let oldID = model.activeID
         let oldSpaceID = model.previewSpaceID
-        // A busy WebKit process must not prevent a space switch indefinitely.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        // Never hold up the shortcut waiting for a busy WebKit process.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard token == spaceTransitionToken, model.activeID == oldID,
                   model.previewSpaceID == oldSpaceID else { return }
             spaceTransitionToken += 1
-            spaceTransitionImage = nil
             performSpaceSwitch(id)
         }
         view.takeSnapshot(with: nil) { image, _ in
-            guard token == spaceTransitionToken, oldID == model.activeID else { return }
-            let fromIndex = model.previewSpaces.firstIndex(where: { $0.id == model.previewSpaceID }) ?? 0
-            let toIndex = model.previewSpaces.firstIndex(where: { $0.id == id }) ?? 0
-            let direction: CGFloat = toIndex > fromIndex ? -1 : 1
-            spaceTransitionOffset = 0
-            spaceTransitionImage = image
-            spaceTransitionOpacity = image == nil ? 0 : 1
-            performSpaceSwitch(id)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                guard token == spaceTransitionToken else { return }
-                withAnimation(.easeInOut(duration: 0.25)) { spaceTransitionOpacity = 0; spaceTransitionOffset = direction * 36 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    if token == spaceTransitionToken { spaceTransitionImage = nil }
+            guard token == spaceTransitionToken, model.activeID == oldID,
+                  model.previewSpaceID == oldSpaceID else { return }
+            performSpaceSwitch(id, snapshot: image)
+        }
+    }
+
+    private func performSpaceSwitch(_ id: String, snapshot: NSImage? = nil) {
+        guard toolbarInteraction.animates else {
+            departingPhotos.removeAll()
+            model.previewSwitchSpace(id)
+            return
+        }
+        let oldPhoto = fullWindowPhoto ? model.customHomeImage : nil
+        let oldZoom = wallpaperZoom
+        let token = spaceTransitionToken
+        withAnimation(.easeInOut(duration: 0.24)) { model.previewSwitchSpace(id) }
+        guard model.previewSpaceID == id else { return }
+        if fullWindowPhoto, let oldPhoto, oldPhoto !== model.customHomeImage {
+            // Keep the earlier departure on top until its own fade completes.
+            if departingPhotos.count >= 3 { departingPhotos.removeLast() }
+            departingPhotos.insert(.init(id: token, image: oldPhoto, direction: spaceDirection, zoom: oldZoom), at: 0)
+        } else if !fullWindowPhoto {
+            departingPhotos.removeAll()
+        }
+        spaceTransitionOffset = 0
+        spaceTransitionImage = snapshot
+        spaceTransitionOpacity = snapshot == nil ? 0 : 1
+        spaceTabsVisible = false
+        // Mount the outgoing frame before starting the independent animation.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
+            if let index = departingPhotos.firstIndex(where: { $0.id == token }) {
+                withAnimation(.timingCurve(0.30, 0.06, 0.20, 1, duration: 0.38)) {
+                    departingPhotos[index].fading = true
+                } completion: {
+                    departingPhotos.removeAll { $0.id == token }
                 }
+            }
+            guard token == spaceTransitionToken else { return }
+            withAnimation(.timingCurve(0.22, 0.70, 0.22, 1, duration: 0.30)) {
+                spaceTabsVisible = true
+                spaceTransitionOpacity = 0
+                spaceTransitionOffset = -spaceDirection * 30
+            } completion: {
+                if token == spaceTransitionToken { spaceTransitionImage = nil }
             }
         }
     }
 
-    private func performSpaceSwitch(_ id: String) {
-        guard !reduceMotion else { model.previewSwitchSpace(id); return }
-        spaceTabsVisible = false
-        withAnimation(.easeInOut(duration: 0.24)) { model.previewSwitchSpace(id) }
-        let token = spaceTransitionToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-            guard token == spaceTransitionToken else { return }
-            withAnimation(.easeOut(duration: 0.25)) { spaceTabsVisible = true }
-        }
-    }
-
     private var addressEntry: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: model.isNewPage ? 9 : 14) {
             Color.clear.frame(width: 19, height: 1).accessibilityHidden(true)
             AddressTextField(
                 text: Binding(get: { model.searchText }, set: { value in
@@ -1796,7 +2417,7 @@ struct BrowserRootView: View {
                 focusToken: "\(model.activeID):\(model.searchFocusToken):\(fieldSessionToken)",
                 wantsFocus: showsField && !showsTabOverview && model.panel == nil &&
                     !model.tabsPinned && !model.welcomePresented && !model.preparingWelcome &&
-                    !model.setupGuidePresented && !showingSpacesMenu,
+                    commandMenu == nil && !showingSpacesMenu,
                 textColor: NSColor(searchPalette.ink),
                 placeholderColor: NSColor(searchPalette.subtle),
                 placeholderHidden: model.isNewPage,
@@ -1808,10 +2429,11 @@ struct BrowserRootView: View {
                 moveSelection: moveSelection,
                 focusChanged: { addressFocused = $0 }
             )
+            .disabled(panelPresented || !showsField)
             .frame(height: 30)
             .overlay(alignment: .leading) {
                 if model.isNewPage && model.searchText.isEmpty {
-                    Text(AerText.address)
+                    Text(compactHomeSearch ? AerText.search : AerText.address)
                         .font(.system(size: 14))
                         .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                         .lineLimit(1)
@@ -1823,15 +2445,20 @@ struct BrowserRootView: View {
             .transaction { $0.animation = nil }
             AerIconButton(symbol: .forward, label: AerText.open, palette: searchPalette, action: submit)
         }
-        .padding(.horizontal, 20)
-        .frame(height: 64)
-        .contentShape(Rectangle())
+        .padding(.leading, model.isNewPage ? 13 : 20)
+        .padding(.trailing, model.isNewPage ? 7 : 20)
+        .frame(height: searchHeight)
+        .background {
+            if model.isNewPage {
+                Color.clear.contentShape(Capsule()).onTapGesture { model.openSearch() }
+            }
+        }
         .searchClickTarget(showsField)
     }
 
     private func searchExtras(in size: CGSize) -> some View {
         let width = searchWidth(in: size)
-        let listTop = searchCenterY(in: size) + 48
+        let listTop = searchCenterY(in: size) + searchHeight / 2 + 16
         return ZStack(alignment: .top) {
             if let link = model.currentPageLink {
                 HStack {
@@ -1845,7 +2472,7 @@ struct BrowserRootView: View {
                 .frame(width: width)
                 .position(x: size.width / 2, y: searchCenterY(in: size) - 58)
             }
-            if model.isNewPage && appearance.showHomeLogo {
+            if model.isNewPage && !sidebarHome && appearance.showHomeLogo {
                 if model.isPrivate {
                     homeLogo
                         .font(.system(size: 48, weight: .regular))
@@ -1857,7 +2484,8 @@ struct BrowserRootView: View {
                         .font(.system(size: 64, weight: .regular))
                         .fixedSize()
                         .frame(height: 84)
-                        .position(x: size.width / 2, y: searchTop(in: size) + 42)
+                        .transition(.opacity.combined(with: .offset(y: 5)))
+                        .position(x: size.width / 2, y: searchCenterY(in: size) - searchHeight / 2 - 58)
                 }
             }
             if let error = model.addressError {
@@ -1891,7 +2519,7 @@ struct BrowserRootView: View {
                 .foregroundStyle(chromePalette.ink)
                 .frame(width: 32, height: 32)
                 .background(chromePalette.floating.opacity(usesGlass ? 0 : 0.65), in: Circle())
-                .modifier(ToolbarGlassSurface(enabled: usesGlass, strength: glassStrength, palette: chromePalette,
+                .modifier(ToolbarGlassSurface(enabled: usesGlass, glass: glass, palette: chromePalette,
                                               interactive: !reduceMotion))
         }
         .buttonStyle(AerControlButtonStyle(palette: chromePalette, cornerRadius: 16, hitCornerRadius: 16))
@@ -1903,7 +2531,7 @@ struct BrowserRootView: View {
 
     private func searchResults(in size: CGSize) -> some View {
         let width = searchWidth(in: size)
-        let listTop = searchCenterY(in: size) + 48
+        let listTop = searchCenterY(in: size) + searchHeight / 2 + 16
         let errorSpace: CGFloat = model.addressError == nil ? 0 : 42
         let availableHeight = max(0, size.height - listTop - errorSpace - 20)
         let listHeight = model.isPrivate && model.isNewPage ? availableHeight : max(100, availableHeight)
@@ -1966,17 +2594,30 @@ struct BrowserRootView: View {
     #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
     private var overviewAnimates: Bool { appearance.interfaceAnimations && !reduceMotion }
 
+    @AppStorage(AppBrand.key) private var overviewIcon = AppBrand().name
+
+    @AppStorage(AppBrand.wallpaperKey) private var overviewBird = ""
+
+    @AppStorage(AppBrand.wallpaperRightKey) private var overviewBirdRight: Bool?
+
     private struct OverviewWallpaperKey: Equatable {
+        let birdRight: Bool?
+        let icon: AppBrand?
         let size: CGSize
         let style: HomeBackground
         let colors: HomeBackgroundColors
         let dark: Bool
         let image: ObjectIdentifier?
+        let zoom: Int
     }
 
     private var overviewWallpaperKey: OverviewWallpaperKey {
-        OverviewWallpaperKey(size: overviewCanvasSize, style: homeBackground, colors: appearance.homeColors,
-                             dark: (preferredScheme ?? systemScheme) == .dark, image: model.customHomeImage.map(ObjectIdentifier.init))
+        let choice = model.spaceArtwork ?? WallpaperArtwork(selection: overviewBird, onRight: overviewBirdRight)
+        return OverviewWallpaperKey(birdRight: homeBackground.isBrand ? (appearance.fixedBirdOnRight ?? choice.onRight) : nil,
+                             icon: homeBackground.isBrand ? AppBrand.wallpaper(choice.selection, icon: overviewIcon) : nil,
+                             size: overviewCanvasSize, style: homeBackground, colors: model.homePreferences.appearance.homeColors,
+                             dark: (preferredScheme ?? systemScheme) == .dark, image: model.customHomeImage.map(ObjectIdentifier.init),
+                             zoom: wallpaperZoom)
     }
 
     private var overviewArtwork: AnyView? {
@@ -1986,7 +2627,7 @@ struct BrowserRootView: View {
         }
         // On immediate first use, prefer the current artwork without blur to
         // blocking the gesture or displaying a stale wallpaper.
-        return AnyView(homeArtworkSurface(appearance.homeColors))
+        return AnyView(homeArtworkSurface(model.homePreferences.appearance.homeColors))
     }
 
     private func warmOverviewWallpaper() async {
@@ -2026,7 +2667,7 @@ struct BrowserRootView: View {
     private func captureOverviewVisiblePages() {
         guard !model.isPrivate, !model.isUtilityTabSelected, !showsTabOverview else { return }
         for id in model.visiblePageIDs {
-            if let view = model.tabOverviewLiveWebView(for: id) { overviewSnapshots.capture(id: id, view: view) }
+            model.captureTabPreview(id)
         }
     }
 
@@ -2264,9 +2905,7 @@ struct BrowserRootView: View {
                 .padding(8)
             }
             .frame(height: min(maxHeight, max(62, CGFloat(results.count) * 52 + CGFloat(Set(results.map(\.kind)).count) * 31 + 16)))
-            .background(searchSurface ?? searchPalette.floating, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(searchPalette.rule, lineWidth: 1))
-            .shadow(color: searchPalette.shadow, radius: 22, x: 0, y: 8)
+            .modifier(FloatingSurface(palette: searchPalette, glass: glass, tint: searchSurface))
             .onChange(of: selectedResult) { _, selected in
                 if let selected { proxy.scrollTo(selected, anchor: .center) }
             }
@@ -2363,6 +3002,31 @@ struct BrowserRootView: View {
     @ViewBuilder
     private var statusMessages: some View {
         VStack(spacing: 8) {
+            if model.puttingTabsToSleep && model.sleepConfirmation == nil {
+                Text(AerL10n.string("Checking background tabs…"))
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .allowsHitTesting(false)
+            } else if let summary = model.sleepSummary, model.sleepConfirmation == nil {
+                VStack(spacing: 3) {
+                    Text(AerL10n.format("Tabs put to sleep %d · Still awake in background %d", summary.slept, summary.remaining))
+                    if summary.remaining > 0 && !summary.reasons.isEmpty {
+                        Text(verbatim: summary.reasons.map { AerL10n.string($0) }.joined(separator: " · "))
+                            .font(.system(size: 11)).foregroundStyle(palette.subtle)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .allowsHitTesting(false)
+                    .task(id: summary.id) {
+                        do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                        model.dismissSleepSummary(summary.id)
+                    }
+            }
             if let error = model.pageError {
                 HStack(spacing: 12) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(palette.accent)
@@ -2444,8 +3108,9 @@ struct BrowserRootView: View {
     private func dismissSearch() {
         selectedResult = nil
         if model.isNewPage {
-            // Escape preserves both text and the centered field on a new page.
+            // Keep the draft and the same editor when returning to the sidebar.
             model.searchExpanded = false
+            if sidebarHome { model.addressError = nil }
         } else {
             model.dismissSearch()
             returnFocusToPage()
@@ -2477,6 +3142,29 @@ struct BrowserRootView: View {
     }
 }
 
+// Keep the row at its natural height. On websites, make room before fading it in
+// and fade it out before returning that space to the live page.
+private struct TabRowVisibility: AnimatableModifier {
+    var progress: CGFloat
+    let height: CGFloat
+    let onWebsite: Bool
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let fraction = min(1, max(0, progress))
+        let space = onWebsite ? min(1, fraction / 0.7) : fraction
+        let alpha = onWebsite ? max(0, (fraction - 0.7) / 0.3) : fraction
+        content
+            .opacity(alpha)
+            .frame(height: height * space, alignment: .bottom)
+            .clipped()
+    }
+}
+
 /// The retiring toolbar may still be painted by the compositor, but has
 /// no active hit targets, accessibility elements, or popup anchors.
 @MainActor private struct ToolbarDockSlotGate<Content: View>: View {
@@ -2492,8 +3180,31 @@ struct BrowserRootView: View {
             .allowsHitTesting(active)
             .accessibilityHidden(!active)
             .transformPreference(TabsPopupAnchorKey.self) { if !active { $0 = nil } }
+            .transformPreference(ActionPanelAnchorKey.self) { if !active { $0 = nil } }
             .transformPreference(DownloadShelfAnchorKey.self) { if !active { $0 = nil } }
             .environment(\.toolbarDockActionGate, canAct)
+    }
+}
+
+/// Live controls and the compositor share glyphs. Only the drawing shrinks,
+/// so hit targets and popover anchors stay at their original sizes.
+struct ToolbarGlyphs: EnvironmentKey {
+    static let defaultValue = ToolbarGlyphs()
+
+    var bookmark: some View {
+        Image(systemName: "bookmark").font(.system(size: 14, weight: .regular))
+    }
+
+    @MainActor func icon(_ symbol: AerIcon.Symbol) -> some View {
+        let glyph: AerIcon.Symbol = symbol == .back ? .chevronLeft : symbol == .forward ? .chevronRight : symbol
+        let size: CGFloat = symbol == .menu ? 19 : 16
+        return AerIcon(glyph).frame(width: size, height: size)
+    }
+
+    @MainActor fileprivate func artwork(_ symbol: AerIcon.Symbol, _ width: CGFloat, _ ink: Color, enabled: Bool = true) -> some View {
+        icon(symbol)
+            .foregroundStyle(ink.opacity(enabled ? 1 : 0.4))
+            .frame(width: width, height: 32)
     }
 }
 
@@ -2505,14 +3216,10 @@ private struct ToolbarDockPaintOpacityKey: EnvironmentKey {
     static let defaultValue = 1.0
 }
 
-private struct ToolbarDockOwnsMaterialKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
 extension EnvironmentValues {
-    fileprivate var toolbarDockOwnsMaterial: Bool {
-        get { self[ToolbarDockOwnsMaterialKey.self] }
-        set { self[ToolbarDockOwnsMaterialKey.self] = newValue }
+    var toolbarGlyphs: ToolbarGlyphs {
+        get { self[ToolbarGlyphs.self] }
+        set { self[ToolbarGlyphs.self] = newValue }
     }
 
     var toolbarDockPaintOpacity: Double {
@@ -2565,7 +3272,7 @@ private struct ToolbarDockSlotsKey: PreferenceKey {
         value.merge(nextValue()) { _, latest in latest }
     }
 
-    static func capsuleWidth(buttonCount: Int, controlWidth: CGFloat) -> CGFloat {
+    static func groupWidth(buttonCount: Int, controlWidth: CGFloat) -> CGFloat {
         CGFloat(buttonCount) * controlWidth + CGFloat(max(0, buttonCount - 1)) * 2 + 8
     }
 }
@@ -2593,7 +3300,7 @@ private struct ToolbarDockSlot: ViewModifier {
     var body: some View {
         let hasDownload = showsDownloads && visibility.showsButton(activeCount: manager.activeCount, presented: downloadsPresented)
         Color.clear
-            .frame(width: ToolbarDockSlotsKey.capsuleWidth(buttonCount: otherButtons + (hasDownload ? 1 : 0),
+            .frame(width: ToolbarDockSlotsKey.groupWidth(buttonCount: otherButtons + (hasDownload ? 1 : 0),
                                                           controlWidth: controlWidth), height: 36)
     }
 }
@@ -2610,6 +3317,7 @@ struct SidebarCardSurface: View {
     let reduceTransparency: Bool
     var photoGlass = false
     var liquidPhotoGlass = false
+    var photoTint: Double = 0
 
     @ViewBuilder var body: some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -2617,17 +3325,21 @@ struct SidebarCardSurface: View {
             Group {
                 if #available(macOS 26.0, *) {
                     Color.clear.glassEffect(.regular, in: shape)
+                        .environment(\.appearsActive, true)
+                        .modifier(GlassHighlight(shape: shape, strength: dark ? 0.02 : 0.065))
                 } else {
                     shape.fill(.regularMaterial)
                         .overlay { shape.strokeBorder(palette.ink.opacity(0.11)) }
                 }
             }
+            .overlay(shape.fill(palette.canvas.opacity(photoTint)))
             .inspectTabsLayout("photo-sidebar-liquid-glass")
         } else if photoGlass && !reduceTransparency {
-            shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.38), .clear, .black.opacity(0.30)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            )
+            shape.fill(palette.canvas.opacity(photoTint))
+                .overlay(shape.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.38), .clear, .black.opacity(0.30)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                ))
         } else {
             let tint = wallpaperGlass > 0 ? Color(hex: dark ? 0x161D23 : 0xEAF0F4) : palette.canvas
             let fillOpacity = reduceTransparency ? 1 : 0.94 - wallpaperGlass * 0.30
@@ -2660,22 +3372,21 @@ private struct SearchResult: Identifiable {
 
 struct ToolbarGlassSurface: ViewModifier {
     let enabled: Bool
-    let strength: Double
+    let glass: AerGlass
     let palette: AerPalette
     var interactive = false
-    @Environment(\.toolbarDockOwnsMaterial) private var ownsMaterial
 
     @ViewBuilder func body(content: Content) -> some View {
-        if !enabled || ownsMaterial {
+        if !enabled {
             content
         } else if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - strength)))
-                .interactive(interactive), in: Capsule())
+            content.modifier(AerGlassTint(shape: Capsule(), color: palette.floating,
+                                          opacity: 0.82 * (1 - glass.transmission), interactive: interactive))
         } else {
             content.background {
-                Capsule().fill(.regularMaterial)
+                Capsule().fill(glass.fallback).id(glass.frosted).transition(.opacity)
                     .overlay(Capsule().strokeBorder(palette.rule.opacity(0.75), lineWidth: 1))
-                    .opacity(strength)
+                    .opacity(glass.strength)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -2689,7 +3400,10 @@ struct ToolbarGlassSurface: ViewModifier {
     private let action: () -> Void
     private let cancel: () -> Void
 
-    init(control: BrowserRootView.UpdateControl, palette: AerPalette, reduceMotion: Bool) {
+    private let inSidebar: Bool
+
+    init(control: BrowserRootView.UpdateControl, palette: AerPalette, reduceMotion: Bool, inSidebar: Bool = false) {
+        self.inSidebar = inSidebar
         status = control.status
         self.palette = palette
         self.reduceMotion = reduceMotion
@@ -2738,6 +3452,7 @@ struct ToolbarGlassSurface: ViewModifier {
                     }
                 }
                 .background(palette.ink.opacity(0.10), in: Capsule())
+                .padding(.vertical, inSidebar ? 6 : 0)
             }
         }
         .font(.system(size: 12, weight: .semibold))
@@ -2793,6 +3508,7 @@ struct ToolbarGlassSurface: ViewModifier {
 }
 
 private struct AerIconButton: View {
+    @Environment(\.toolbarGlyphs) private var glyphs
     @Environment(\.toolbarDockActionGate) private var canAct
     @Environment(\.toolbarDockPaintOpacity) private var dockPaint
     let symbol: AerIcon.Symbol
@@ -2807,8 +3523,7 @@ private struct AerIconButton: View {
         let button = Button {
             if canAct?() != false { action() }
         } label: {
-            AerIcon(symbol)
-                .frame(width: 18, height: 18)
+            glyphs.icon(symbol)
                 .foregroundStyle(palette.ink.opacity(dockPaint))
                 .frame(width: controlWidth, height: 32)
                 .contentShape(RoundedRectangle(cornerRadius: 8))
@@ -2826,85 +3541,35 @@ private struct AerIconButton: View {
     }
 }
 
-@MainActor
-private struct BrowserPanelView: View {
-    @ObservedObject var model: BrowserModel
+private struct ActionPanelAnchorKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+struct FloatingSurface: ViewModifier {
     let palette: AerPalette
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(AerText.history).font(.system(size: 20, weight: .medium))
-                Spacer()
-                AerIconButton(symbol: .close, label: AerText.close, palette: palette) { model.panel = nil }
-            }
-            .padding(24)
-            Rectangle().fill(palette.rule).frame(height: 1)
-            Group {
-                if model.isPrivate { emptyState(AerText.privateHistory, symbol: .privateWindow) }
-                else { history }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .foregroundStyle(palette.ink)
-        .background(palette.canvas)
-        .tint(palette.controlAccent)
-        .frame(width: 560, height: 480)
-        .onExitCommand { model.panel = nil }
-    }
+    let glass: AerGlass
+    var tint: Color? = nil
 
-    private var history: some View {
-        VStack(spacing: 0) {
-            if model.history.isEmpty {
-                emptyState(AerText.noHistory, symbol: .history)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(model.history) { visit in
-                            Button { open(visit.url) } label: {
-                                panelRow(title: visit.title, url: visit.url, symbol: .history, detail: Date(timeIntervalSince1970: visit.visitedAt).formatted(.dateTime.day().month(.abbreviated).hour().minute().locale(Locale(identifier: model.preferences.language == "ru" ? "ru_RU" : "en_US"))))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(12)
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let color = tint ?? palette.floating
+        content.clipShape(shape)
+            .background {
+                if glass.strength == 0 {
+                    shape.fill(color).overlay(shape.strokeBorder(palette.rule))
+                } else if #available(macOS 26.0, *) {
+                    Color.clear.modifier(AerGlassTint(shape: shape, color: color,
+                                                      opacity: 0.92 - 0.78 * glass.transmission))
+                } else {
+                    shape.fill(glass.fallback).id(glass.frosted).transition(.opacity)
+                        .overlay(shape.fill(color.opacity(1 - glass.transmission)))
+                        .overlay(shape.strokeBorder(palette.rule))
                 }
-                HStack {
-                    Spacer()
-                    Button(AerText.clearHistory, role: .destructive, action: model.clearHistory)
-                        .buttonStyle(.borderless)
-                }
-                .padding(20)
             }
-        }
-    }
-
-    private func panelRow(title: String, url: String, symbol: AerIcon.Symbol, detail: String?) -> some View {
-        HStack(spacing: 12) {
-            AerIcon(symbol).frame(width: 18, height: 18).foregroundStyle(palette.subtle).frame(width: 22)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(displayTitle(title, url)).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(url).font(.system(size: 11)).foregroundStyle(palette.subtle).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if let detail { Text(detail).font(.system(size: 10)).foregroundStyle(palette.subtle) }
-        }
-        .padding(12)
-        .contentShape(Rectangle())
-    }
-
-    private func emptyState(_ title: String, symbol: AerIcon.Symbol) -> some View {
-        VStack(spacing: 14) {
-            AerIcon(symbol).frame(width: 32, height: 32)
-            Text(title).font(.system(size: 13))
-        }
-        .foregroundStyle(palette.subtle)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func open(_ value: String) {
-        guard let url = URL(string: value) else { return }
-        model.panel = nil
-        model.navigate(url)
+            .shadow(color: palette.shadow, radius: 16, y: 6)
     }
 }
 
@@ -2932,6 +3597,7 @@ private func displayDomain(_ value: String) -> String {
         Group {
             if find.presented {
                 PageFindView(controller: find, palette: palette)
+                    .inspectTabsLayout("page-find-accessory")
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))
             } else if !isPrivate {
                 PasswordPromptView(manager: passwords, palette: palette, fillStyle: fillStyle)
@@ -2942,32 +3608,263 @@ private func displayDomain(_ value: String) -> String {
 }
 
 enum SpaceMarkers {
-    static let colors: [Color] = [.indigo, .blue, .teal, .orange, .pink, .purple]
-    static let symbols = ["square.stack.3d.up.fill", "house.fill", "briefcase.fill", "book.closed.fill", "heart.fill", "sparkles"]
+    static let monochrome = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .white : .black
+    })
+    static let colors: [Color] = [.indigo, .blue, .teal, .orange, .pink, .purple, monochrome, .black]
+    struct Icon {
+        let symbol: String
+        let label: String
+        let color: Int
+
+        init(_ symbol: String, _ label: String, _ color: Int) {
+            self.symbol = symbol
+            self.label = label
+            self.color = color
+        }
+    }
+
+    static let stack = Icon("square.stack.3d.up.fill", "Stack", 0)
+    static let work = Icon("briefcase.fill", "Briefcase", 1)
+    static let study = Icon("book.closed.fill", "Book", 2)
+    static let inspiration = Icon("sparkles", "Sparkles", 5)
+    static let icons = [
+        stack, Icon("house.fill", "Home", 3), work, study, Icon("heart.fill", "Heart", 4), inspiration,
+        Icon("headphones", "Headphones", 5), Icon("gamecontroller.fill", "Gamepad", 0),
+        Icon("camera.fill", "Camera", 1), Icon("paintbrush.fill", "Paintbrush", 4),
+        Icon("leaf.fill", "Leaf", 2), Icon("airplane", "Airplane", 3),
+        Icon("globe", "Globe", 1), Icon("bag.fill", "Shopping bag", 4),
+        Icon("cup.and.saucer.fill", "Cup of coffee", 3), Icon("terminal.fill", "Terminal", 2),
+        Icon("moon.fill", "Moon", 0), Icon("film", "Film", 5)
+    ]
+
+    static func tile(_ color: Int, scheme: ColorScheme, opacity: Double) -> Color {
+        if color == BrowserSpace.black && scheme == .dark { return Color(white: 0.60) }
+        return colors[color].opacity(opacity)
+    }
+
+    static let colorNames = ["Indigo", "Blue", "Teal", "Orange", "Pink", "Purple", "Monochrome", "Black"]
+    static let prefix = "text:"
+
+    // A space symbol has a 128-byte limit in the session store. Keep joined emoji intact.
+    static func customSymbol(_ input: String) -> String? {
+        guard let character = input.trimmingCharacters(in: .whitespacesAndNewlines).first,
+              character.unicodeScalars.contains(where: {
+                  !$0.properties.isDefaultIgnorableCodePoint && !CharacterSet.controlCharacters.contains($0)
+              }) else { return nil }
+        let value = prefix + String(character)
+        return value.utf8.count <= 128 ? value : nil
+    }
+}
+
+struct SpaceMark: View {
+    @Environment(\.colorScheme) private var scheme
+    let symbol: String
+    let color: Int
+    let size: CGFloat
+    var hasTile = false
+
+    var body: some View {
+        Group {
+            if symbol.isEmpty {
+                Circle().frame(width: size * 0.86, height: size * 0.86)
+            } else if symbol.hasPrefix(SpaceMarkers.prefix) {
+                let glyph = String(symbol.dropFirst(SpaceMarkers.prefix.count))
+                let emoji = glyph.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }
+                Text(verbatim: glyph)
+                    .font(.system(size: emoji ? size * 0.93 : size, weight: .bold, design: .rounded))
+                    .saturation(color == BrowserSpace.monochrome ? 0 : 1)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+            } else {
+                Image(systemName: symbol).font(.system(size: size, weight: .medium))
+            }
+        }
+        .foregroundStyle(SpaceMarkers.colors[color])
+        .frame(width: size * 1.25, height: size * 1.25)
+        .background {
+            if !hasTile && color == BrowserSpace.black && scheme == .dark {
+                RoundedRectangle(cornerRadius: size * 0.35, style: .continuous)
+                    .fill(Color(white: 0.72))
+                    .padding(-1)
+            }
+        }
+    }
+}
+
+struct SpaceIconPicker: View {
+    @Binding var symbol: String
+    @Binding var color: Int
+    let interfaceAnimations: Bool
+    @State private var lastIcon = SpaceMarkers.stack.symbol
+    @State private var lastCustom = "text:✦"
+    @FocusState private var typing: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 6)
+    private enum Mode { case dot, icon, custom }
+    private var animates: Bool { interfaceAnimations && !reduceMotion }
+
+    private var mode: Mode {
+        if symbol.isEmpty { return .dot }
+        return symbol.hasPrefix(SpaceMarkers.prefix) ? .custom : .icon
+    }
+
+    private func changeMode(_ newMode: Mode) {
+        guard mode != newMode else { return }
+        if mode == .icon { lastIcon = symbol }
+        if mode == .custom {
+            typing = false
+            lastCustom = symbol
+        }
+        withAnimation(animates ? .smooth(duration: 0.24) : nil) {
+            switch newMode {
+            case .dot: symbol = ""
+            case .icon: symbol = lastIcon
+            case .custom: symbol = lastCustom
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker(AerL10n.string("Appearance"), selection: Binding(get: { mode }, set: changeMode)) {
+                Text(AerL10n.string("Dot")).tag(Mode.dot)
+                Text(AerL10n.string("Icon")).tag(Mode.icon)
+                Text(AerL10n.string("Custom")).tag(Mode.custom)
+            }.labelsHidden().pickerStyle(.segmented)
+            .inspectTabsLayout("settings-space-mode")
+            .padding(.bottom, 7)
+            // Reveal the grid above the swatches, leaving room for the field's focus ring.
+            ZStack(alignment: .top) {
+                if mode == .icon {
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(SpaceMarkers.icons, id: \.symbol) { icon in
+                            choice(icon.symbol, label: AerL10n.string(icon.label))
+                        }
+                    }
+                    .padding(.vertical, 7)
+                    .transition(.offset(x: -12).combined(with: .opacity))
+                } else if mode == .custom {
+                    customEditor
+                        .padding(.vertical, 7)
+                        .transition(.offset(x: 12).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, 6)
+            .clipped()
+            .padding(.horizontal, -6)
+            .padding(.bottom, 7)
+            HStack(spacing: 6) {
+                ForEach(SpaceMarkers.colors.indices, id: \.self) { index in
+                    let tint = SpaceMarkers.colors[index]
+                    let selected = color == index
+                    let name = AerL10n.string(SpaceMarkers.colorNames[index])
+                    Button { color = index } label: {
+                        let adaptive = index == BrowserSpace.monochrome
+                        let outline = index == BrowserSpace.black && scheme == .dark ? Color.white : tint
+                        Circle().fill(tint).frame(width: 22, height: 22)
+                            .overlay {
+                                if adaptive {
+                                    HStack(spacing: 0) { Color.black; Color.white }.clipShape(Circle())
+                                }
+                                if adaptive || index == BrowserSpace.black {
+                                    Circle().strokeBorder(Color.primary.opacity(0.35), lineWidth: 1)
+                                }
+                                if selected {
+                                    Circle().strokeBorder(outline, lineWidth: 1.5).frame(width: 30, height: 30)
+                                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(Color.white)
+                                        .shadow(color: adaptive ? .black : .clear, radius: 1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 34).contentShape(Rectangle())
+                    }.buttonStyle(SpaceChoiceButtonStyle(animates: animates))
+                        .help(name).accessibilityLabel(name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private var customEditor: some View {
+        VStack(spacing: 10) {
+            HStack {
+                TextField(AerL10n.string("Letter or emoji"), text: Binding(
+                    get: {
+                        let value = mode == .custom ? symbol : lastCustom
+                        return value == "text:✦" ? "" : String(value.dropFirst(SpaceMarkers.prefix.count))
+                    },
+                    set: { value in
+                        guard mode == .custom else { return }
+                        let old = String(symbol.dropFirst(SpaceMarkers.prefix.count))
+                        let entry = value.count > 1 && value.hasPrefix(old) ? String(value.dropFirst()) : value
+                        symbol = SpaceMarkers.customSymbol(entry) ?? "text:✦"
+                    }))
+                    .textFieldStyle(.roundedBorder).focused($typing)
+                    .accessibilityIdentifier("aer-space-custom-symbol")
+                Button {
+                    typing = true
+                    DispatchQueue.main.async {
+                        (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+                        NSApp.orderFrontCharacterPalette(nil)
+                    }
+                } label: { Label(AerL10n.string("Emoji"), systemImage: "face.smiling") }
+                .fixedSize()
+                .help(AerL10n.string("Emoji & Symbols"))
+            }
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(["✦", "☀", "☾", "⚡", "☁", "∞", "🪐", "🌊", "🧩", "🍒", "🪴", "🎧"], id: \.self) { glyph in
+                    choice(SpaceMarkers.prefix + glyph, label: glyph)
+                }
+            }
+        }
+    }
+
+    private func choice(_ value: String, label: String) -> some View {
+        let selected = value == symbol
+        let blackOnDark = color == BrowserSpace.black && scheme == .dark
+        let fill = SpaceMarkers.tile(color, scheme: scheme, opacity: selected ? 0.16 : 0.055)
+        return Button { symbol = value } label: {
+            SpaceMark(symbol: value, color: color, size: 17, hasTile: true)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background(blackOnDark && selected ? Color(white: 0.88) : fill, in: RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(blackOnDark ? Color.white : SpaceMarkers.colors[color], lineWidth: 1.5)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SpaceChoiceButtonStyle(animates: animates))
+        .accessibilityLabel(label).help(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 }
 
 private struct SpaceChoiceButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let animates: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
+            .scaleEffect(configuration.isPressed && animates ? 0.92 : 1)
             .opacity(configuration.isPressed ? 0.7 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(animates ? .easeOut(duration: 0.14) : nil, value: configuration.isPressed)
     }
 }
 
 private struct SpaceNameField: NSViewRepresentable {
     @Binding var text: String
-    let placeholder: String
+    let label: String
     let submit: () -> Void
     let cancel: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField(string: text)
         field.isBordered = false
+        field.focusRingType = .none
         field.drawsBackground = false
-        field.placeholderString = placeholder
-        field.setAccessibilityLabel(placeholder)
+        field.setAccessibilityLabel(label)
+        field.identifier = NSUserInterfaceItemIdentifier("aer-space-name")
         field.delegate = context.coordinator
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak field] in
             guard let field, let window = field.window else { return }
@@ -2979,12 +3876,39 @@ private struct SpaceNameField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
+        context.coordinator.updateCaret(field)
+    }
+    static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) {
+        coordinator.restoreCaret()
     }
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: SpaceNameField
         init(_ parent: SpaceNameField) { self.parent = parent }
+        // AppKit lends the same field editor to other controls in this window.
+        private weak var editor: NSTextView?
+        private var originalColor: NSColor?
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            updateCaret(field)
+        }
         func controlTextDidChange(_ notification: Notification) {
-            if let field = notification.object as? NSTextField { parent.text = field.stringValue }
+            guard let field = notification.object as? NSTextField else { return }
+            parent.text = field.stringValue
+            updateCaret(field)
+        }
+        func controlTextDidEndEditing(_ notification: Notification) { restoreCaret() }
+        func restoreCaret() {
+            if let originalColor { editor?.insertionPointColor = originalColor }
+            editor = nil
+            originalColor = nil
+        }
+        func updateCaret(_ field: NSTextField) {
+            guard let current = field.currentEditor() as? NSTextView else { return }
+            if editor !== current {
+                editor = current
+                originalColor = current.insertionPointColor
+            }
+            current.insertionPointColor = field.stringValue.isEmpty ? .labelColor : .clear
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             if selector == #selector(NSResponder.insertNewline(_:)) { parent.submit(); return true }
@@ -3062,23 +3986,41 @@ private extension BrowserModel.SiteDataScope.ClearTarget {
     @FocusState private var keyboardActive: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(url.host ?? origin).font(.system(size: 15, weight: .semibold))
-                .lineLimit(1).truncationMode(.middle)
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Group {
+                    if let icon = model.pageIcons[model.activeID] {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                    } else {
+                        Image(systemName: "globe").font(.system(size: 20))
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .padding(9)
+                .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(url.host ?? origin).font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    connectionStatus
+                }
+            }
+            HStack(spacing: 6) {
                 Text(url.absoluteString)
-                    .lineLimit(2).truncationMode(.middle)
+                    .lineLimit(1).truncationMode(.middle)
                     .textSelection(.enabled)
                     .foregroundStyle(palette.subtle)
+                    .help(url.absoluteString)
                 Spacer(minLength: 0)
                 Button { _ = model.copyCurrentPageLink() } label: {
-                    Image(systemName: "document.on.document")
+                    Image(systemName: "doc.on.doc").frame(width: 28, height: 28)
                 }
+                .buttonStyle(AerControlButtonStyle(palette: palette))
                 .help(AerL10n.string("Copy link"))
                 .accessibilityLabel(AerL10n.string("Copy link"))
             }
-            connectionStatus
-            Divider()
+            .padding(.leading, 10).padding(.trailing, 3).padding(.vertical, 3)
+            .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
             siteControls
             if let domain = confirmingCookieDomain ?? cookieDomain {
                 Divider()
@@ -3086,10 +4028,11 @@ private extension BrowserModel.SiteDataScope.ClearTarget {
             }
         }
         .font(.system(size: 12))
-        .padding(14)
-        .frame(width: 322)
+        .padding(16)
+        .frame(width: 346)
         .foregroundStyle(palette.ink)
         .background(palette.floating)
+        .tint(palette.controlAccent)
         .focusable()
         .focusEffectDisabled()
         .focused($keyboardActive)
@@ -3104,24 +4047,42 @@ private extension BrowserModel.SiteDataScope.ClearTarget {
         let secure = model.isCurrentSiteConnectionSecure(for: url)
         let title = isHTTP ? "Unsecured connection (HTTP)" : secure ? "HTTPS connection" : "Secure connection not confirmed"
         let icon = isHTTP ? "exclamationmark.triangle" : secure ? "lock" : "info.circle"
-        return Label(AerL10n.string(title), systemImage: icon)
-            .foregroundStyle(isHTTP ? Color.orange : palette.subtle)
+        let color = isHTTP ? palette.ink : secure ? palette.success : palette.subtle
+        return HStack(spacing: 4) {
+            Image(systemName: icon).accessibilityHidden(true)
+            Text(AerL10n.string(title)).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(color)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background((isHTTP ? Color.orange : color).opacity(0.12), in: Capsule())
+    }
+
+    private func controlLabel(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(palette.subtle)
+                .accessibilityHidden(true)
+            Text(AerL10n.string(title))
+        }
     }
 
     private var siteControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(AerL10n.string("Block ads and trackers"), isOn: Binding(get: {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(get: {
                 model.isContentBlockingEnabled(forOrigin: origin)
-            }, set: { model.setContentBlockingEnabled($0, forOrigin: origin) }))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .disabled(!model.preferences.blockAds)
+            }, set: { model.setContentBlockingEnabled($0, forOrigin: origin) })) {
+                controlLabel("Block ads and trackers", symbol: "shield")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(!model.preferences.blockAds)
             if !model.preferences.blockAds {
                 Text(AerL10n.string("Content blocking is off in Settings."))
                     .font(.system(size: 11)).foregroundStyle(palette.subtle)
             }
-            permission("Camera", keyPath: \.camera)
-            permission("Microphone", keyPath: \.microphone)
+            permission("Camera", symbol: "video", keyPath: \.camera)
+            permission("Microphone", symbol: "mic", keyPath: \.microphone)
             if let error = model.permissionSaveError {
                 Text(error).font(.system(size: 11)).foregroundStyle(palette.subtle)
             }
@@ -3129,9 +4090,9 @@ private extension BrowserModel.SiteDataScope.ClearTarget {
         .disabled(!model.canManageWebsites)
     }
 
-    private func permission(_ title: String, keyPath: WritableKeyPath<SitePermissions, SitePermissionChoice>) -> some View {
+    private func permission(_ title: String, symbol: String, keyPath: WritableKeyPath<SitePermissions, SitePermissionChoice>) -> some View {
         HStack {
-            Text(AerL10n.string(title))
+            controlLabel(title, symbol: symbol)
             Spacer()
             SitePermissionPicker(model: model, title: AerL10n.string(title), origin: origin, keyPath: keyPath)
                 .frame(width: 120)
@@ -3161,9 +4122,13 @@ private extension BrowserModel.SiteDataScope.ClearTarget {
             Text(AerL10n.string("Clearing website data…"))
                 .foregroundStyle(palette.subtle)
         } else {
-            Button(AerL10n.string("Clear cookies…")) { confirmingCookieDomain = domain }
-                .disabled(!model.canManageWebsites)
-                .accessibilityIdentifier("aer-site-clear-cookies")
+            Button { confirmingCookieDomain = domain } label: {
+                controlLabel("Clear cookies…", symbol: "trash")
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            }
+            .buttonStyle(AerControlButtonStyle(palette: palette))
+            .disabled(!model.canManageWebsites)
+            .accessibilityIdentifier("aer-site-clear-cookies")
         }
     }
 

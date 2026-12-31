@@ -1,11 +1,20 @@
 import AppKit
 import Foundation
+import QuartzCore
 import WebKit
+
+enum SleepInspection {
+    case ready(PageSleepSnapshot)
+    case playback, unavailable
+}
 
 struct PageSleepSnapshot {
     let url: URL
     let scrollPosition: CGPoint
     fileprivate let generation: Int
+    fileprivate let document: UUID
+    let needsConfirmation: Bool
+    let permitsWakePreview: Bool
 }
 
 /// A page can capture for a cross-origin frame. Keep the requesting origins
@@ -61,19 +70,206 @@ struct MediaCaptureOrigins {
     var mustStopMicrophone: Bool { microphone.mustStop }
 }
 
+@MainActor final class TabOverviewSnapshots {
+    private struct Entry {
+        let id: String
+        let url: URL
+        let image: NSImage
+    }
+
+    private var entries: [Entry] = []
+    private var pending: [String: UUID] = [:]
+
+    func invalidate(_ id: String) {
+        pending[id] = nil
+        entries.removeAll { $0.id == id }
+    }
+
+    func removeAll() {
+        pending.removeAll()
+        entries.removeAll()
+    }
+
+    func image(for id: String, url: URL?) -> NSImage? {
+        guard let url else { return nil }
+        return entries.first { $0.id == id && $0.url == url }?.image
+    }
+
+    func capture(id: String, view: WKWebView, completion: ((NSImage) -> Void)? = nil) {
+        guard pending[id] == nil, view.window != nil, !view.isLoading,
+              let url = view.url, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              view.bounds.width >= 40, view.bounds.height >= 40 else { return }
+        let config = WKSnapshotConfiguration()
+        // Bound portrait and narrow panes as well as landscape windows.
+        let scale = min(1, 840 / max(view.bounds.width, view.bounds.height))
+        config.snapshotWidth = NSNumber(value: Double(view.bounds.width * scale))
+        config.afterScreenUpdates = false
+        let ticket = UUID()
+        pending[id] = ticket
+        view.takeSnapshot(with: config) { [weak self, weak view] image, _ in
+            guard let self, self.pending[id] == ticket else { return }
+            self.pending[id] = nil
+            guard let view, view.url == url, let image else { return }
+            self.entries.removeAll { $0.id == id }
+            self.entries.append(Entry(id: id, url: url, image: image))
+            if self.entries.count > 14 { self.entries.removeFirst(self.entries.count - 14) }
+            completion?(image)
+        }
+    }
+}
+
+enum PageReveal {
+    static let animationKey = "aer-page-reveal"
+    // Core Animation stores CATransition under this key regardless of the caller's key.
+    static let transitionKey = "transition"
+
+    static var systemLimitsMotion: Bool {
+        let info = ProcessInfo.processInfo
+        return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+    }
+
+    static func enabled(_ appearance: BrowserAppearance, reduceMotion: Bool, powerLimited: Bool) -> Bool {
+        appearance.interfaceAnimations && !reduceMotion && !(appearance.savePower && powerLimited)
+    }
+
+    // A short ramp on both ends avoids an abrupt jump in luminance when
+    // crossing from a dark site to a light one, or back again.
+    static var timing: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.34, 0.04, 0.36, 1)
+    }
+
+    static let switchDuration = 0.17
+
+    static func crossfade(on layer: CALayer) {
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = switchDuration
+        fade.timingFunction = timing
+        layer.add(fade, forKey: transitionKey)
+    }
+
+    // Only affect the presentation layer. WebKit remains fully interactive,
+    // even if a replacement navigation interrupts the animation.
+    static func play(on layer: CALayer) {
+        // A first paint during a tab crossfade must not dim the incoming
+        // page a second time, exposing the window background mid-transition.
+        guard !(layer.superlayer?.animation(forKey: transitionKey) is CATransition) else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.62
+        fade.toValue = layer.opacity
+        fade.duration = 0.18
+        fade.timingFunction = timing
+        layer.add(fade, forKey: animationKey)
+    }
+}
+
 @MainActor final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     let id: String
     let webView: WKWebView
     private weak var model: BrowserModel?
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+    func activateMusicSource() {
+        guard !stopped, let model, model.activeID != id else { return }
+        model.activatePage(id)
+    }
+    #endif
     private var observations: [NSKeyValueObservation] = []
+    private var stateUpdateQueued = false
+
+    private func queueStateUpdate() {
+        guard !stateUpdateQueued, !stopped else { return }
+        stateUpdateQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.stateUpdateQueued = false
+            self.model?.webStateChanged(self.id)
+        }
+    }
+
     private let iconLoader = SiteIconLoader()
     private let documentReadyHandler = DocumentReadyHandler()
     private static let documentReadyName = "aerDocumentReady"
+    private static let contextLinkName = "aerContextLink"
     private static let scrollPositionName = "aerScrollPosition"
+    private var permitsSnapshot = false
+    var canCapturePreview: Bool {
+        permitsSnapshot && canInspectForSleep && model?.isPrivate == false && wakeCover == nil
+    }
+
+    private final class WakeCover: NSImageView {
+        weak var owner: WebPage?
+
+        // A click on a stale frame must not activate an unrelated live link.
+        override func mouseDown(with event: NSEvent) { owner?.dismissWakeCover() }
+        override func rightMouseDown(with event: NSEvent) { owner?.dismissWakeCover() }
+        override func scrollWheel(with event: NSEvent) {
+            owner?.dismissWakeCover()
+            owner?.webView.scrollWheel(with: event)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            owner?.wakeCover === self ? super.hitTest(point) : nil
+        }
+    }
+
+    private var wakeCover: WakeCover?
+    private var wakeURL: URL?
+    private var wakeStartGeneration = 0
+
+    func prepareWake(_ image: NSImage?, url: URL, icon: NSImage?) {
+        let cover = WakeCover()
+        cover.owner = self
+        cover.setAccessibilityElement(false)
+        if let image {
+            cover.identifier = NSUserInterfaceItemIdentifier("aer-wake-cover")
+            cover.imageScaling = .scaleAxesIndependently
+            cover.image = image
+        } else {
+            // No screenshot is retained for sensitive pages. Use only the
+            // existing tab icon, without requesting anything from the site.
+            cover.identifier = NSUserInterfaceItemIdentifier("aer-wake-icon")
+            cover.imageScaling = .scaleNone
+            let mark = icon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+            let badge = mark?.copy() as? NSImage
+            badge?.size = NSSize(width: 28, height: 28)
+            cover.image = badge
+        }
+        cover.autoresizingMask = [.width, .height]
+        cover.wantsLayer = true
+        wakeURL = url
+        wakeStartGeneration = navigationGeneration
+        wakeCover = cover
+        // A stalled or script-free document must never retain the preview.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self, weak cover] in
+            if let self, self.wakeCover === cover { self.dismissWakeCover() }
+        }
+    }
+
+    func mountWakeCover(in host: NSView) {
+        guard let cover = wakeCover, cover.superview !== host, webView.superview === host else { return }
+        cover.frame = host.bounds
+        host.addSubview(cover, positioned: .above, relativeTo: webView)
+    }
+
+    func dismissWakeCover(animated: Bool = false) {
+        guard let cover = wakeCover else { return }
+        wakeURL = nil
+        wakeCover = nil
+        guard animated, cover.window != nil else { cover.removeFromSuperview(); return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            context.timingFunction = PageReveal.timing
+            cover.animator().alphaValue = 0
+        } completionHandler: { cover.removeFromSuperview() }
+    }
+
     private var documentCommitted = false
     private var documentIsReady = false
     private var navigationIsPending = false
     private(set) var navigationGeneration = 0
+    #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+    private var backHistorySnapshotURL: URL?
+    #endif
     private var fetchedIconGeneration: Int?
     private var activeNavigation: WKNavigation?
     private var iconRequested = false
@@ -90,6 +286,7 @@ struct MediaCaptureOrigins {
     private var pendingNavigationCanReload = false
     private var currentDocumentCanReload = false
     private var hasVisitedMultipleOrigins = false
+    private let instanceID = UUID()
     private var hasRelatedWindow = false
     private var pendingDialogSheets: [NSWindow] = []
     private weak var websiteDialogSheet: NSWindow?
@@ -138,41 +335,75 @@ struct MediaCaptureOrigins {
         return origin
     }
 
-    /// Query only when the model's inactivity timer expires. Failure to inspect
-    /// an unresponsive page keeps it alive rather than risking an unsent draft.
-    func sleepSnapshot() async -> PageSleepSnapshot? {
-        guard canInspectForSleep, let url = webView.url else { return nil }
+    // A manual request may include a provisional navigation. Bind consent to
+    // the same renderer, navigation generation and destination, even on reload.
+    func matchesSleepDocument(_ snapshot: PageSleepSnapshot) -> Bool {
+        !stopped && instanceID == snapshot.document && navigationGeneration == snapshot.generation &&
+            effectiveURL == snapshot.url
+    }
+
+    func sleepSnapshot(manual: Bool = false) async -> PageSleepSnapshot? {
+        guard case let .ready(snapshot) = await inspectSleep(manual: manual) else { return nil }
+        return snapshot
+    }
+
+    func inspectSleep(manual: Bool) async -> SleepInspection {
+        guard !stopped, let url = effectiveURL,
+              manual || (canInspectForSleep && !hasVisitedMultipleOrigins) else { return .unavailable }
         let generation = navigationGeneration
         return await withCheckedContinuation { continuation in
             let request = PageSleepRequest(continuation)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { request.finish(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { request.finish(.unavailable) }
             webView.requestMediaPlaybackState { [weak self] state in
-                guard !request.finished, let self, self.canInspectForSleep,
-                      self.navigationGeneration == generation, state == .none else {
-                    request.finish(nil); return
+                guard !request.finished, let self, !self.stopped,
+                      self.navigationGeneration == generation,
+                      manual || (state == .none && self.canInspectForSleep) else {
+                    request.finish(.unavailable); return
                 }
                 self.webView.evaluateJavaScript(Self.sleepInspectionScript, in: nil, in: .defaultClient) { [weak self] result in
-                    guard !request.finished, let self, self.canInspectForSleep,
-                          self.navigationGeneration == generation, self.webView.url == url,
-                          case .success(let value) = result, let snapshot = value as? [String: Any],
-                          snapshot["safe"] as? Bool == true,
-                          let x = snapshot["x"] as? Double, let y = snapshot["y"] as? Double,
-                          x.isFinite, y.isFinite, x >= 0, y >= 0 else {
-                        request.finish(nil); return
+                    guard !request.finished, let self, !self.stopped,
+                          self.navigationGeneration == generation, self.effectiveURL == url else {
+                        request.finish(.unavailable); return
                     }
-                    request.finish(PageSleepSnapshot(url: url, scrollPosition: CGPoint(x: x, y: y), generation: generation))
+                    let info = (try? result.get()) as? [String: Any]
+                    // A paused WebKit session may coexist with a playing element.
+                    if state == .playing || info?["playing"] as? Bool == true {
+                        guard manual && info?["silentVideoOnly"] as? Bool == true else {
+                            request.finish(.playback); return
+                        }
+                    }
+                    let x = info?["x"] as? Double ?? .nan
+                    let y = info?["y"] as? Double ?? .nan
+                    let validPosition = x.isFinite && y.isFinite && x >= 0 && y >= 0
+                    // Discarding tab-local state needs consent even when its
+                    // last frame is safe to display after that consent.
+                    let clean = self.canInspectForSleep && !self.hasVisitedMultipleOrigins && state == .none &&
+                        info?["safe"] as? Bool == true && validPosition
+                    let safe = clean && info?["temporaryState"] as? Bool == false
+                    let preview = clean && info?["preview"] as? Bool == true && self.canCapturePreview
+                    guard manual || safe else { request.finish(.unavailable); return }
+                    let position = validPosition ? CGPoint(x: x, y: y) : .zero
+                    request.finish(.ready(PageSleepSnapshot(url: url, scrollPosition: position, generation: generation,
+                        document: self.instanceID, needsConfirmation: !safe, permitsWakePreview: preview)))
                 }
             }
         }
     }
 
     func isCurrentSleepSnapshot(_ snapshot: PageSleepSnapshot) -> Bool {
-        canInspectForSleep && navigationGeneration == snapshot.generation && webView.url == snapshot.url
+        canInspectForSleep && matchesSleepDocument(snapshot)
+    }
+
+    // A provisional or POST document must never be replayed by restoring its
+    // history item. After confirmation, wake it with the saved address only.
+    var restorableSleepHistory: Any? {
+        guard currentDocumentCanReload, documentCommitted, !navigationIsPending, navigationURL == nil else { return nil }
+        return webView.interactionState
     }
 
     private var canInspectForSleep: Bool {
         !stopped && documentCommitted && documentIsReady && !navigationIsPending && !webView.isLoading &&
-        currentDocumentCanReload && !hasRelatedWindow && !hasVisitedMultipleOrigins && pendingDialogSheets.isEmpty &&
+        currentDocumentCanReload && !hasRelatedWindow && pendingDialogSheets.isEmpty &&
         webView.fullscreenState == .notInFullscreen &&
         webView.cameraCaptureState == .none && webView.microphoneCaptureState == .none &&
         ["http", "https"].contains(webView.url?.scheme?.lowercased() ?? "") && navigationURL == nil
@@ -295,52 +526,59 @@ struct MediaCaptureOrigins {
 
     private static let sleepInspectionScript = """
         (() => {
+            const position = {x: scrollX, y: scrollY};
+            const playing = Array.from(document.querySelectorAll('video, audio')).filter(m => !m.paused && !m.ended);
+            if (playing.length) {
+                // Silent autoplay banners are not music. Keep ambiguous embedded players protected.
+                const silentVideoOnly = playing.every(m => m.tagName === 'VIDEO' && (m.muted || m.volume === 0)) &&
+                    !document.querySelector('iframe, frame, object, embed');
+                return {...position, safe: false, playing: true, silentVideoOnly};
+            }
             const activity = window.__aerSleepActivity;
             if (!activity || activity.edited || document.readyState !== 'complete' || window.opener ||
-                document.designMode === 'on' || document.querySelector('iframe, frame, object, embed')) return {safe: false};
+                document.designMode === 'on') return {...position, safe: false};
             // A new WKWebView has a different sessionStorage namespace even
             // after native history restoration. Keep tab-scoped login/drafts
             // alive rather than losing them during automatic discard.
-            if (window.sessionStorage.length > 0) return {safe: false};
+            const embedded = !!document.querySelector('iframe, frame, object, embed');
+            let temporaryState = window.sessionStorage.length > 0 || embedded;
             for (const control of document.querySelectorAll('input, textarea, select')) {
                 if (control.tagName === 'SELECT') {
                     const options = Array.from(control.options);
                     const hasDefault = options.some(option => option.defaultSelected);
+                    // A script may select the site's initial language. Preserve
+                    // the sleep warning and keep checking for actual drafts.
                     if (options.some((option, index) => option.selected !== (hasDefault ? option.defaultSelected : !control.multiple && index === 0)))
-                        return {safe: false};
+                        temporaryState = true;
                 } else if (control.type === 'checkbox' || control.type === 'radio') {
-                    if (control.checked !== control.defaultChecked) return {safe: false};
+                    if (control.checked !== control.defaultChecked) temporaryState = true;
                 } else if (control.type === 'file') {
-                    if (control.files && control.files.length) return {safe: false};
-                } else if (control.value !== control.defaultValue) return {safe: false};
+                    if (control.files && control.files.length) return {...position, safe: false};
+                } else if (control.value !== control.defaultValue) return {...position, safe: false};
             }
-            for (const media of document.querySelectorAll('video, audio'))
-                if (!media.paused && !media.ended) return {safe: false};
-            return {safe: true, x: window.scrollX, y: window.scrollY};
+            return {safe: true, temporaryState, preview: !embedded, ...position};
         })();
         """
 
-    init(id: String, model: BrowserModel, websiteDataStore: WKWebsiteDataStore? = nil,
-         configuration suppliedConfiguration: WKWebViewConfiguration? = nil,
-         inheritedContentBlockingURL: URL? = nil) {
-        self.id = id
-        self.model = model
-        self.inheritedContentBlockingURL = inheritedContentBlockingURL
-        self.contentBlockingURL = inheritedContentBlockingURL
-        hasRelatedWindow = suppliedConfiguration != nil
+    private static let userAgentSuffix: String = {
+        // Bare WKWebView omits Safari's compatibility tokens. Some sites then
+        // return fallback pages. Use the installed system Safari version while
+        // retaining aer's identity; the engine remains the system WebKit.
+        let safariURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari")
+        let version = safariURL.flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String }
+        let validVersion = version.flatMap { value in
+            value.count <= 32 && value.range(of: "^[0-9]+(?:\\.[0-9]+)*$", options: .regularExpression) != nil ? value : nil
+        }
+        return validVersion.map { "Version/\($0) Safari/605.1.15 aer/0.1" } ?? "Safari/605.1.15 aer/0.1"
+    }()
+
+    static func makeEmptyView(model: BrowserModel, websiteDataStore: WKWebsiteDataStore?,
+                              configuration suppliedConfiguration: WKWebViewConfiguration? = nil) -> WKWebView {
         let configuration = suppliedConfiguration ?? WKWebViewConfiguration()
         if suppliedConfiguration == nil {
             configuration.websiteDataStore = websiteDataStore ?? .default()
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-            // Bare WKWebView omits Safari's compatibility tokens. Some sites then
-            // return fallback pages. Use the installed system Safari version while
-            // retaining aer's identity; the engine remains the system WebKit.
-            let safariURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari")
-            let version = safariURL.flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String }
-            let validVersion = version.flatMap { value in
-                value.count <= 32 && value.range(of: "^[0-9]+(?:\\.[0-9]+)*$", options: .regularExpression) != nil ? value : nil
-            }
-            configuration.applicationNameForUserAgent = validVersion.map { "Version/\($0) Safari/605.1.15 aer/0.1" } ?? "Safari/605.1.15 aer/0.1"
+            configuration.applicationNameForUserAgent = Self.userAgentSuffix
         }
         // DOM fullscreen is opt-in for WKWebView (public since macOS 12.3).
         // Normalize related website-created configurations as well as new tabs;
@@ -350,7 +588,23 @@ struct MediaCaptureOrigins {
         // page needs its own handler while preserving WebKit's related view.
         configuration.userContentController = WKUserContentController()
         if !model.isPrivate { model.extensionHost?.configure(configuration) }
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        return WKWebView(frame: .zero, configuration: configuration)
+    }
+
+    init(id: String, model: BrowserModel, websiteDataStore: WKWebsiteDataStore? = nil,
+         preparedView: WKWebView? = nil, configuration suppliedConfiguration: WKWebViewConfiguration? = nil,
+         inheritedContentBlockingURL: URL? = nil) {
+        self.id = id
+        self.model = model
+        self.inheritedContentBlockingURL = inheritedContentBlockingURL
+        self.contentBlockingURL = inheritedContentBlockingURL
+        hasRelatedWindow = suppliedConfiguration != nil
+        if suppliedConfiguration == nil, let preparedView {
+            webView = preparedView
+        } else {
+            webView = Self.makeEmptyView(model: model, websiteDataStore: websiteDataStore,
+                                         configuration: suppliedConfiguration)
+        }
         super.init()
         if !model.isPrivate, model.passwords.enabled {
             let bridge = PasswordDOMBridge(pageID: id, webView: webView, isActive: { [weak self] in
@@ -367,11 +621,30 @@ struct MediaCaptureOrigins {
             bridge.onSubmission = { [weak model] submission in model?.passwords.offerSave(submission) }
             bridge.onInvalidate = { [weak model] closing in model?.passwords.invalidate(pageID: id, closing: closing) }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(preparePeekMenu(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
         documentReadyHandler.owner = self
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+        if !model.isPrivate {
+            model.musicPlayback.install(on: webView)
+            model.islandPocket.installLinkTracking(on: webView)
+        }
+        #endif
         let controller = webView.configuration.userContentController
         controller.addUserScript(WKUserScript(source: Self.sleepActivityScript,
                                                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         controller.add(documentReadyHandler, contentWorld: .defaultClient, name: Self.documentReadyName)
+        controller.add(documentReadyHandler, contentWorld: .defaultClient, name: Self.contextLinkName)
+        // Only pass the clicked address to the native menu. No request is made on hover or right-click.
+        controller.addUserScript(WKUserScript(source: """
+            window.addEventListener('contextmenu', event => {
+                if (!event.isTrusted) return;
+                const link = event.composedPath().find(node => node.matches?.('a[href],area[href]'));
+                const href = link?.href;
+                window.webkit.messageHandlers.\(Self.contextLinkName).postMessage(
+                    typeof href === 'string' && href.length <= 8192 ? href : '');
+            }, true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         if !model.isPrivate || model.preferences.appearance.showReadingProgress {
             controller.add(documentReadyHandler, contentWorld: .defaultClient, name: Self.scrollPositionName)
             controller.addUserScript(WKUserScript(source: Self.scrollPositionScript,
@@ -386,11 +659,11 @@ struct MediaCaptureOrigins {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        // One navigation updates URL, title, progress and security together.
+        // Read the latest values once at the end of the main-queue turn.
         let changed: () -> Void = { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.model?.webStateChanged(self.id)
-            }
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.queueStateUpdate() } }
+            else { DispatchQueue.main.async { [weak self] in self?.queueStateUpdate() } }
         }
         observations = [
             webView.observe(\.cameraCaptureState, options: [.new]) { [weak self] _, _ in
@@ -458,11 +731,19 @@ struct MediaCaptureOrigins {
         // WebKit chooses the page/overscroll background from the document.
         // A site's deliberately light canvas must remain readable in dark chrome.
         webView.underPageBackgroundColor = nil
+        // Avoid starting a script evaluation in the empty initial document.
+        guard webView.url != nil || hasRequestedPageDarkening else { return }
         updatePageDarkening(enabled: dark
                             && (model?.preferences.appearance.darkenLightPages ?? false))
     }
 
+    // Once injected, a styled document may return from WebKit's back/forward
+    // cache. Until then ordinary theme switches need no script evaluation.
+    private var hasRequestedPageDarkening = false
+
     private func updatePageDarkening(enabled: Bool) {
+        guard enabled || hasRequestedPageDarkening else { return }
+        hasRequestedPageDarkening = true
         let script = """
         (() => {
             const marker = 'data-aer-darken-light-pages';
@@ -489,6 +770,9 @@ struct MediaCaptureOrigins {
 
     func stop() {
         stopped = true
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+        model?.musicPlayback.detach(webView)
+        #endif
         passwordBridge?.stop()
         passwordBridge = nil
         cancelContentPolicies()
@@ -500,8 +784,10 @@ struct MediaCaptureOrigins {
         iconLoader.cancel()
         navigationURL = nil
         endNavigation()
+        NotificationCenter.default.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
         documentReadyHandler.owner = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.documentReadyName, contentWorld: .defaultClient)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.contextLinkName, contentWorld: .defaultClient)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.scrollPositionName, contentWorld: .defaultClient)
         webView.stopLoading()
         observations.removeAll()
@@ -510,6 +796,7 @@ struct MediaCaptureOrigins {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        contextLink = nil
         if pendingScrollPosition != nil {
             if let intended = pendingScrollNavigation, intended !== navigation { clearPendingScrollPosition() }
             else { pendingScrollNavigation = navigation }
@@ -521,13 +808,22 @@ struct MediaCaptureOrigins {
         beginNavigation()
         activeNavigation = navigation
         iconRequested = false
-        model?.setPageIcon(id, image: nil)
+        if wakeURL == nil || navigationURL != wakeURL {
+            model?.setPageIcon(id, image: nil)
+        }
         model?.navigationStarted(id)
     }
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        if navigation === activeNavigation { dismissWakeCover() }
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard navigation === activeNavigation else { return }
         websiteDialogsSuppressed = false
         mediaCaptureOrigins = MediaCaptureOrigins()
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+        model?.musicPlayback.clear(webView)
+        #endif
         documentCommitted = true
         currentDocumentCanReload = pendingNavigationCanReload
         // sessionStorage belongs to the whole tab, with a separate namespace
@@ -544,7 +840,55 @@ struct MediaCaptureOrigins {
         pendingActionURL = nil
         model?.applySiteZoom(id, url: webView.url)
         model?.webStateChanged(id)
+        revealOnFirstPaint()
     }
+
+    private var canReveal: Bool {
+        guard let model, !stopped, webView.window != nil, model.visiblePageIDs.contains(id),
+              let scheme = webView.url?.scheme, scheme == "https" || scheme == "http" else { return false }
+        return PageReveal.enabled(model.preferences.appearance,
+                                  reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                                  powerLimited: PageReveal.systemLimitsMotion)
+    }
+
+    private func revealOnFirstPaint() {
+        guard wakeCover != nil || canReveal else { return }
+        let generation = navigationGeneration
+        let restoringPreview = wakeCover != nil
+        // Commit may precede the first meaningful pixels by seconds. The signal
+        // is advisory: neither loading nor interaction waits for the observer.
+        webView.callAsyncJavaScript("""
+            if (PerformanceObserver.supportedEntryTypes?.includes("paint")) {
+                const fresh = await new Promise(resolve => {
+                    const observer = new PerformanceObserver(list => {
+                        const paint = list.getEntriesByName("first-contentful-paint")[0];
+                        if (!paint) return;
+                        observer.disconnect();
+                        clearTimeout(timer);
+                        resolve(performance.now() - paint.startTime < 100);
+                    });
+                    const timer = setTimeout(() => { observer.disconnect(); resolve(false); }, 3000);
+                    observer.observe({type: "paint", buffered: true});
+                });
+                if (!fresh) return false;
+            } else {
+                if (document.readyState === "loading")
+                    await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, {once:true}));
+                await new Promise(resolve => requestAnimationFrame(resolve));
+            }
+            return !document.hidden && !window.__aerSleepActivity?.userInteracted;
+            """, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, generation == self.navigationGeneration else { return }
+            if restoringPreview {
+                self.dismissWakeCover(animated: self.canReveal)
+                return
+            }
+            guard case .success(let painted) = result, painted as? Bool == true, self.canReveal,
+                  let layer = self.webView.layer else { return }
+            PageReveal.play(on: layer)
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === activeNavigation else { return }
         documentIsReady = true
@@ -552,9 +896,20 @@ struct MediaCaptureOrigins {
         pendingActionURL = nil
         navigationIsPending = false
         model?.navigationFinished(id)
+        if let cover = wakeCover {
+            // Empty documents may never publish a contentful paint.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self, weak cover] in
+                if let self, self.wakeCover === cover { self.dismissWakeCover(animated: self.canReveal) }
+            }
+        }
         applyAppearance(effectiveDark: webView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
         requestIconIfNeeded()
         applyPendingScrollPosition()
+        #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+        if let model, model.backHistoryWebView === webView, let url = backHistorySnapshotURL {
+            model.backHistorySnapshots.capture(webView, url: url)
+        }
+        #endif
     }
 
     fileprivate func documentReady(_ message: WKScriptMessage) {
@@ -579,6 +934,12 @@ struct MediaCaptureOrigins {
     }
 
     private func beginNavigation() {
+        permitsSnapshot = false
+        if navigationGeneration != wakeStartGeneration || navigationURL != wakeURL { dismissWakeCover() }
+        webView.layer?.removeAnimation(forKey: PageReveal.animationKey)
+        #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+        backHistorySnapshotURL = nil
+        #endif
         model?.pageFind.invalidate(webView)
         model?.pagePrint.invalidate(webView)
         passwordBridge?.invalidateNavigation()
@@ -590,6 +951,8 @@ struct MediaCaptureOrigins {
     }
 
     private func endNavigation() {
+        dismissWakeCover()
+        webView.layer?.removeAnimation(forKey: PageReveal.animationKey)
         model?.pageFind.invalidate(webView)
         model?.pagePrint.invalidate(webView)
         passwordBridge?.invalidateNavigation()
@@ -677,6 +1040,9 @@ struct MediaCaptureOrigins {
         }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_MUSIC_TESTING
+        model?.musicPlayback.clear(webView)
+        #endif
         cancelContentPolicies()
         endNavigation()
         model?.passwords.invalidate(pageID: id, closing: true)
@@ -686,12 +1052,13 @@ struct MediaCaptureOrigins {
     /// Update only this engine's list; other native rules remain untouched.
     /// Changing protection never reloads documents, forms, media or POST bodies.
     func applyContentBlocking() {
+        let enabled = !stopped && model?.shouldBlockContent(at: contentBlockingURL ?? effectiveURL) == true
+        let desired = enabled ? model?.contentBlocker.preparedList : nil
+        guard desired !== appliedContentRules else { return }
         let controller = webView.configuration.userContentController
-        if let appliedContentRules { controller.remove(appliedContentRules); self.appliedContentRules = nil }
-        guard !stopped, let model, model.shouldBlockContent(at: contentBlockingURL ?? effectiveURL),
-              let list = model.contentBlocker.preparedList else { return }
-        controller.add(list)
-        appliedContentRules = list
+        if let appliedContentRules { controller.remove(appliedContentRules) }
+        if let desired { controller.add(desired) }
+        appliedContentRules = desired
     }
 
     private func restoreDocumentContentBlocking() {
@@ -759,7 +1126,8 @@ struct MediaCaptureOrigins {
             decisionHandler(.download)
             return
         }
-        if navigationAction.targetFrame?.isMainFrame == true, appendDeferredBackgroundLink(navigationAction) {
+        if navigationAction.targetFrame?.isMainFrame == true,
+           peekLink(navigationAction) || appendBackgroundLink(navigationAction) {
             decisionHandler(.cancel)
             return
         }
@@ -800,6 +1168,18 @@ struct MediaCaptureOrigins {
             // The final redirect destination controls subresources. Downloads
             // leave the visible document's existing protection unchanged.
             if navigationResponse.isForMainFrame {
+                #if AER_BUILD_PREVIEW || AER_BACK_HISTORY_TESTING
+                backHistorySnapshotURL = model?.isPrivate == false && BackHistorySnapshots.permits(navigationResponse.response)
+                    ? navigationResponse.response.url : nil
+                #endif
+                if let http = navigationResponse.response as? HTTPURLResponse {
+                    permitsSnapshot = (200..<300).contains(http.statusCode) &&
+                        http.value(forHTTPHeaderField: "Cache-Control")?.lowercased().contains("no-store") != true
+                }
+                if wakeURL != navigationResponse.response.url ||
+                    (!permitsSnapshot && wakeCover?.identifier?.rawValue == "aer-wake-cover") {
+                    dismissWakeCover()
+                }
                 contentBlockingURL = Self.contentBlockingContext(for: navigationResponse.response.url, inheriting: contentBlockingURL)
                 applyContentBlocking()
             }
@@ -834,24 +1214,80 @@ struct MediaCaptureOrigins {
         model?.webStateChanged(id)
     }
 
-    private func appendDeferredBackgroundLink(_ action: WKNavigationAction) -> Bool {
+    private struct ContextLink {
+        let url: URL
+        let origin: CGPoint?
+        let time = ProcessInfo.processInfo.systemUptime
+    }
+
+    private var contextLink: ContextLink?
+
+    private func takePeekOrigin() -> CGPoint? {
+        guard let click = model?.pendingPeekClick else { return nil }
+        model?.pendingPeekClick = nil
+        guard ProcessInfo.processInfo.systemUptime - click.time < 1,
+              let content = webView.window?.contentView,
+              webView.visibleRect.contains(webView.convert(click.point, from: nil)) else { return nil }
+        let local = content.convert(click.point, from: nil)
+        return CGPoint(x: local.x, y: content.isFlipped ? local.y : content.bounds.maxY - local.y)
+    }
+
+    fileprivate func recordContextLink(_ message: WKScriptMessage) {
+        guard !stopped, message.name == Self.contextLinkName, message.webView === webView else { return }
+        contextLink = nil
+        guard let raw = message.body as? String, let url = URL(string: raw), BrowserModel.canPeek(url) else { return }
+        contextLink = ContextLink(url: url, origin: takePeekOrigin())
+    }
+
+    // WebKit tracks its own menu rather than asking WKWebView for an NSView menu.
+    @objc private func preparePeekMenu(_ notification: Notification) {
+        guard let link = contextLink else { return }
+        contextLink = nil
+        guard !stopped, webView.window?.isKeyWindow == true,
+              ProcessInfo.processInfo.systemUptime - link.time < 1,
+              let menu = notification.object as? NSMenu,
+              menu.items.contains(where: { $0.identifier?.rawValue.contains("CopyLink") == true }) else { return }
+        let item = NSMenuItem(title: AerL10n.string("Peek Link"), action: #selector(peekFromMenu(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = link
+        item.identifier = NSUserInterfaceItemIdentifier("aer-peek-link")
+        item.image = NSImage(systemSymbolName: "eye", accessibilityDescription: nil)
+        menu.insertItem(item, at: 0)
+    }
+
+    @objc private func peekFromMenu(_ item: NSMenuItem) {
+        guard !stopped, let link = item.representedObject as? ContextLink else { return }
+        model?.showLinkPeek(link.url, openerID: id, origin: link.origin)
+    }
+
+    private func peekLink(_ action: WKNavigationAction) -> Bool {
+        guard !stopped, action.navigationType == .linkActivated, action.buttonNumber == 1,
+              action.modifierFlags.intersection([.command, .shift, .option, .control]) == .shift,
+              !action.shouldPerformDownload, action.request.httpMethod == "GET",
+              action.request.httpBody == nil, action.request.httpBodyStream == nil,
+              let url = action.request.url else { return false }
+        return model?.showLinkPeek(url, openerID: id, origin: takePeekOrigin()) == true
+    }
+
+    private func appendBackgroundLink(_ action: WKNavigationAction) -> Bool {
         let flags = action.modifierFlags.intersection([.command, .shift, .option, .control])
         // WKNavigationAction uses button masks, not NSEvent's button indexes.
         let primaryButton = 1 << 0
         let middleButton = 1 << 2
         let backgroundGesture = (action.buttonNumber == primaryButton && flags == .command) ||
             (action.buttonNumber == middleButton && flags.isEmpty)
-        // Only a same-frame navigation can become an independent background tab.
-        // Leave real new windows and their opener relationships to WebKit.
-        guard backgroundGesture, action.navigationType == .linkActivated,
+        // Preserve scripted popups, forms, subframes and downloads.
+        guard !stopped, backgroundGesture, action.navigationType == .linkActivated,
               action.sourceFrame.isMainFrame, !action.shouldPerformDownload else { return false }
-        return model?.appendDeferredBackgroundLink(action.request, openerID: id) == true
+        return model?.appendBackgroundLink(action.request, openerID: id) == true
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         // WebKit's automatic-window preference rejects unsolicited script popups.
         if navigationAction.targetFrame == nil {
+            // Only handle modified links after WebKit has allowed the new window.
+            if peekLink(navigationAction) || appendBackgroundLink(navigationAction) { return nil }
             hasRelatedWindow = true
             return model?.openFromWebsite(configuration: configuration, request: navigationAction.request, openerID: id,
                                           sourceOrigin: navigationAction.sourceFrame.securityOrigin)
@@ -992,14 +1428,14 @@ struct MediaCaptureOrigins {
 }
 
 @MainActor private final class PageSleepRequest {
-    private var continuation: CheckedContinuation<PageSleepSnapshot?, Never>?
+    private var continuation: CheckedContinuation<SleepInspection, Never>?
     var finished: Bool { continuation == nil }
 
-    init(_ continuation: CheckedContinuation<PageSleepSnapshot?, Never>) {
+    init(_ continuation: CheckedContinuation<SleepInspection, Never>) {
         self.continuation = continuation
     }
 
-    func finish(_ snapshot: PageSleepSnapshot?) {
+    func finish(_ snapshot: SleepInspection) {
         let completion = continuation
         continuation = nil
         completion?.resume(returning: snapshot)
@@ -1011,6 +1447,7 @@ struct MediaCaptureOrigins {
 @MainActor private final class DocumentReadyHandler: NSObject, WKScriptMessageHandler {
     weak var owner: WebPage?
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.recordContextLink(message)
         owner?.documentReady(message)
         owner?.scrollPositionChanged(message)
     }

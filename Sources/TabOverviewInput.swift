@@ -232,39 +232,4 @@ enum TabOverviewFramePacing {
         #endif
     }
 }
-
-@MainActor final class TabOverviewSnapshots: ObservableObject {
-    private struct Entry {
-        let id: String
-        let url: URL
-        let image: NSImage
-    }
-
-    private var entries: [Entry] = []
-    private var pending = Set<String>()
-
-    func image(for id: String, url: URL?) -> NSImage? {
-        guard let url else { return nil }
-        return entries.first { $0.id == id && $0.url == url }?.image
-    }
-
-    func capture(id: String, view: WKWebView, completion: ((NSImage) -> Void)? = nil) {
-        guard !pending.contains(id), view.window != nil, !view.isLoading,
-              let url = view.url, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              view.bounds.width >= 40, view.bounds.height >= 40 else { return }
-        let config = WKSnapshotConfiguration()
-        config.snapshotWidth = 720
-        config.afterScreenUpdates = false
-        pending.insert(id)
-        view.takeSnapshot(with: config) { [weak self, weak view] image, _ in
-            guard let self else { return }
-            self.pending.remove(id)
-            guard let view, view.url == url, let image else { return }
-            self.entries.removeAll { $0.id == id }
-            self.entries.append(Entry(id: id, url: url, image: image))
-            if self.entries.count > 14 { self.entries.removeFirst(self.entries.count - 14) }
-            completion?(image)
-        }
-    }
-}
 #endif

@@ -22,7 +22,7 @@ if [[ "$AER_DOWNLOAD_CONTROLS_MODE" != --run-only ]]; then
             -framework AppKit -framework SwiftUI -framework WebKit -framework Security
     }
     compile_download_controls Tests/DownloadsViewTests.swift -o .build/tests/downloads-view-tests
-    compile_aer_app_test .build/download-controls-module-cache Tests/DownloadArrivalTests.swift -o .build/tests/download-arrival-tests
+    compile_aer_app_test .build/download-controls-module-cache Tests/DownloadArrivalTests.swift -framework QuartzCore -o .build/tests/download-arrival-tests
 fi
 if [[ "$AER_DOWNLOAD_CONTROLS_MODE" != --compile-only ]]; then
     .build/tests/downloads-view-tests

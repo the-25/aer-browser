@@ -55,11 +55,13 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
         return (stream, trace)
     }
 
-    func drain() -> [Sample] {
+    func drain(keepLast: Bool = false) -> [Sample] {
         lock.lock()
         defer { lock.unlock() }
         let captured = frames
         frames.removeAll(keepingCapacity: true)
+        // ScreenCaptureKit can omit idle duplicates between the two switches.
+        if keepLast, let last = captured.last { frames.append(last) }
         return captured
     }
 
@@ -114,73 +116,40 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
     static func profile(_ all: [Sample], start: Double, fromTop: Bool, label: String) throws {
         let source: KeyPath<Sample, Double> = fromTop ? \.top : \.sidebar
         let target: KeyPath<Sample, Double> = fromTop ? \.sidebar : \.top
-        let oldPeak = all.map { $0[keyPath: source] }.max() ?? 0
-        let newPeak = all.map { $0[keyPath: target] }.max() ?? 0
-        try require(oldPeak > 40 && newPeak > 40, "Missing visible glyphs at either fixed endpoint: \(oldPeak), \(newPeak)")
-        let frames = all.filter { $0.time - start > -0.10 && $0.time - start < 0.51 }.map {
-            (t: 1000 * ($0.time - start), old: $0[keyPath: source] / oldPeak, new: $0[keyPath: target] / newPeak,
-             mid: $0.middle / min(oldPeak, newPeak))
-        }
-        // ScreenCaptureKit can omit idle duplicates, including the
-        // pre-click baseline; both real endpoint traces still must exist.
-        try require(frames.first.map { $0.old > 0.50 } == true &&
-                    frames.last.map { $0.old < 0.15 && $0.new > 0.85 } == true, "Expected both endpoint plateaus in the changing frames")
-        var distinct: [Int] = [0]
-        for i in frames.indices.dropFirst() {
-            let other = frames[distinct.last ?? 0]
-            let f = frames[i]
-            if max(abs(f.old - other.old), abs(f.new - other.new)) >= 0.025 { distinct.append(i) }
-        }
-        let changed = distinct.dropFirst().map { frames[$0] }
-        // Separate a material-color update after the blend from the cadence
-        // while opacity is actively changing. Keep a separate bound for it.
-        let finish = changed.firstIndex { $0.old < 0.035 && $0.new > 0.92 }
-        let blend = finish.map { Array(changed.prefix(through: $0)) } ?? changed
-        let gaps = zip(blend, blend.dropFirst()).map { $1.t - $0.t }
-        let materialJump = abs((blend.last?.new ?? 0) - (frames.last?.new ?? 0))
-        let completeGaps = zip(frames, frames.dropFirst()).map { $1.t - $0.t }.filter { $0 > 0 }
-        let cadence = completeGaps.sorted().dropFirst(completeGaps.count / 2).first ?? 0
-        let singleDark = frames.enumerated().filter { $0.element.old < 0.16 && $0.element.new < 0.16 }
-        let dark = singleDark.reduce(0.0) { span, sample in
-            sample.offset + 1 < frames.count ? span + frames[sample.offset + 1].t - sample.element.t : span
-        }
-        let mixed = frames.filter { $0.old >= 0.18 && $0.new >= 0.18 }.count
-        let weakOverlap = frames.contains { $0.old > 0.12 && $0.new > 0.12 }
-        let bothStrong = frames.contains { $0.old > 0.38 && $0.new > 0.38 }
-        let distinctMid = changed.filter { $0.old > 0.04 && $0.old < 0.96 || $0.new > 0.04 && $0.new < 0.96 }.count
-        let highestMid = frames.map(\.mid).max() ?? 0
-        let missed = cadence > 0 ? gaps.filter { $0 > 1.55 * cadence }.count : -1
-        let first = changed.first?.t ?? -1
-        let last = blend.last?.t ?? -1
-        let values = changed.map { String(format: "%.0f:%.2f/%.2f", $0.t, $0.old, $0.new) }.joined(separator: " ")
-        print(String(format:"DOCK %@ total=%d distinct=%d intermediate=%d deliveryMedian=%.1fms changeGapMax=%.1fms changeGapsOver1.55x=%d blank=%.1fms overlap=%d first=%.1fms last=%.1fms midpoint=%.2f materialJump=%.2f",label,frames.count,changed.count,distinctMid,cadence,gaps.max() ?? 0,missed,dark,mixed,first,last,highestMid,materialJump))
-        print("CURVE \(label) \(values)")
         let fromMaterial: KeyPath<Sample, Double> = fromTop ? \.topMaterial : \.sideMaterial
         let toMaterial: KeyPath<Sample, Double> = fromTop ? \.sideMaterial : \.topMaterial
-        let rounds = all.filter { $0.time - start > -0.11 && $0.time - start < 0.51 }
-        let materialValues = rounds.map { String(format: "%.0f:%.0f/%.0f(n%.0f/%.0f)",
+        let oldPeak = all.map { $0[keyPath: source] }.max() ?? 0
+        let newPeak = all.map { $0[keyPath: target] }.max() ?? 0
+        try require(oldPeak > 40 && newPeak > 40, "Missing visible glyphs at either endpoint: \(oldPeak), \(newPeak)")
+        // Switching layouts moves the whole viewport over 300 ms. Measure the
+        // rendered endpoints and frame delivery, not the old in-place toggle.
+        let changing = all.filter { $0.time >= start && $0.time < start + 0.30 }
+        let gaps = zip(changing, changing.dropFirst()).map { ($1.time - $0.time) * 1000 }
+        let pairs = zip(all, all.dropFirst())
+        let outgoing = pairs.filter { $1.time >= start && $1.time < start + 0.09 &&
+            $1[keyPath: source] > oldPeak * 0.88 }
+        let late = pairs.filter { $1.time > start + 0.30 && $1[keyPath: target] > newPeak * 0.83 }
+        let biggestStart = outgoing.map { abs($1[keyPath: fromMaterial] - $0[keyPath: fromMaterial]) }.max() ?? 0
+        let biggestLate = late.map { abs($1[keyPath: toMaterial] - $0[keyPath: toMaterial]) }.max() ?? 0
+        let values = all.map { String(format: "%.0f:%.2f/%.2f/%.2f", 1000 * ($0.time - start),
+            $0[keyPath: source] / oldPeak, $0[keyPath: target] / newPeak, $0.middle / min(oldPeak, newPeak)) }
+        print("CURVE \(label) \(values.joined(separator: " "))")
+        let materialValues = all.map { String(format: "%.0f:%.0f/%.0f(n%.0f/%.0f)",
             1_000 * ($0.time - start), $0[keyPath: fromMaterial], $0[keyPath: toMaterial], $0.topNeighbor, $0.sideNeighbor)
         }.joined(separator: " ")
-        let pairs = zip(rounds, rounds.dropFirst())
-        let late = pairs.filter { $1.time - start > 0.145 && $1[keyPath: target] > newPeak * 0.83 }
-        let biggestLate = late.map { abs($1[keyPath: toMaterial] - $0[keyPath: toMaterial]) }.max() ?? 0
-        let outgoing = pairs.filter { $1.time - start > 0 && $1.time - start < 0.09 &&
-            $1[keyPath: source] > oldPeak * 0.88 }
-        let biggestStart = outgoing.map { abs($1[keyPath: fromMaterial] - $0[keyPath: fromMaterial]) }.max() ?? 0
-        print(String(format:"CAPSULE %@ earlySourceStep=%.1f lateTargetStep=%.1f", label, biggestStart, biggestLate))
         print("MATERIAL \(label) \(materialValues)")
+        print(String(format: "DOCK %@ frames=%d maxGap=%.1fms earlySourceStep=%.1f lateTargetStep=%.1f",
+                     label, changing.count, gaps.max() ?? 0, biggestStart, biggestLate))
         if CommandLine.arguments.contains("--require-material") {
             try require(biggestStart <= 7 && biggestLate <= 7,
-                        "Native capsule and glyph must dissolve together without an abrupt start/end tint swap")
+                        "The toolbar must avoid abrupt tint changes at its endpoints")
         }
         if CommandLine.arguments.contains("--require-fluid") {
-            try require(highestMid < 0.24 && distinctMid >= 7 && weakOverlap && !bothStrong && dark <= cadence &&
-                        finish != nil && (gaps.max() ?? 999) < 44 && materialJump < 0.11 && first < 128 && last < 265,
-                        "The optimized replay must blend at the fixed endpoints without a visible trough or a long delivery gap")
+            try require(changing.count >= 7 && (gaps.max() ?? 999) < 44,
+                        "The layout switch must deliver intermediate frames without a long gap")
         }
     }
 }
-
 
 @main enum ToolbarDockReplay {
     @MainActor static func main() {
@@ -218,7 +187,6 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
         prefs.appearance.tabLayout = .left
         if CommandLine.arguments.contains("--no-glass") { prefs.appearance.glassStrength = 0 }
         model.updatePreferences(prefs)
-        let neighborID = model.activeID
         model.newPage()
         model.navigate(page)
         try await wait("Synthetic WebKit document loads") { !model.loading && model.currentPageLink == page.absoluteString }
@@ -239,7 +207,7 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
         try await wait("Settings search field probe") { probe("settings-search-field", in: settingsHost) != nil }
         try click("settings-search-field", in: settingsHost, window: settings)
         try await wait("Native Settings search editor receives focus") { settings.firstResponder is NSTextView }
-        for input in ["Move toolbar buttons with tabs", "\r"] {
+        for input in ["Tab position", "\r"] {
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: settings.windowNumber, context: nil,
                 characters: input, charactersIgnoringModifiers: input, isARepeat: false, keyCode: input == "\r" ? 36 : 0) else {
@@ -248,8 +216,8 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
             settings.sendEvent(event)
             await settle(155)
         }
-        try await wait("Settings search scrolls the actual toggle into view") {
-            guard let view = probe("settings-toolbar-with-tabs", in: settingsHost) else { return false }
+        try await wait("Settings search scrolls the layout picker into view") {
+            guard let view = probe("settings-tab-layout", in: settingsHost) else { return false }
             let r = view.convert(view.bounds, to: settingsHost)
             return settingsHost.bounds.contains(CGPoint(x: r.midX, y: r.midY))
         }
@@ -259,97 +227,99 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
             let r = v.convert(v.bounds, to: host)
             return host.isFlipped ? r : CGRect(x: r.minX, y: host.bounds.height - r.maxY, width: r.width, height: r.height)
         }
-        func setForCalibration(_ layout: TabLayout, _ docked: Bool, _ animates: Bool) {
-            var next = model.preferences
-            next.appearance.tabLayout = layout
-            next.appearance.moveToolbarButtonsWithTabs = docked
-            next.appearance.interfaceAnimations = animates
-            model.updatePreferences(next)
-        }
-        func sidebarGeometry() throws -> [CGFloat] {
-            let strip = try frame("tab-strip")
-            let active = try frame("tab-slot-" + pageID)
-            let neighbor = try frame("tab-slot-" + neighborID)
-            return [strip.minY, strip.maxY, active.midY, neighbor.midY]
-        }
-        func checkGlide(_ samples: [[CGFloat]], from start: [CGFloat], to end: [CGFloat],
-                        label: String, animated: Bool) throws {
-            for i in start.indices {
-                let span = end[i] - start[i]
-                try require(abs(span) > 15, "Replay requires a visibly displaced sidebar element")
-                let progress = ([start] + samples + [end]).map { ($0[i] - start[i]) / span }
-                let intermediate = progress.filter { (0.09...0.91).contains($0) }
-                let distinct = Set(intermediate.map { Int(($0 * 100).rounded()) }).count
-                let jump = zip(progress, progress.dropFirst()).map { abs($1 - $0) }.max() ?? 0
-                print("LAYOUT \(label) part=\(i) \(start[i])→\(end[i]) intermediate=\(distinct) maxStep=\(jump)")
-                if CommandLine.arguments.contains("--require-glide") {
-                    if animated {
-                        try require(distinct >= 3 && jump < 0.60 &&
-                                    zip(progress, progress.dropFirst()).allSatisfy { $1 >= $0 - 0.06 },
-                                    "\(label) sidebar part \(i) must glide without bounce, not jump: \(progress)")
-                    } else {
-                        try require(distinct == 0, "Motion disabled must keep sidebar reflow immediate")
-                    }
-                }
-            }
+        let measurePixels = ["--focus-control", "--require-material", "--require-fluid"].contains {
+            CommandLine.arguments.contains($0)
         }
         for layout in [TabLayout.left, .right] {
-            setForCalibration(layout, false, false)
-            await settle(365)
+            var next = model.preferences
+            next.appearance.selectTabLayout(layout)
+            next.appearance.tabSidebarWidth = layout == .left ? 156 : 267
+            next.appearance.sidebar.material = CommandLine.arguments.contains("--no-glass") ? .standard : .liquid
+            next.appearance.fillWindow = true
+            next.appearance.interfaceAnimations = false
+            next.appearance.selectTabLayout(.top)
+            model.updatePreferences(next)
+            await settle(300)
             let top = try frame("add-tab")
-            let unreserved = try sidebarGeometry()
-            let address = try frame("search-shell")
-            setForCalibration(layout, true, false)
-            await settle(160)
+            next.appearance.selectTabLayout(layout)
+            next.appearance.interfaceAnimations = true
+            model.updatePreferences(next)
+            await settle(520)
+            let rail = try frame("tab-sidebar-card")
+            let nav = try frame("toolbar-sidebar-navigation"), actions = try frame("toolbar-sidebar-actions")
+            try require(rail.contains(nav) && rail.contains(actions) && nav.maxY < actions.minY,
+                        "All controls belong in the sidebar")
             let side = try frame("add-tab")
-            let reserved = try sidebarGeometry()
-            try require(top != side && (try frame("search-shell")) == address, "Top address must not move during calibration")
-            setForCalibration(layout, false, false)
-            await settle(120)
-            setForCalibration(layout, false, true)
-            await settle(80)
-            guard let (stream, trace) = try await ToolbarDockReplayPixels.begin(in: browser, top: top, sidebar: side) else {
-                throw TestFailure(description: "Existing ScreenCaptureKit access required for isolated replay")
+            try require(rail.contains(side) && !side.intersects(top), "Replay needs two distinct button positions")
+            let capture = measurePixels ? try await ToolbarDockReplayPixels.begin(in: browser, top: top, sidebar: side) : nil
+            if measurePixels && capture == nil {
+                throw TestFailure(description: "Existing ScreenCaptureKit access required for compositor measurements")
             }
+            if capture != nil { await settle(150) }
             if CommandLine.arguments.contains("--focus-control") {
-                await settle(140)
                 browser.makeKeyAndOrderFront(nil)
                 await settle(150)
-                try require(browser.isKeyWindow, "The focus control must activate only the own browser")
+                try require(browser.isKeyWindow, "Focus should move to the browser")
                 settings.makeKeyAndOrderFront(nil)
                 await settle(170)
-                try require(settings.isKeyWindow, "The focus control must restore detached Settings")
-                ToolbarDockReplayPixels.profileFocus(trace.drain(), label: "\(layout)")
+                ToolbarDockReplayPixels.profileFocus(capture?.1.drain(keepLast: true) ?? [], label: "\(layout)")
             }
-            for index in 0..<4 {
-                await settle(130)
-                _ = trace.drain()
-                await settle(120)
-                try require(NSApp.keyWindow === settings && !browser.isKeyWindow, "Replay must be triggered from real detached Settings")
-                let start = ProcessInfo.processInfo.systemUptime
-                try click("settings-toolbar-with-tabs", in: settingsHost, window: settings)
-                var sidebarFrames: [[CGFloat]] = []
-                for _ in 0..<23 {
-                    await settle(12)
-                    sidebarFrames.append(try sidebarGeometry())
-                    try require((try frame("search-shell")) == address, "Address must remain still during sidebar reflow")
+            try require(NSApp.keyWindow === settings && !browser.isKeyWindow,
+                        "Replay must be triggered from detached Settings")
+            try require(probe("settings-address-with-tabs", in: settingsHost) == nil &&
+                        probe("settings-music-with-tabs", in: settingsHost) == nil,
+                        "The fixed sidebar controls should not offer placement toggles")
+            for target in [TabLayout.top, layout] {
+                guard let index = TabLayout.allCases.firstIndex(of: target) else {
+                    throw TestFailure(description: "Missing tab position")
                 }
-                await settle(305)
-                try require(model.preferences.appearance.moveToolbarButtonsWithTabs == (index % 2 == 0), "Actual Settings switch click must update its owner")
-                try require((try frame("search-shell")) == address && model.activeID == pageID &&
-                            model.webView(for: pageID) === web, "One stable URL field and WebKit view must survive the replay")
-                let intoSidebar = index % 2 == 0
-                let label = "\(layout)-\(index)-glass\(model.preferences.appearance.glassStrength)"
-                try ToolbarDockReplayPixels.profile(trace.drain(), start: start, fromTop: intoSidebar, label: label)
-                try checkGlide(sidebarFrames, from: intoSidebar ? unreserved : reserved,
-                               to: intoSidebar ? reserved : unreserved, label: label,
-                               animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+                let fraction = (CGFloat(index) + 0.5) / CGFloat(TabLayout.allCases.count)
+                let startPage = try frame("web-viewport")
+                var widths = [CGFloat]()
+                let start = ProcessInfo.processInfo.systemUptime
+                try click("settings-tab-layout", in: settingsHost, window: settings, fraction: fraction)
+                try await wait("Settings must select \(target)") { model.preferences.appearance.tabLayout == target }
+                for _ in 0..<24 {
+                    await settle(20)
+                    widths.append(try frame("web-viewport").width)
+                    try require(model.activeID == pageID && model.webView(for: pageID) === web,
+                                "Switching between top and side tabs must keep WebKit alive")
+                }
+                let address = try frame("search-shell"), page = try frame("web-viewport")
+                try require(!address.intersects(page), "Address must clear the site: \(address), \(page)")
+                let button = try frame("add-tab")
+                try require(button == (target == .top ? top : side) && !button.intersects(page),
+                            "The live button must return to its calibrated position outside the site: \(button)")
+                if let (_, trace) = capture {
+                    try ToolbarDockReplayPixels.profile(trace.drain(keepLast: true), start: start, fromTop: target == layout,
+                                                        label: "\(layout) ↔ top, target=\(target)")
+                }
+                let span = page.width - startPage.width
+                try require(abs(span) > 15, "Switching the layout must resize the site")
+                let progress = ([startPage.width] + widths + [page.width]).map { ($0 - startPage.width) / span }
+                let intermediate = Set(progress.filter { (0.09...0.91).contains($0) }.map { Int(($0 * 100).rounded()) })
+                let jump = zip(progress, progress.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+                print("LAYOUT \(layout) ↔ top, target=\(target) intermediate=\(intermediate.count) maxStep=\(jump)")
+                if CommandLine.arguments.contains("--require-glide") {
+                    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        try require(intermediate.isEmpty, "Reduced motion must switch the layout immediately")
+                    } else {
+                        try require(intermediate.count >= 3 && jump < 0.60 &&
+                                    zip(progress, progress.dropFirst()).allSatisfy { $1 >= $0 - 0.06 },
+                                    "The viewport must glide without bounce: \(progress)")
+                    }
+                }
+                if target == layout {
+                    let liveNav = try frame("toolbar-sidebar-navigation"), liveActions = try frame("toolbar-sidebar-actions")
+                    try require(nav == liveNav && actions == liveActions && rail.contains(address) &&
+                                address.minY >= nav.maxY, "Returning to a sidebar must restore all controls")
+                }
             }
-            try await stream.stopCapture()
+            if let (stream, _) = capture { try await stream.stopCapture() }
         }
         let sentinel = try await web.evaluateJavaScript("document.body.dataset.replay")
         try require(sentinel as? String == "alive", "Calibration and replay must not reload the native page")
-        print("PASS: exact optimized app launch, real detached Settings native toggle, stable address and live WebKit")
+        print("PASS: exact optimized app launch, real detached Settings tab picker, stable sidebar controls and live WebKit")
     }
 
     @MainActor private static func probe(_ name: String, in view: NSView) -> NSView? {
@@ -357,10 +327,10 @@ private final class ToolbarDockReplayPixels: NSObject, SCStreamOutput {
         return view.subviews.lazy.compactMap { probe(name, in: $0) }.first
     }
 
-    @MainActor private static func click(_ name: String, in host: NSView, window: NSWindow) throws {
+    @MainActor private static func click(_ name: String, in host: NSView, window: NSWindow, fraction: CGFloat = 0.5) throws {
         guard let view = probe(name, in: host) else { throw TestFailure(description: "Missing AppKit replay target: " + name) }
         let frame = view.convert(view.bounds, to: host)
-        let point = host.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
+        let point = host.convert(CGPoint(x: frame.minX + fraction * frame.width, y: frame.midY), to: nil)
         for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, 0)] {
             guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

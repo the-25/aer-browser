@@ -78,14 +78,23 @@ import WebKit
     }
 
     static func decode(_ data: Data) -> NSImage? {
+        thumbnail(data, size: 32, limit: 1024)
+    }
+
+    static func loadArtworkThumbnail(_ url: URL) async -> NSImage? {
+        guard let data = await BoundedIconRequest(url: url, userAgent: nil).data(), !Task.isCancelled else { return nil }
+        return thumbnail(data, size: 160, limit: 4096)
+    }
+
+    private static func thumbnail(_ data: Data, size: Int, limit: Int) -> NSImage? {
         guard !data.isEmpty, data.count <= BoundedIconRequest.byteLimit,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...1024).contains(width), (1...1024).contains(height) else { return nil }
+              (1...limit).contains(width), (1...limit).contains(height) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 32, kCGImageSourceCreateThumbnailWithTransform: true]
+            kCGImageSourceThumbnailMaxPixelSize: size, kCGImageSourceCreateThumbnailWithTransform: true]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }

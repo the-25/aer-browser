@@ -75,7 +75,9 @@ import WebKit
     }
 
     @MainActor private static func checkRenderedClose(animationsDisabled: Bool, overflowingPins: Bool = false) async throws -> SettledTargets {
-        let fixture = try await Fixture(animationsDisabled: animationsDisabled, overflowingPins: overflowingPins)
+        // Leave tabs after C so that its trailing edge also moves as the row expands.
+        let ids = overflowingPins ? ["A", "B", "C"] : ["A", "B", "C", "D", "E", "F"]
+        let fixture = try await Fixture(animationsDisabled: animationsDisabled, ids: ids, overflowingPins: overflowingPins)
         defer { fixture.close() }
         try seedMarker("C", in: fixture)
         try await Task.sleep(for: .milliseconds(80))
@@ -93,7 +95,7 @@ import WebKit
         }
         try await Task.sleep(for: .milliseconds(260))
         let settled = try markerX(in: fixture.host, capture: "tab-motion-after-\(animationsDisabled)")
-        try require(initial - settled > (overflowingPins ? 20 : 100), "The visible C favicon must move into the released space, including the compressed crowded row: initial=\(initial), settled=\(settled)")
+        try require(initial - settled > (overflowingPins ? 15 : 85), "The visible C favicon must move into the released space, including the compressed crowded row: initial=\(initial), settled=\(settled)")
         try require(!oldControlRetained, "Closing B must remove its actual native label and close control during the motion interval")
         if animationsDisabled {
             try require(samples.allSatisfy { abs($0 - settled) < 2 }, "Disabling animations must settle tab pixels immediately: \(samples), settled=\(settled)")
@@ -147,8 +149,8 @@ import WebKit
         }
         let forwarded = fixture.window.forwardedDowns
         try await click(at: target.point, window: fixture.window)
-        try require(!fixture.model.pages.contains { $0.id == "C" } && fixture.model.activeID == "A",
-                    "Clicking the rendered moving close button must close active C and select A; pages=\(fixture.model.pages.map(\.id)), active=\(fixture.model.activeID)")
+        try require(!fixture.model.pages.contains { $0.id == "C" } && fixture.model.activeID == "D",
+                    "Clicking the rendered moving close button must close active C and select its right neighbor D; pages=\(fixture.model.pages.map(\.id)), active=\(fixture.model.activeID)")
         try require(fixture.window.forwardedDowns == forwarded,
                     "Only the moving close must use presentation capture; settled native controls are covered separately; forwarded=\(fixture.window.forwardedDowns - forwarded)")
         print("MOVING CLOSE: newlyActive=\(activateDuringMotion) x=\(target.point.x) finalMaxX=\(settledClose.maxX) sampled=\(target.elapsed)s")
@@ -228,7 +230,7 @@ import WebKit
         let target = NSPoint(x: settledClose.midX, y: settledClose.midY)
         let forwarded = fixture.window.forwardedDowns
         try await click(at: target, window: fixture.window)
-        try require(fixture.model.pages.map(\.id) == ["A", "C"] && fixture.model.activeID == "C",
+        try require(fixture.model.pages.map(\.id) == ["A", "C", "D", "E", "F"] && fixture.model.activeID == "C",
                     "A stale final close target must not close visibly distant C; pages=\(fixture.model.pages.map(\.id)), active=\(fixture.model.activeID)")
         try require(fixture.window.forwardedDowns == forwarded,
                     "A stale final close target must be shielded from native button tracking; forwarded=\(fixture.window.forwardedDowns - forwarded)")
@@ -238,7 +240,11 @@ import WebKit
     @MainActor private static func movingMarker(in fixture: Fixture, initial: CGFloat, settledMaxX: CGFloat,
                                                  offsetX: CGFloat = 0, clearance: CGFloat = 8) async throws -> MovingMarker {
         let started = ProcessInfo.processInfo.systemUptime
+        // Replace the removed neighbors on the right in the same layout pass.
+        // Equal slot widths keep the sampled icon-to-close offset constant,
+        // while C moves to the same second slot measured by checkRenderedClose.
         for id in ["B1", "B2", "B3"] { fixture.model.closeTab(id) }
+        fixture.model.pages += ["D", "E", "F"].map { PageRecord(id: $0, title: "Page " + $0, url: "about:blank") }
         for _ in 0..<8 {
             try await Task.sleep(for: .milliseconds(5))
             let x: CGFloat

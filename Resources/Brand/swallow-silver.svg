@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+<defs>
+<linearGradient id="base" x2="0%" y2="100%"><stop offset="0" stop-color="#323232"/><stop offset="0.5" stop-color="#292929"/><stop offset="1" stop-color="#1b1b1b"/></linearGradient>
+<radialGradient id="head" cx="62%" cy="37%" r="71%"><stop offset="0" stop-color="#fdfdfd"/><stop offset="0.25" stop-color="#eeeeee"/><stop offset="0.5" stop-color="#d6d6d6"/><stop offset="0.75" stop-color="#bdbdbd"/><stop offset="1" stop-color="#a6a6a6"/></radialGradient>
+<radialGradient id="dot" cx="42%" cy="34%" r="66%"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c1c1c1"/></radialGradient>
+</defs>
+<path d="M128 1C168 1 187 0 205 5C229 11 245 27 251 51C256 69 255 88 255 128C255 168 256 187 251 205C245 229 229 245 205 251C187 256 168 255 128 255C88 255 69 256 51 251C27 245 11 229 5 205C0 187 1 168 1 128C1 88 0 69 5 51C11 27 27 11 51 5C69 0 88 1 128 1Z" fill="url(#base)"/>
+<path d="M31 34 Q113 37 169 105 C188 94 202 94 225 101 Q203 103 187 131 Q206 167 204 235 C193 183 159 139 130 155 L52 207 L102 151 L35 168 C106 137 138 131 120 100 Q96 57 31 34Z" fill="url(#head)" stroke="#ffffff" stroke-opacity=".55"/>
+</svg>

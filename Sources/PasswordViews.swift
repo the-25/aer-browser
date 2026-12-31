@@ -144,7 +144,7 @@ struct PasswordPromptView: View {
         } else if #available(macOS 26.0, *) {
             // Keep a light veil behind the text even over high-contrast web content.
             shape.fill(palette.floating.opacity(0.28))
-                .glassEffect(.regular.tint(palette.floating.opacity(0.82 * (1 - fillStyle.glassStrength))), in: shape)
+                .modifier(AerGlassTint(shape: shape, color: palette.floating, opacity: 0.82 * (1 - fillStyle.glassStrength)))
                 .overlay { shape.strokeBorder(palette.rule.opacity(0.55), lineWidth: 0.5) }
                 .inspectTabsLayout("login-glass")
         } else {
@@ -196,28 +196,91 @@ struct SettingsPasswordsView: View {
         }
     }
 
+    @State private var selection: SavedPasswordID?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(AerL10n.string("Saved logins"))
-                    .font(.system(size: 20, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
+        let accounts = matchingAccounts
+        let selected = accounts.first(where: { $0.id == selection }) ?? accounts.first
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 18)).frame(width: 40, height: 40)
+                    .background(palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(AerL10n.string("Saved logins"))
+                        .font(.system(size: 19, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    #if AER_BUILD_PREVIEW
+                    Text(AerL10n.string("Preview logins are kept only for this session."))
+                        .font(.system(size: 12)).foregroundStyle(palette.subtle)
+                    #else
+                    Text(AerL10n.string("Saved securely in your Mac’s Keychain."))
+                        .font(.system(size: 12)).foregroundStyle(palette.subtle)
+                    #endif
+                }
                 Spacer()
                 Button(AerL10n.string("Close")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            Text(AerL10n.string("Saved securely in your Mac’s Keychain."))
-                .font(.system(size: 12)).foregroundStyle(palette.subtle)
-            TextField(AerL10n.string("Search by site or username"), text: $query)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("aer-passwords-search")
-            ScrollView {
-                accountsList
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                TextField(AerL10n.string("Search by site or username"), text: $query)
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(palette.ink)
+                    .accessibilityIdentifier("aer-passwords-search")
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).accessibilityLabel(AerL10n.string("Clear search"))
+                }
+                Text(verbatim: String(accounts.count)).monospacedDigit()
             }
+            .padding(.horizontal, 12).frame(height: 34)
+            .foregroundStyle(palette.subtle)
+            .background(palette.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            Group {
+                if manager.accountsLoading {
+                    ProgressView().controlSize(.small)
+                } else if let error = manager.accountsError {
+                    VStack(spacing: 10) {
+                        Text(AerL10n.string(error)).font(.system(size: 12)).foregroundStyle(palette.subtle)
+                        Button(AerL10n.string("Try again")) { Task { await manager.reloadAccounts() } }
+                            .accessibilityIdentifier("aer-passwords-retry")
+                    }
+                } else if let selected {
+                    HStack(spacing: 0) {
+                        ScrollView {
+                            LazyVStack(spacing: 3) {
+                                ForEach(accounts) { account in
+                                    row(account, selected: selected.id == account.id)
+                                }
+                            }
+                            .padding(6)
+                        }
+                        .frame(width: 222)
+                        Divider()
+                        SavedLoginDetail(manager: manager, account: selected, palette: palette) {
+                            pendingRemoval = selected
+                            confirmingRemoval = true
+                        }
+                        .id(selected.id)
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: manager.accounts.isEmpty ? "lock.shield" : "magnifyingglass")
+                            .font(.system(size: 28)).foregroundStyle(palette.subtle).accessibilityHidden(true)
+                        Text(AerL10n.string(manager.accounts.isEmpty ? "No saved logins" : "No matching logins"))
+                            .font(.system(size: 14, weight: .medium))
+                            .accessibilityIdentifier("aer-passwords-empty")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.floating.opacity(0.8), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.rule.opacity(0.6)))
         }
         .padding(20)
-        .frame(width: 440, height: 360)
+        .frame(width: 624, height: 442)
         .foregroundStyle(palette.ink)
         .task { await manager.reloadAccounts() }
         .alert(AerL10n.string("Remove saved login?"), isPresented: $confirmingRemoval, presenting: pendingRemoval) { account in
@@ -231,42 +294,125 @@ struct SettingsPasswordsView: View {
         }
     }
 
-    private var accountsList: some View {
-        let accounts = matchingAccounts
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            if manager.accountsLoading { ProgressView().controlSize(.small) }
-            if let error = manager.accountsError {
-                Text(AerL10n.string(error)).font(.system(size: 12)).foregroundStyle(palette.subtle)
-                Button(AerL10n.string("Try again")) { Task { await manager.reloadAccounts() } }
-                    .disabled(manager.accountsLoading).accessibilityIdentifier("aer-passwords-retry")
-            } else if accounts.isEmpty && !manager.accountsLoading {
-                Text(AerL10n.string(manager.accounts.isEmpty ? "No saved logins" : "No matching logins"))
-                    .font(.system(size: 13)).foregroundStyle(palette.subtle)
-                    .accessibilityIdentifier("aer-passwords-empty")
-            }
-            ForEach(accounts) { account in
-                HStack(spacing: 16) {
-                    Image(systemName: "key").foregroundStyle(palette.subtle).frame(width: 20)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(account.origin.value).font(.system(size: 13, weight: .medium))
-                            .lineLimit(1).truncationMode(.middle)
-                        Text(account.username).font(.system(size: 12)).foregroundStyle(palette.subtle).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Button {
-                        pendingRemoval = account
-                        confirmingRemoval = true
-                    } label: {
-                        Image(systemName: "trash").font(.system(size: 12)).frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.plain).disabled(manager.accountsLoading)
-                    .accessibilityLabel(AerL10n.format("Remove login for %@", account.username))
-                    .accessibilityIdentifier("aer-password-remove")
+    private func row(_ account: SavedPasswordMetadata, selected: Bool) -> some View {
+        let host = URL(string: account.origin.value)?.host ?? account.origin.value
+        return Button { selection = account.id } label: {
+            HStack(spacing: 9) {
+                Text(verbatim: String(host.prefix(1)).uppercased())
+                    .font(.system(size: 14, weight: .semibold)).frame(width: 28, height: 28)
+                    .background(palette.ink.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: host).font(.system(size: 13, weight: .medium)).truncationMode(.middle)
+                    Text(verbatim: account.username.isEmpty ? AerL10n.string("No username") : account.username)
+                        .font(.system(size: 12)).foregroundStyle(palette.subtle)
                 }
-                .padding(.vertical, 8)
-                Rectangle().fill(palette.rule).frame(height: 1).accessibilityHidden(true)
+                .lineLimit(1)
+                Spacer(minLength: 0)
             }
+            .padding(9)
+            .background(palette.ink.opacity(selected ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+@MainActor
+private struct SavedLoginDetail: View {
+    @ObservedObject var manager: PasswordManager
+    let account: SavedPasswordMetadata
+    let palette: AerPalette
+    let remove: () -> Void
+    @State private var secret: String?
+    @State private var request: Task<Void, Never>?
+    @State private var failed = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                field("Website", account.origin.value)
+                field("Username", account.username.isEmpty ? AerL10n.string("No username") : account.username)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(AerL10n.string("Password")).font(.system(size: 12)).foregroundStyle(palette.subtle)
+                        Spacer()
+                        if request != nil && secret == nil { ProgressView().controlSize(.mini) }
+                        Button {
+                            if secret != nil { hide() } else { reveal() }
+                        } label: {
+                            Label(AerL10n.string(secret == nil ? "Show password" : "Hide password"),
+                                  systemImage: secret == nil ? "eye" : "eye.slash")
+                        }
+                        .controlSize(.small)
+                        .disabled(secret == nil && (manager.busy || request != nil))
+                        .accessibilityIdentifier("aer-password-reveal")
+                    }
+                    Text(verbatim: secret ?? "••••••••••")
+                        .font(.system(size: 14, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
+                        .accessibilityHidden(true)
+                    Text(AerL10n.string(failed ? "Password not shown. Try again." :
+                                            "Passwords hide after 15 seconds or when you leave this window."))
+                        .font(.system(size: 11)).foregroundStyle(palette.subtle)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Divider()
+                Button(role: .destructive) {
+                    hide()
+                    remove()
+                } label: {
+                    Label(AerL10n.string("Remove"), systemImage: "trash")
+                }
+                .controlSize(.small)
+                .accessibilityLabel(AerL10n.format("Remove login for %@", account.username))
+                .accessibilityIdentifier("aer-password-remove")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+        }
+        .onDisappear { hide() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            if secret != nil { hide() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            if secret != nil { hide() }
+        }
+    }
+
+    private func field(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(AerL10n.string(title)).font(.system(size: 12)).foregroundStyle(palette.subtle)
+            Text(verbatim: value).font(.system(size: 13, weight: .medium)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func hide() {
+        request?.cancel()
+        request = nil
+        secret = nil
+        failed = false
+    }
+
+    private func reveal() {
+        guard let window = NSApp.keyWindow, request == nil else { return }
+        failed = false
+        request = Task { @MainActor [weak window] in
+            let result = await manager.revealPassword(for: account) {
+                NSApp.isActive && window?.isKeyWindow == true && window?.isVisible == true
+            }
+            guard !Task.isCancelled else { return }
+            guard let result, NSApp.isActive, window?.isKeyWindow == true else {
+                request = nil
+                failed = true
+                return
+            }
+            secret = result
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled { hide() }
         }
     }
 }

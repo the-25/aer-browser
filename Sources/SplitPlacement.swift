@@ -55,10 +55,29 @@ enum SplitDropPlacement: CaseIterable {
     }
 }
 
+/// Use the actual drop geometry for both halves and thirds.
+struct SplitDragGlyph: View {
+    let placement: SplitDropPlacement
+
+    var body: some View {
+        GeometryReader { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            let pane = placement.frame(in: bounds.insetBy(dx: 2, dy: 2))
+            RoundedRectangle(cornerRadius: 3)
+                .strokeBorder(.foreground.opacity(0.55), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(.foreground)
+                .frame(width: pane.width, height: pane.height)
+                .position(x: pane.midX, y: pane.midY)
+        }
+    }
+}
+
 /// Only a neutral shape animates. Native pages retain their size until release.
 struct SplitPlacementOverlay: View {
     let preview: SplitDropPreview?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.aerPowerSavingMotion) private var powerSaving
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -78,7 +97,7 @@ struct SplitPlacementOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(reduceMotion || preview == nil ? nil : .easeOut(duration: 0.09), value: preview)
+        .animation(reduceMotion || powerSaving || preview == nil ? nil : .easeOut(duration: 0.09), value: preview)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

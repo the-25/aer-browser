@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Only the blocking AppKit presentation boundary is replaced. Hit testing,
+/// Only the panel presentation boundary is replaced. Hit testing,
 /// click arbitration, localization, and native menu actions stay real.
 @MainActor private final class MenuPresentationProbe: AerToolbarMenuButton {
     var presentations = 0
@@ -74,18 +74,39 @@ import SwiftUI
                         "Native menu target must accept the entire visible square, including \(point)")
         }
         try require(button.accessibilityLabel() == "Menu", "Native menu needs its accessible label")
-        guard button.image != nil, let cell = button.cell as? NSButtonCell else {
-            throw TestFailure(description: "The toolbar menu needs its native template icon")
-        }
-        let imageFrame = cell.imageRect(forBounds: button.bounds)
-        try require(abs(imageFrame.midY - button.bounds.midY) < 1 && abs(imageFrame.midX - button.bounds.midX) < 1,
-                    "The native menu icon must stay centered")
+        guard let mark = button.layer?.sublayers?.first(where: { $0.name == "aer-menu-mark" }) as? CAShapeLayer,
+              let path = mark.path else { throw TestFailure(description: "Missing aer menu mark") }
+        try require(mark.bounds.insetBy(dx: 0.5, dy: 0.5).contains(path.boundingBoxOfPath) &&
+                    button.bounds.contains(mark.frame) && abs(mark.position.x - button.bounds.midX) < 1 &&
+                    abs(mark.position.y - button.bounds.midY) < 1,
+                    "The complete aer mark must fit inside the button")
+        let unit = mark.bounds.width / 24
+        let dot = CGPoint(x: 19.6 * unit, y: 3.8 * unit)
+        let eye = CGPoint(x: 13.4 * unit, y: 9.4 * unit)
+        try require(path == AerIcon.menuMark(in: mark.bounds).cgPath && mark.fillRule == .evenOdd &&
+                    path.contains(dot, using: .evenOdd) && !path.contains(eye, using: .evenOdd) &&
+                    path.contains(CGPoint(x: 10 * unit, y: eye.y), using: .evenOdd),
+                    "Both renderers must use the bird with a transparent eye and a separate dot")
+        let top = mark.convert(dot, to: button.layer)
+        try require(top.x > button.bounds.midX && (button.isFlipped ? top.y < button.bounds.midY : top.y > button.bounds.midY),
+                    "The bird's dot must sit above the beak in the upper-right corner")
+        let resting = mark.transform
+        var presented: NSMenu?
+        button.showPanel = { presented = $0 }
+        button.performClick(nil)
+        try require(presented === menu && mark.path == path,
+                    "Click must hand the commands to the custom panel and preserve the logo")
         let historyItem = try item("openHistory:", in: menu)
         let settingsItem = try item("openSettings:", in: menu)
         let downloadsItem = try item("openDownloads:", in: menu)
         let reopenItem = try item("reopenTab:", in: menu)
+        let setsItem = try item("openSavedTabSets:", in: menu)
+        try require(setsItem.isHidden && !setsItem.isEnabled, "Unavailable saved sets must stay hidden")
         let createSpaceItem = try item("openSpaceCreator:", in: menu)
-        let savedTabSetsItem = try item("openSavedTabSets:", in: menu)
+        try require(!ToolbarCommandPanel.hasDivider(in: menu, after: reopenItem, before: createSpaceItem),
+                    "A hidden saved sets command must not split a command group")
+        try require(ToolbarCommandPanel.hasDivider(in: menu, after: downloadsItem, before: reopenItem),
+                    "Keep the actual separator before Reopen Closed Tab")
         let siteInfoItem = try item("openSiteInformation:", in: menu)
         let clearDataItem = try item("clearSiteData:", in: menu)
         let privateItem = try item("openPrivateWindow:", in: menu)
@@ -93,8 +114,6 @@ import SwiftUI
         try require(siteInfoItem.isHidden, "Site information must be hidden when no website is active")
         try require(menu.items.filter { !$0.isSeparatorItem }.count == 9,
                     "Native menu must retain both website actions alongside the browser commands")
-        try require(savedTabSetsItem.isHidden && !savedTabSetsItem.isEnabled,
-                    "Saved sets must stay hidden without a handler")
         try require(historyItem.isHidden == false && settingsItem.isHidden == false,
                     "Pull-down cell must not hide the History action as its title")
         perform(historyItem, in: menu)
@@ -142,6 +161,8 @@ import SwiftUI
         try require(siteInfoRequests == 1, "The native command must open the site information card")
 
         menu.delegate?.menuWillOpen?(menu)
+        try require(CATransform3DEqualToTransform(mark.transform, resting),
+                    "The menu mark must remain static while open")
         AerL10n.language = "ru"
         host.rootView = AerToolbarMenu(palette: AerPalette(.dark), history: { updatedHistory += 1 },
                                       settings: { updatedSettings += 1 },
@@ -159,14 +180,15 @@ import SwiftUI
         try require(menu.title == "Menu" && historyItem.title == "History" && settingsItem.title == "Settings",
                     "Changing language during native tracking must defer menu title mutations")
         menu.delegate?.menuDidClose?(menu)
+        try require(CATransform3DEqualToTransform(mark.transform, resting),
+                    "Closing the menu must preserve the mark")
         try require(!createSpaceItem.isEnabled && createSpaceItem.title == "Создать пространство…",
                     "The space command must localize and reflect availability after tracking")
         try require(siteInfoItem.isHidden && siteInfoItem.title == "Информация о сайте",
                     "Site information must localize and hide when the active website is gone")
         try require(menu.title == "Меню" && historyItem.title == "История" && settingsItem.title == "Настройки",
                     "Closing native tracking must apply the current language to the retained menu and items")
-        try require(savedTabSetsItem.isHidden && !savedTabSetsItem.isEnabled,
-                    "Private windows must not expose saved sets")
+        try require(setsItem.isHidden && !setsItem.isEnabled, "Private windows must not expose saved sets")
         try require(historyItem.isHidden && privateItem.title == "Новое приватное окно",
                     "Private windows hide history and localize the private-window action")
         perform(historyItem, in: menu)

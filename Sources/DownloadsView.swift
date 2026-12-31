@@ -7,20 +7,57 @@ import UniformTypeIdentifiers
     @ObservedObject var manager: DownloadManager
     let palette: AerPalette
     var expanded = false
+    var interfaceAnimations = true
     var dismiss: () -> Void = {}
-    @FocusState private var keyboardActive: Bool
 
     var body: some View {
         DownloadsList(items: manager.items, palette: palette, cancel: manager.cancel,
                       reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
                       clearFinished: manager.clearFinished, dismiss: dismiss,
                       historyError: manager.historyError, retryHistorySaving: manager.retryHistorySaving,
-                      pause: manager.pause, resume: manager.resume, retry: manager.retry, expanded: expanded)
-            .focusable()
-            .focusEffectDisabled()
-            .focused($keyboardActive)
-            .onAppear { keyboardActive = true }
-            .onExitCommand { if !expanded { dismiss() } }
+                      pause: manager.pause, resume: manager.resume, retry: manager.retry, expanded: expanded,
+                      interfaceAnimations: interfaceAnimations)
+    }
+}
+
+struct DownloadFilter {
+    enum Status: CaseIterable {
+        case all, active, paused, completed, failed, cancelled
+
+        var title: String {
+            switch self {
+            case .all: return AerL10n.string("All")
+            case .active: return AerL10n.string("In progress")
+            case .paused: return AerL10n.string("Paused")
+            case .completed: return AerL10n.string("Completed")
+            case .failed: return AerL10n.string("Failed")
+            case .cancelled: return AerL10n.string("Cancelled")
+            }
+        }
+
+        init(_ value: DownloadStatus) {
+            switch value {
+            case .choosingLocation, .downloading, .pausing: self = .active
+            case .paused: self = .paused
+            case .completed: self = .completed
+            case .failed: self = .failed
+            case .cancelled: self = .cancelled
+            }
+        }
+    }
+
+    var query = ""
+    var status: Status = .all
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isActive: Bool { status != .all || !term.isEmpty }
+
+    func apply(to items: [DownloadItem]) -> [DownloadItem] {
+        let search = term
+        guard status != .all || !search.isEmpty else { return items }
+        return items.filter {
+            (status == .all || Status($0.status) == status) &&
+                (search.isEmpty || $0.filename.localizedStandardContains(search))
+        }
     }
 }
 
@@ -37,29 +74,91 @@ struct DownloadsList: View {
     var resume: (String) -> Void = { _ in }
     var retry: (String) -> Void = { _ in }
     var expanded = false
+    var interfaceAnimations = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showingFilters = false
+    @State private var filter = DownloadFilter()
+    @FocusState private var searching: Bool
+    @FocusState private var keyboardActive: Bool
 
     private var hasFinished: Bool {
         items.contains { $0.status == .completed || $0.status == .cancelled || $0.status == .failed }
     }
 
-    private var listHeight: CGFloat {
-        min(304, items.reduce(CGFloat.zero) { $0 + rowHeight($1) })
+    private func toggleFilters() {
+        withAnimation(AerControlMotion.panel(reduceMotion: reduceMotion || !interfaceAnimations)) {
+            showingFilters.toggle()
+            if !showingFilters { filter = DownloadFilter() }
+        }
+    }
+
+    private var filterControls: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                AerIcon(.search).frame(width: 14, height: 14)
+                    .foregroundStyle(palette.subtle).accessibilityHidden(true)
+                TextField(AerL10n.string("Search by name"), text: $filter.query)
+                    .textFieldStyle(.plain)
+                    .focused($searching)
+                    .accessibilityIdentifier("aer-downloads-query")
+                    .task {
+                        await Task.yield()
+                        if !Task.isCancelled && showingFilters { searching = true }
+                    }
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(palette.ink.opacity(0.07), in: Capsule())
+            #if AER_LAYOUT_TESTING
+            .inspectTabsLayout("downloads-query")
+            #endif
+            Picker(AerL10n.string("Filter downloads"), selection: $filter.status) {
+                ForEach(DownloadFilter.Status.allCases, id: \.self) { status in
+                    Text(status.title).tag(status)
+                }
+            }
+            .labelsHidden().pickerStyle(.menu)
+            .frame(width: 138)
+            .accessibilityIdentifier("aer-downloads-status")
+            #if AER_LAYOUT_TESTING
+            .inspectTabsLayout("downloads-status")
+            #endif
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
     var body: some View {
+        let visible = filter.apply(to: items)
+        let listHeight = min(304, visible.reduce(CGFloat.zero) { $0 + rowHeight($1) })
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Text(AerL10n.string("Downloads"))
                     .font(.system(size: expanded ? 22 : 14, weight: .semibold))
                     .accessibilityAddTraits(expanded ? .isHeader : [])
                 if !items.isEmpty {
-                    Text(items.count.formatted())
+                    Text(visible.count.formatted())
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .foregroundStyle(palette.subtle)
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(palette.rule.opacity(0.45), in: Capsule())
                 }
                 Spacer(minLength: 0)
+                Button(action: toggleFilters) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 16))
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(AerControlButtonStyle(palette: palette, selected: showingFilters))
+                .foregroundStyle(showingFilters ? palette.accent : palette.subtle)
+                .help(AerL10n.string("Filter downloads"))
+                .accessibilityLabel(AerL10n.string("Filter downloads"))
+                .accessibilityAddTraits(showingFilters ? .isSelected : [])
+                .keyboardShortcut(showingFilters ? .cancelAction : nil)
+                .accessibilityIdentifier("aer-downloads-filter")
+                #if AER_LAYOUT_TESTING
+                .inspectTabsLayout("downloads-filter")
+                #endif
                 if !expanded {
                     Button(action: dismiss) {
                         AerIcon(.close).frame(width: 13, height: 13)
@@ -67,11 +166,16 @@ struct DownloadsList: View {
                     }
                     .buttonStyle(AerControlButtonStyle(palette: palette)).foregroundStyle(palette.subtle)
                     .help(AerText.close).accessibilityLabel(AerText.close)
+                    .keyboardShortcut(showingFilters ? nil : .cancelAction)
                     .accessibilityIdentifier("aer-downloads-close")
                 }
             }
             .padding(.leading, 18).padding(.trailing, 14)
             .frame(height: expanded ? 60 : 48)
+
+            if showingFilters {
+                filterControls.transition(.opacity.combined(with: .offset(y: -4)))
+            }
 
             if let historyError {
                 HStack(spacing: 10) {
@@ -107,41 +211,62 @@ struct DownloadsList: View {
                 }
                 .frame(maxWidth: .infinity).frame(height: 132)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(items) { item in
-                            DownloadFileRow(item: item, palette: palette,
-                                            cancel: cancel, reveal: reveal,
-                                            pause: pause, resume: resume, retry: retry)
-                                .frame(height: rowHeight(item))
+                if visible.isEmpty {
+                    Text(AerText.noResults)
+                        .font(.system(size: 12)).foregroundStyle(palette.subtle)
+                        .frame(maxWidth: .infinity).frame(height: 90)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(visible) { item in
+                                DownloadFileRow(item: item, palette: palette,
+                                                cancel: cancel, reveal: reveal,
+                                                pause: pause, resume: resume, retry: retry)
+                                    .frame(height: rowHeight(item))
+                            }
                         }
                     }
+                    .scrollIndicators(.automatic)
+                    .frame(idealHeight: expanded ? nil : listHeight, maxHeight: expanded ? nil : listHeight)
                 }
-                .scrollIndicators(.automatic)
-                .frame(height: expanded ? nil : listHeight)
                 Rectangle().fill(palette.rule.opacity(0.65)).frame(height: 1)
                 HStack {
                     Text(AerL10n.string("Files stay on your Mac."))
                         .font(.system(size: 10)).foregroundStyle(palette.subtle)
                         .lineLimit(1).minimumScaleFactor(0.85)
                     Spacer(minLength: 8)
-                    Button(action: clearFinished) {
-                        Text(AerL10n.string("Clear finished"))
+                    // The manager clears every finished item, including rows hidden by a filter.
+                    Button {
+                        if filter.isActive { filter = DownloadFilter() }
+                        else { clearFinished() }
+                    } label: {
+                        Text(AerL10n.string(filter.isActive ? "Reset" : "Clear finished"))
                             .font(.system(size: 11, weight: .medium))
                             .padding(.horizontal, 6).frame(minHeight: 28)
                             .contentShape(Rectangle())
                     }
                         .buttonStyle(AerControlButtonStyle(palette: palette))
                         .foregroundStyle(palette.accent)
-                        .disabled(!hasFinished)
-                        .accessibilityIdentifier("aer-downloads-clear")
+                        .disabled(!filter.isActive && !hasFinished)
+                        .accessibilityIdentifier(filter.isActive ? "aer-downloads-reset" : "aer-downloads-clear")
                 }
                 .padding(.horizontal, 18).frame(height: 39)
             }
         }
-        .frame(width: expanded ? nil : 360)
-        .background(palette.floating)
+        .frame(maxWidth: expanded ? nil : 360)
         .foregroundStyle(palette.ink)
+        .focusable(!expanded)
+        .focusEffectDisabled()
+        .focused($keyboardActive)
+        .task(id: showingFilters) {
+            guard !expanded && !showingFilters else { return }
+            await Task.yield()
+            if !Task.isCancelled { keyboardActive = true }
+        }
+        .onExitCommand {
+            if showingFilters { toggleFilters() }
+            else if !expanded { dismiss() }
+        }
     }
 
     private func rowHeight(_ item: DownloadItem) -> CGFloat {

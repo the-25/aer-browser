@@ -73,7 +73,7 @@ import WebKit
                 do {
                     try await check()
                     watchdog?.invalidate(); watchdog = nil
-                    print("PASS: native tab controls preserve short-click, hidden-row WebKit input, and close targeting; geometryOnly=\(CommandLine.arguments.contains("--geometry-only"))")
+                    print("PASS: native tab controls preserve short-click, middle-click, hidden-row WebKit input, and close targeting; geometryOnly=\(CommandLine.arguments.contains("--geometry-only"))")
                     RunLoop.main.perform { app.terminate(nil) }
                 } catch { reportTestFailure(error) }
             }
@@ -122,14 +122,31 @@ import WebKit
             try require(window.rightDowns == 1, "Right-click must stay on the native window input path; rightDowns=\(window.rightDowns)")
         }
 
+        let beforeMiddle = activations
+        let background = try frame("tab-select-C", in: host)
+        let point = NSPoint(x: background.midX, y: background.midY)
+        try middle(.otherMouseDown, at: point, in: host, window: window, modifiers: .command)
+        try middle(.otherMouseUp, at: point, in: host, window: window, modifiers: .command)
+        try middle(.otherMouseDown, at: point, in: host, window: window)
+        try middle(.otherMouseDragged, at: labelPoint, in: host, window: window)
+        try middle(.otherMouseUp, at: point, in: host, window: window)
+        try middle(.otherMouseDown, at: point, in: host, window: window)
+        try middle(.otherMouseUp, at: labelPoint, in: host, window: window)
+        try middle(.otherMouseDown, at: point, in: host, window: window)
+        try require(model.pages.map(\.id) == ["A", "B", "C"] && model.activeID == "B",
+                    "Modified, dragged, mismatched and pending middle clicks must leave all tabs intact")
+        try middle(.otherMouseUp, at: point, in: host, window: window)
+        try require(model.pages.map(\.id) == ["A", "B"] && model.activeID == "B" && activations == beforeMiddle,
+                    "Middle click must close only C: \(model.pages.map(\.id)), active=\(model.activeID), activations=\(beforeMiddle)→\(activations)")
+        try await Task.sleep(for: .milliseconds(260))
+        host.layoutSubtreeIfNeeded()
+
         // This exact native label location becomes WebKit content when the
         // final ordinary row disappears. Stale capture geometry must not eat it.
         let oldLabel = try frame("tab-select-B", in: host)
         let oldPoint = NSPoint(x: oldLabel.midX, y: oldLabel.midY)
         model.closeOtherPages("B")
         try require(model.pages.map(\.id) == ["B"], "Close Others must leave B before checking native row teardown")
-        try require(!model.preferences.appearance.alwaysShowTabs && model.selectableTabCount == 1,
-                    "This fixture must leave exactly one ordinary tab with Always show tabs off")
         try await wait("The tab row must disappear when only B remains") {
             host.layoutSubtreeIfNeeded()
             return find("tab-strip", in: host) == nil
@@ -154,11 +171,25 @@ import WebKit
         try require(model.pages.map(\.id) == ["B"] && model.activeID == "B", "Clicking content after row removal must preserve the remaining tab")
 
         model.pages = ["A", "B", "C"].map { PageRecord(id: $0, title: "Page " + $0, url: "about:blank") }
-        try await Task.sleep(for: .milliseconds(180))
+        // The row is mounting again after the single-tab state. Wait for its reveal.
+        try await Task.sleep(for: .milliseconds(420))
         host.layoutSubtreeIfNeeded()
         let close = try frame("tab-close-B", in: host)
         try await click(NSPoint(x: close.midX, y: close.midY), in: host, window: window)
-        try require(model.pages.map(\.id) == ["A", "C"], "The actual native B close button must close B only")
+        try require(model.pages.map(\.id) == ["A", "C"], "The actual native B close button must close B only: \(model.pages.map(\.id)), active=\(model.activeID), close=\(close)")
+    }
+
+    @MainActor private static func middle(_ type: NSEvent.EventType, at point: NSPoint, in host: NSView,
+                                          window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
+        guard let event = NSEvent.mouseEvent(with: type, location: host.convert(point, to: nil), modifierFlags: modifiers,
+                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .otherMouseUp ? 0 : 1),
+              let cg = event.cgEvent else { throw TestFailure(description: "Could not create native middle click") }
+        cg.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+        guard let click = NSEvent(cgEvent: cg), click.window === window, click.buttonNumber == 2 else {
+            throw TestFailure(description: "Middle button must target the isolated tab window")
+        }
+        NSApp.sendEvent(click)
     }
 
     @MainActor @discardableResult private static func click(_ point: NSPoint, in host: NSView, window: NSWindow,

@@ -9,6 +9,51 @@ struct AerIcon: View {
         case history, keyboard, externalArrow, download, privateWindow
     }
 
+    static var swallow: Path {
+        var p = Path()
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+        p.move(to: point(31, 34))
+        p.addQuadCurve(to: point(169, 105), control: point(113, 37))
+        p.addCurve(to: point(225, 101), control1: point(188, 94), control2: point(202, 94))
+        p.addQuadCurve(to: point(187, 131), control: point(203, 103))
+        p.addQuadCurve(to: point(204, 235), control: point(206, 167))
+        p.addCurve(to: point(130, 155), control1: point(193, 183), control2: point(159, 139))
+        p.addLine(to: point(52, 207))
+        p.addLine(to: point(102, 151))
+        p.addLine(to: point(35, 168))
+        p.addCurve(to: point(120, 100), control1: point(106, 137), control2: point(138, 131))
+        p.addQuadCurve(to: point(31, 34), control: point(96, 57))
+        p.closeSubpath()
+        return p
+    }
+
+    static func menuMark(in rect: CGRect) -> Path {
+        // The wallpaper bird runs off the canvas. Close its neck with a
+        // rounded sweep and enlarge the eye and dot for a 19-point glyph.
+        var bird = Path()
+        bird.move(to: CGPoint(x: 1.6, y: 15.6))
+        bird.addCurve(to: CGPoint(x: 9.1, y: 4.7), control1: CGPoint(x: 2.5, y: 11),
+                      control2: CGPoint(x: 4.4, y: 5.9))
+        bird.addCurve(to: CGPoint(x: 18.1, y: 9), control1: CGPoint(x: 13.3, y: 3.6),
+                      control2: CGPoint(x: 16.4, y: 5.9))
+        bird.addLine(to: CGPoint(x: 22, y: 10.2))
+        bird.addQuadCurve(to: CGPoint(x: 22, y: 11.3), control: CGPoint(x: 23.3, y: 10.8))
+        bird.addLine(to: CGPoint(x: 17.1, y: 12.8))
+        bird.addQuadCurve(to: CGPoint(x: 17, y: 13.7), control: CGPoint(x: 16.2, y: 13.1))
+        bird.addLine(to: CGPoint(x: 17.7, y: 14.1))
+        bird.addCurve(to: CGPoint(x: 10, y: 21.8), control1: CGPoint(x: 14.4, y: 16.4),
+                      control2: CGPoint(x: 15, y: 21.8))
+        bird.addCurve(to: CGPoint(x: 1.6, y: 15.6), control1: CGPoint(x: 6.3, y: 21.8),
+                      control2: CGPoint(x: 0.7, y: 20.2))
+        bird.closeSubpath()
+        let eye = Path(roundedRect: CGRect(x: -1.25, y: -2.2, width: 2.5, height: 4.4), cornerRadius: 1.25)
+        bird.addPath(eye, transform: CGAffineTransform(translationX: 13.4, y: 9.4).rotated(by: -21 * .pi / 180))
+        bird.addEllipse(in: CGRect(x: 17.6, y: 1.8, width: 4, height: 4))
+        let scale = min(rect.width, rect.height) / 24
+        return bird.applying(CGAffineTransform(translationX: rect.midX, y: rect.midY)
+            .scaledBy(x: scale, y: scale).translatedBy(x: -12, y: -12))
+    }
+
     let symbol: Symbol
 
     init(_ symbol: Symbol) {
@@ -17,7 +62,7 @@ struct AerIcon: View {
 
     var body: some View {
         AerIconShape(symbol: symbol)
-            .fill(ForegroundStyle())
+            .fill(ForegroundStyle(), style: FillStyle(eoFill: symbol == .menu))
             .aspectRatio(1, contentMode: .fit)
             .accessibilityHidden(true)
     }
@@ -81,10 +126,7 @@ private struct AerIconShape: Shape {
             line.addLine(to: CGPoint(x: 12, y: 18.5))
 
         case .menu:
-            for y: CGFloat in [6.5, 12, 17.5] {
-                line.move(to: CGPoint(x: 5, y: y))
-                line.addLine(to: CGPoint(x: 19, y: y))
-            }
+            return AerIcon.menuMark(in: rect)
 
         case .pin, .pinFilled:
             line.move(to: CGPoint(x: 7.5, y: 3.8))

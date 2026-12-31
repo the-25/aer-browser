@@ -194,6 +194,30 @@ enum TabLayout: String, Codable, CaseIterable, Identifiable {
     var sidebarWidth: CGFloat { self == .icons ? 54 : 188 }
 }
 
+enum SidebarMaterial: String, Codable, CaseIterable {
+    case standard, frosted, liquid
+
+    var title: String {
+        switch self {
+        case .standard: return "Standard"
+        case .frosted: return "Frosted"
+        case .liquid: return "Liquid Glass"
+        }
+    }
+}
+
+struct SidebarStyle: Codable, Equatable {
+    var material: SidebarMaterial = .standard
+    var intensity = 60
+    var autoHide = false
+    var revealDelay = 150
+    var hideDelay = 350
+
+    var isValid: Bool {
+        (0...100).contains(intensity) && (0...1000).contains(revealDelay) && (0...2000).contains(hideDelay)
+    }
+}
+
 enum TabSidebarWidth {
     static let minimum = 156
     static let maximum = 320
@@ -357,12 +381,7 @@ enum HomeChromeItem: String, Codable, CaseIterable, Identifiable {
 
     var titleKey: String {
         switch self {
-        case .tabs:
-            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_TAB_OVERVIEW_TESTING
-            return "Show the tab strip"
-            #else
-            return "Open tabs"
-            #endif
+        case .tabs: return "Show the tab strip"
         case .back: return "Back"
         case .forward: return "Forward"
         case .reload: return "Reload"
@@ -376,11 +395,144 @@ enum HomeChromeItem: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct AppBrand: Equatable {
+    enum Bird: String, CaseIterable {
+        case bird, swallow, dive
+        var title: String {
+            switch self {
+            case .bird: return "Bird"
+            case .swallow: return "Swallow"
+            case .dive: return "Dive"
+            }
+        }
+    }
+
+    enum Palette: String, CaseIterable {
+        case pearl, polar, sunset, silver
+        var title: String {
+            switch self {
+            case .pearl: return "Pearl"
+            case .polar: return "Polar night"
+            case .sunset: return "Sunset"
+            case .silver: return "Silver"
+            }
+        }
+    }
+
+    static let key = "appearance.appIcon"
+    static let wallpaperKey = "appearance.wallpaperBird"
+    static let wallpaperRightKey = "appearance.wallpaperBirdOnRight"
+
+    func isOnRight(_ preference: Bool?) -> Bool {
+        preference ?? (bird != .bird)
+    }
+
+    // An empty selection keeps following the app icon until a wallpaper is customized.
+    static func wallpaper(_ selection: String, icon: String) -> Self {
+        resolve(selection.isEmpty ? icon : selection)
+    }
+
+    var bird: Bird = .bird
+    var palette: Palette = .pearl
+    var name: String { "\(bird.rawValue)-\(palette.rawValue)" }
+
+    static func resolve(_ name: String?) -> Self {
+        guard let parts = name?.split(separator: "-", omittingEmptySubsequences: false),
+              parts.count == 2, let bird = Bird(rawValue: String(parts[0])),
+              let palette = Palette(rawValue: String(parts[1])) else { return Self() }
+        return Self(bird: bird, palette: palette)
+    }
+}
+
+struct WallpaperArtwork: Codable, Equatable {
+    // Empty follows the app icon. A nil side follows the silhouette.
+    var selection: String
+    var onRight: Bool?
+
+    static var shared: Self {
+        let defaults = UserDefaults.standard
+        let name = defaults.string(forKey: AppBrand.wallpaperKey) ?? ""
+        return Self(selection: name.isEmpty ? "" : AppBrand.resolve(name).name,
+                    onRight: defaults.object(forKey: AppBrand.wallpaperRightKey) as? Bool)
+    }
+}
+
+struct SpaceWallpaper: Codable, Equatable {
+    var artwork: WallpaperArtwork? = nil
+    var background: String
+    var colors: HomeBackgroundColors
+    var wallpaperID: UUID?
+}
+
 struct BrowserAppearance: Codable, Equatable {
     var tabLayout: TabLayout = .top
+    var iconsOnRight = false
+    var tabsOnRight: Bool { tabLayout == .right || (tabLayout == .icons && iconsOnRight) }
+    // Keep the saved top-tab preference while a sidebar occupies one corner.
+    var fixedBirdOnRight: Bool? {
+        tabLayout.isVertical && isControlVisible(.tabs) ? !tabsOnRight : nil
+    }
     var tabSidebarWidth: Int?
+    // Retain the legacy placement flags for round trips with older profiles.
     var moveToolbarButtonsWithTabs = false
-    var docksToolbarButtons: Bool { moveToolbarButtonsWithTabs && tabLayout.hasResizableSidebar }
+    var docksToolbarButtons: Bool { tabLayout.hasResizableSidebar }
+    var moveAddressBarWithTabs = false
+    var docksAddressBar: Bool { tabLayout.hasResizableSidebar }
+    var moveMusicIslandWithTabs = false
+    var docksMusicIsland: Bool { tabLayout.hasResizableSidebar }
+    var fullHeightPage = true
+    var usesFullHeightPage: Bool { docksToolbarButtons && docksAddressBar }
+    var fillWindow = false
+    // Keep decoding the old margin preference for profiles shared with older builds.
+    var fillsWindow: Bool { tabLayout.hasResizableSidebar }
+
+    private var sidebarStyle: SidebarStyle?
+    var sidebar: SidebarStyle {
+        get { sidebarStyle ?? SidebarStyle() }
+        set { sidebarStyle = newValue == SidebarStyle() ? nil : newValue }
+    }
+    var floatsSidebar: Bool { tabLayout.hasResizableSidebar && sidebar.autoHide }
+
+    private struct SidebarPreset: Codable, Equatable {
+        var tabSidebarWidth: Int? = 240
+        var moveToolbarButtonsWithTabs = true
+        var moveAddressBarWithTabs = true
+        var moveMusicIslandWithTabs = true
+        var fullHeightPage = true
+        var fillWindow = false
+        var sidebarStyle: SidebarStyle?
+    }
+
+    private var leftSidebar: SidebarPreset?
+    private var rightSidebar: SidebarPreset?
+
+    // The active sidebar lives in the original fields, including profiles saved before presets.
+    mutating func selectTabLayout(_ layout: TabLayout) {
+        // Choosing a position explicitly restores the strip hidden in Browser controls.
+        hiddenHomeItems.removeAll { $0 == .tabs }
+        guard layout != tabLayout else { return }
+        if tabLayout.hasResizableSidebar {
+            let current = SidebarPreset(tabSidebarWidth: tabSidebarWidth,
+                                        moveToolbarButtonsWithTabs: moveToolbarButtonsWithTabs,
+                                        moveAddressBarWithTabs: moveAddressBarWithTabs,
+                                        moveMusicIslandWithTabs: moveMusicIslandWithTabs,
+                                        fullHeightPage: fullHeightPage, fillWindow: fillWindow,
+                                        sidebarStyle: sidebarStyle)
+            if tabLayout == .left { leftSidebar = current } else { rightSidebar = current }
+        }
+        tabLayout = layout
+        guard layout.hasResizableSidebar else { return }
+        let preset = (layout == .left ? leftSidebar : rightSidebar) ?? SidebarPreset()
+        if layout == .left { leftSidebar = nil } else { rightSidebar = nil }
+        tabSidebarWidth = preset.tabSidebarWidth
+        moveToolbarButtonsWithTabs = preset.moveToolbarButtonsWithTabs
+        moveAddressBarWithTabs = preset.moveAddressBarWithTabs
+        moveMusicIslandWithTabs = preset.moveMusicIslandWithTabs
+        fullHeightPage = preset.fullHeightPage
+        fillWindow = preset.fillWindow
+        sidebarStyle = preset.sidebarStyle
+    }
+
     var navigationOnLeft = true
     var showSiteIcons = true
     var showReadingProgress = false
@@ -393,7 +545,10 @@ struct BrowserAppearance: Codable, Equatable {
     var showHomeLogo = true
     var showHomeSettingsButton = true
     var settingsGlass = true
+    var frostedGlass = false
+    var adaptiveGlass = false
     var glassStrength = 100
+    var wallpaperTransparency: Int?
     var settingsBackground: UInt32? = nil
     var animateSearchField = true
     var showSiteInformationInAddress = false
@@ -410,7 +565,9 @@ struct BrowserAppearance: Codable, Equatable {
     var downloadsPresentation: DownloadsPresentation = .panel
     var homeColors = HomeBackgroundColors()
     var winterWallpaper: String?
+    var brandWallpaper: String?
     var homeWallpaperID: UUID?
+    var spaceWallpapers: [String: SpaceWallpaper] = [:]
     var homePhotoSidebarLiquidGlass = false
     var passwordOptions = PasswordOptions()
     var tabDensity: TabDensity = .standard
@@ -419,22 +576,25 @@ struct BrowserAppearance: Codable, Equatable {
     var showPinnedUnreadCount = false
     var showSpaceButtons = false
     var hiddenHomeItems: [HomeChromeItem] = []
-    // Older profiles store the bar's master switch separately; rendering and Settings must agree.
-    func isToolbarItemEnabled(_ item: HomeChromeItem) -> Bool {
+
+    func isControlVisible(_ item: HomeChromeItem) -> Bool {
         !hiddenHomeItems.contains(item) && (item != .bookmarksBar || showBookmarksBar)
     }
+
     var shortcutOverrides: [String: String]?
 
     enum CodingKeys: String, CodingKey {
-        case tabLayout, tabSidebarWidth, moveToolbarButtonsWithTabs, navigationOnLeft, showSiteIcons, showReadingProgress, tabPressEffect, showBookmarksBar
+        case tabLayout, iconsOnRight, tabSidebarWidth, moveToolbarButtonsWithTabs, moveAddressBarWithTabs
+        case moveMusicIslandWithTabs, fullHeightPage, fillWindow, leftSidebar, rightSidebar, sidebarStyle
+        case navigationOnLeft, showSiteIcons, showReadingProgress, tabPressEffect, showBookmarksBar
         case interfaceAnimations, savePower, alwaysShowTabs, darkenLightPages
         case showHomeLogo, showHomeSettingsButton, settingsGlass, animateSearchField, tabBehavior
         case showSiteInformationInAddress, alwaysShowAddressBar, loadBackgroundTabsOnSelection, askExternalLinkSpace
-        case glassStrength, settingsBackground
+        case frostedGlass, adaptiveGlass, glassStrength, wallpaperTransparency, settingsBackground
         case defaultPageZoom
         case tabSleepInterval, tabSleepExceptions, dimSleepingTabs, tabAutoCloseInterval
         case downloadButtonVisibility, tabDensity, showTabNumbers, hiddenHomeItems, shortcutOverrides
-        case showActiveTabDomain, showPinnedUnreadCount, showSpaceButtons, downloadsPresentation, homeColors, winterWallpaper, homeWallpaperID, homePhotoSidebarLiquidGlass
+        case showActiveTabDomain, showPinnedUnreadCount, showSpaceButtons, downloadsPresentation, homeColors, winterWallpaper, brandWallpaper, homeWallpaperID, homePhotoSidebarLiquidGlass, spaceWallpapers
         case passwordOptions
     }
 
@@ -443,11 +603,29 @@ struct BrowserAppearance: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         tabLayout = try values.decode(TabLayout.self, forKey: .tabLayout)
+        iconsOnRight = try values.decodeIfPresent(Bool.self, forKey: .iconsOnRight) ?? false
         tabSidebarWidth = try values.decodeIfPresent(Int.self, forKey: .tabSidebarWidth)
-        if let tabSidebarWidth, !(TabSidebarWidth.minimum...TabSidebarWidth.maximum).contains(tabSidebarWidth) {
-            throw DecodingError.dataCorruptedError(forKey: .tabSidebarWidth, in: values, debugDescription: "Invalid sidebar width.")
+        leftSidebar = try values.decodeIfPresent(SidebarPreset.self, forKey: .leftSidebar)
+        rightSidebar = try values.decodeIfPresent(SidebarPreset.self, forKey: .rightSidebar)
+        sidebarStyle = try values.decodeIfPresent(SidebarStyle.self, forKey: .sidebarStyle)
+        for style in [sidebarStyle, leftSidebar?.sidebarStyle, rightSidebar?.sidebarStyle].compactMap({ $0 }) {
+            guard style.isValid else {
+                throw DecodingError.dataCorruptedError(forKey: .sidebarStyle, in: values, debugDescription: "Invalid sidebar intensity or delay.")
+            }
+        }
+        let widths: [(CodingKeys, Int?)] = [(.tabSidebarWidth, tabSidebarWidth),
+                                            (.leftSidebar, leftSidebar?.tabSidebarWidth),
+                                            (.rightSidebar, rightSidebar?.tabSidebarWidth)]
+        for (key, width) in widths {
+            if let width, !(TabSidebarWidth.minimum...TabSidebarWidth.maximum).contains(width) {
+                throw DecodingError.dataCorruptedError(forKey: key, in: values, debugDescription: "Invalid sidebar width.")
+            }
         }
         moveToolbarButtonsWithTabs = try values.decodeIfPresent(Bool.self, forKey: .moveToolbarButtonsWithTabs) ?? false
+        moveAddressBarWithTabs = try values.decodeIfPresent(Bool.self, forKey: .moveAddressBarWithTabs) ?? false
+        moveMusicIslandWithTabs = try values.decodeIfPresent(Bool.self, forKey: .moveMusicIslandWithTabs) ?? false
+        fullHeightPage = try values.decodeIfPresent(Bool.self, forKey: .fullHeightPage) ?? true
+        fillWindow = try values.decodeIfPresent(Bool.self, forKey: .fillWindow) ?? false
         navigationOnLeft = try values.decode(Bool.self, forKey: .navigationOnLeft)
         showSiteIcons = try values.decode(Bool.self, forKey: .showSiteIcons)
         showReadingProgress = try values.decode(Bool.self, forKey: .showReadingProgress)
@@ -460,9 +638,15 @@ struct BrowserAppearance: Codable, Equatable {
         showHomeLogo = try values.decodeIfPresent(Bool.self, forKey: .showHomeLogo) ?? true
         showHomeSettingsButton = try values.decodeIfPresent(Bool.self, forKey: .showHomeSettingsButton) ?? true
         settingsGlass = try values.decodeIfPresent(Bool.self, forKey: .settingsGlass) ?? true
+        frostedGlass = try values.decodeIfPresent(Bool.self, forKey: .frostedGlass) ?? false
+        adaptiveGlass = try values.decodeIfPresent(Bool.self, forKey: .adaptiveGlass) ?? false
         glassStrength = try values.decodeIfPresent(Int.self, forKey: .glassStrength) ?? 100
         guard (0...100).contains(glassStrength) else {
             throw DecodingError.dataCorruptedError(forKey: .glassStrength, in: values, debugDescription: "Glass strength must be between 0 and 100.")
+        }
+        wallpaperTransparency = try values.decodeIfPresent(Int.self, forKey: .wallpaperTransparency)
+        if let wallpaperTransparency, !(0...100).contains(wallpaperTransparency) {
+            throw DecodingError.dataCorruptedError(forKey: .wallpaperTransparency, in: values, debugDescription: "Wallpaper transparency must be between 0 and 100.")
         }
         settingsBackground = try values.decodeIfPresent(UInt32.self, forKey: .settingsBackground)
         if let settingsBackground, settingsBackground > 0xFFFFFF {
@@ -485,8 +669,13 @@ struct BrowserAppearance: Codable, Equatable {
         guard homeColors.hasValidColors else {
             throw DecodingError.dataCorruptedError(forKey: .homeColors, in: values, debugDescription: "Expected 24-bit RGB colors.")
         }
+        brandWallpaper = try values.decodeIfPresent(String.self, forKey: .brandWallpaper)
         winterWallpaper = try values.decodeIfPresent(String.self, forKey: .winterWallpaper)
         homeWallpaperID = try values.decodeIfPresent(UUID.self, forKey: .homeWallpaperID)
+        spaceWallpapers = try values.decodeIfPresent([String: SpaceWallpaper].self, forKey: .spaceWallpapers) ?? [:]
+        guard spaceWallpapers.values.allSatisfy({ $0.colors.hasValidColors }) else {
+            throw DecodingError.dataCorruptedError(forKey: .spaceWallpapers, in: values, debugDescription: "Expected 24-bit RGB colors.")
+        }
         homePhotoSidebarLiquidGlass = try values.decodeIfPresent(Bool.self, forKey: .homePhotoSidebarLiquidGlass) ?? false
         passwordOptions = try values.decodeIfPresent(PasswordOptions.self, forKey: .passwordOptions) ?? PasswordOptions()
         tabDensity = try values.decodeIfPresent(TabDensity.self, forKey: .tabDensity) ?? .standard
@@ -515,6 +704,15 @@ struct Preferences: Codable, Equatable {
     var askDownloadLocation: Bool = true
     var confirmBeforeQuitting: Bool = false
     var appearance = BrowserAppearance()
+
+    // Keep existing photos and custom colors opaque until the first explicit adjustment.
+    var wallpaperTransparency: Int {
+        get {
+            if let value = appearance.wallpaperTransparency { return value }
+            return homeBackground == "custom" || appearance.homeColors.mode != .preset ? 0 : 100
+        }
+        set { appearance.wallpaperTransparency = newValue }
+    }
 
     init(theme: String = "system", searchEngine: String = "google", motionDuration: Double = 0.24, palette: String = "sage", language: String = "en", blockAds: Bool = true, adBlockExceptions: [String] = []) {
         self.theme = theme
@@ -581,6 +779,10 @@ struct SplitLayoutNodeState: Codable, Equatable {
 }
 
 struct BrowserSpace: Codable, Identifiable, Equatable {
+    static let monochrome = 6
+    static let black = 7
+    static let colorRange = 0...black
+
     let id: String
     var name: String
     var symbol: String
@@ -638,6 +840,9 @@ extension Snapshot {
 
 enum BrowserPanel: String, Identifiable {
     case history, settings, downloads, createSpace
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_SAVED_TAB_SETS_TESTING
+    case savedTabSets
+    #endif
     var id: String { rawValue }
 }
 

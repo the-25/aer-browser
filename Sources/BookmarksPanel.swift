@@ -54,6 +54,7 @@ import SwiftUI
 @MainActor struct BookmarksButton: View {
     @Environment(\.toolbarDockActionGate) private var canAct
     @Environment(\.toolbarDockPaintOpacity) private var dockPaint
+    @Environment(\.toolbarGlyphs) private var glyphs
     @ObservedObject var model: BrowserModel
     let palette: AerPalette
     @Binding var presented: Bool
@@ -61,8 +62,7 @@ import SwiftUI
 
     var body: some View {
         Button { if canAct?() != false { model.toggleBookmarksPanel($presented) } } label: {
-            Image(systemName: "bookmark")
-                .font(.system(size: 17, weight: .regular))
+            glyphs.bookmark
                 .frame(width: controlWidth, height: 32).contentShape(Rectangle())
         }
         .aerInteractive(selection: presented ? palette.accent : nil)
@@ -187,7 +187,6 @@ private extension BrowserModel {
             }
         }
         .frame(width: 340)
-        .background(palette.floating)
         .foregroundStyle(palette.ink)
     }
     private func perform(_ action: () async throws -> Void) async {
