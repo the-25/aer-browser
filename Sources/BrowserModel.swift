@@ -358,6 +358,10 @@ import WebKit
     var profileCreatedAt: Date? { isPrivate ? nil : store.profileCreatedAt }
     private let siteIconCache: SiteIconCache?
     private let websiteDataStore: WKWebsiteDataStore
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_DNS_TESTING
+    private lazy var dnsRecovery = DNSRecovery(store: websiteDataStore)
+    private var pendingDNSRetries = 0
+    #endif
     let contentBlocker: ContentBlocker
     private let usesBundledRules: Bool
     let downloads: DownloadManager
@@ -2351,6 +2355,9 @@ import WebKit
         pageFind.shutdown()
         pagePrint.shutdown()
         passwords.shutdown()
+        #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_DNS_TESTING
+        dnsRecovery.stop()
+        #endif
         extensionHost?.shutdown()
         extensionHost = nil
         onNewPrivateWindow = nil
@@ -2419,6 +2426,36 @@ import WebKit
 
     func goBack() { if !browsingBlocked && !isUtilityTabSelected { livePages[activeID]?.webView.goBack() } }
     func goForward() { if !browsingBlocked && !isUtilityTabSelected { livePages[activeID]?.webView.goForward() } }
+    #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_DNS_TESTING
+    // Retry the original tab, even if a different tab gains focus while
+    // Network.framework is preparing the shared listener.
+    func startDNSRetry(for page: WebPage, url: URL, failureMessage: String) -> Bool {
+        guard !isPrivate, !browsingBlocked, livePages[page.id] === page,
+              let host = DNSRecovery.candidate(url), dnsRecovery.canEnable(host) else { return false }
+        let generation = page.navigationGeneration
+        pendingDNSRetries += 1
+        Task { [weak page] in
+            defer {
+                pendingDNSRetries -= 1
+                if pendingDNSRetries == 0 { dnsRecovery.stopIfUnused() }
+            }
+            guard let page, livePages[page.id] === page, page.navigationGeneration == generation else { return }
+            do {
+                try await dnsRecovery.prepare()
+                guard livePages[page.id] === page, page.navigationGeneration == generation else { return }
+                guard !browsingBlocked else { throw URLError(.cancelled) }
+                try dnsRecovery.enable(host)
+                page.retryWithEncryptedDNS(url)
+            } catch {
+                guard livePages[page.id] === page, page.navigationGeneration == generation else { return }
+                page.finishDNSPreparation()
+                navigationFailed(page.id, message: failureMessage)
+            }
+        }
+        return true
+    }
+    #endif
+
     func reloadOrStop() {
         guard !browsingBlocked, !isUtilityTabSelected else { return }
         guard let page = livePages[activeID] else { return }

@@ -19,13 +19,15 @@ import Darwin
         }
         _ = NSApplication.shared
         for (code, text) in [(NSURLErrorTimedOut, "too long"), (NSURLErrorNotConnectedToInternet, "offline"),
-                             (NSURLErrorCannotFindHost, "connect"), (NSURLErrorServerCertificateUntrusted, "secure"),
+                             (NSURLErrorCannotFindHost, "DNS"), (NSURLErrorDNSLookupFailed, "DNS"),
+                             (NSURLErrorCannotConnectToHost, "connect"), (NSURLErrorServerCertificateUntrusted, "secure"),
                              (NSURLErrorHTTPTooManyRedirects, "redirected")] {
             let localized = NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: "System-language message"])
             try require(WebPage.navigationFailureMessage(for: localized).contains(text), "Browser network status uses the selected English copy")
         }
         try require(WebPage.navigationFailureMessage(for: NSError(domain: "Other", code: 1, userInfo: [NSLocalizedDescriptionKey: "Private diagnostic text"])) == "Couldn't load this page. Check the address or try again.",
                     "Unknown errors must not expose localized system diagnostic text in browser chrome")
+        try await checkDNSRecovery()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aer-web-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let coreStore = CoreStore(databaseURL: folder.appendingPathComponent("test.sqlite3"))
@@ -46,6 +48,7 @@ import Darwin
         model.navigate(url)
         guard let view = model.webView(for: model.activeID) else { throw testError("HTTP navigation did not create a WebView") }
         try await waitForTitle("GET result", view)
+        try await checkSupersededDNSRetry(model, view: view, url: url)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = Data("q=test".utf8)
@@ -206,6 +209,75 @@ import Darwin
         print("PASS: return a pinned tab to its original address, retain the native view and restore unloaded pins")
     }
 
+    @MainActor static func checkDNSRecovery() async throws {
+        for code in [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed] {
+            try require(WebPage.allowsDNSRetry(NSError(domain: NSURLErrorDomain, code: code), provisional: true, canReload: true), "Recognize DNS failure")
+            try require(!WebPage.allowsDNSRetry(NSError(domain: "Other", code: code), provisional: true, canReload: true), "Require URL error domain")
+        }
+        let failure = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost)
+        try require(!WebPage.allowsDNSRetry(failure, provisional: true, canReload: false), "Do not retry a submitted form")
+        try require(!WebPage.allowsDNSRetry(failure, provisional: false, canReload: true), "Require a provisional failure")
+        try require(!WebPage.allowsDNSRetry(failure, provisional: true, canReload: true, isRetry: true),
+                    "A DNS retry that fails after a redirect must not start a second retry")
+        for code in [NSURLErrorCannotConnectToHost, NSURLErrorTimedOut, NSURLErrorServerCertificateUntrusted,
+                     NSURLErrorNotConnectedToInternet, NSURLErrorCancelled] {
+            try require(!WebPage.allowsDNSRetry(NSError(domain: NSURLErrorDomain, code: code), provisional: true, canReload: true), "Keep non-DNS errors separate")
+        }
+        for input in ["http://example.org", "https://user@example.org", "https://example.org:1234",
+                      "https://localhost", "https://printer.local", "https://office.internal", "https://127.0.0.1",
+                      "https://192.168.1.1", "https://[::1]", "https://host.onion", "https://host.local."] {
+            try require(DNSRecovery.candidate(URL(string: input)) == nil, "Unsafe retry destination: " + input)
+        }
+        let host = DNSRecovery.candidate(URL(string: "https://Example.org:443/path?token=secret#part"))
+        try require(host == "example.org", "Only the normalized hostname may reach the resolver")
+        let hosts: Set<String> = ["example.org"]
+        try require(DNSRecovery.connectHost("CONNECT example.org:443 HTTP/1.1", allowed: hosts) == "example.org",
+                    "Allow an exact HTTPS authority")
+        for line in ["CONNECT img.example.org:443 HTTP/1.1", "CONNECT example.org:8080 HTTP/1.1",
+                     "CONNECT example.org.evil:443 HTTP/1.1", "GET / HTTP/1.1"] {
+            try require(DNSRecovery.connectHost(line, allowed: hosts) == nil, "Reject unselected destination")
+        }
+        let store = WKWebsiteDataStore.nonPersistent()
+        let other = WKWebsiteDataStore.nonPersistent()
+        let recovery = DNSRecovery(store: store)
+        defer { recovery.stop() }
+        try await recovery.prepare()
+        try require(store.proxyConfigurations.isEmpty, "Starting the listener alone cannot route requests")
+        if recovery.canEnable("example.org") {
+            try recovery.enable("example.org")
+            try recovery.enable("example.org") // Another tab may already be waiting on the same listener.
+            try require(store.proxyConfigurations.count == 1 &&
+                        Set(store.proxyConfigurations[0].matchDomains) == ["example.org", "www.example.org"],
+                        "Scope the retry to the selected site and its www address")
+            try require(!recovery.canEnable("example.org") && other.proxyConfigurations.isEmpty,
+                        "No repeated automatic retry or access from another profile")
+            recovery.stop()
+            try require(store.proxyConfigurations.isEmpty, "Closing the session restores normal routing")
+        }
+        print("PASS: DNS retry classification, hostname filtering and WebKit session isolation")
+    }
+
+    @MainActor static func checkSupersededDNSRetry(_ model: BrowserModel, view: WKWebView, url: URL) async throws {
+        guard let page = view.navigationDelegate as? WebPage, let failed = URL(string: "https://example.org/") else {
+            throw testError("DNS retry fixture needs a live tab")
+        }
+        let store = view.configuration.websiteDataStore
+        let allowed = DNSRecovery(store: store).canEnable("example.org")
+        guard let navigation = view.load(URLRequest(url: url)) else { throw testError("Missing local navigation") }
+        page.webView(view, didStartProvisionalNavigation: navigation)
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost,
+                            userInfo: [NSURLErrorFailingURLErrorKey: failed])
+        page.webView(view, didFailProvisionalNavigation: navigation, withError: error)
+        let scheduled = model.loading && model.pageError == nil
+        // Supersede synchronously, before the task can route a request outside the fixture.
+        model.navigate(url)
+        try require(scheduled == allowed, "Automatic retry must respect the system proxy")
+        try await waitForReadyDocument("GET result", model: model, view: view)
+        try require(store.proxyConfigurations.isEmpty && model.pageError == nil && view.url == url,
+                    "A later navigation must invalidate the queued DNS retry")
+        print("PASS: a new navigation cancels a queued DNS retry without changing routes")
+    }
+
     @MainActor static func checkFailedNavigationRetry(_ model: BrowserModel, store: CoreStore, port: Int) async throws {
         _ = try await URLSession.shared.data(from: fixtureURL(port, path: "/retry-control?allow=false"))
         model.navigate(try fixtureURL(port, path: "/post"))
@@ -218,6 +290,8 @@ import Darwin
             try await Task.sleep(for: .milliseconds(100))
         }
         try require(model.pageError != nil && !model.loading, "The replacement navigation must fail before Retry")
+        try require(view.configuration.websiteDataStore.proxyConfigurations.isEmpty,
+                    "Transport failures must not activate encrypted DNS")
         try require(model.activePage?.url == destination.absoluteString,
                     "A failed replacement must retain its destination instead of the previous committed URL")
         let snapshot = try await store.execute(["op": "snapshot"])

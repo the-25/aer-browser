@@ -854,6 +854,7 @@ enum AerL10n {
         "This page took too long to respond. Try again.": "Страница слишком долго не отвечает. Попробуйте снова.",
         "You're offline. Check your internet connection and try again.": "Нет подключения к интернету. Проверьте соединение и попробуйте снова.",
         "The connection was interrupted. Try again.": "Соединение прервано. Попробуйте снова.",
+        "DNS couldn't find this website. Check the address or try another network.": "DNS не нашёл сайт. Проверьте адрес или попробуйте другую сеть.",
         "Couldn't connect to this website. Check the address and try again.": "Не удалось подключиться к сайту. Проверьте адрес и попробуйте снова.",
         "Couldn't establish a secure connection to this website.": "Не удалось установить защищённое соединение с сайтом.",
         "This website redirected too many times.": "Сайт выполнил слишком много перенаправлений.",

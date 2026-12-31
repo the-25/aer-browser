@@ -34,6 +34,8 @@ Install Xcode and stable Rust on an Apple silicon Mac running macOS 14 or later.
 
 History and bookmarks stay on your Mac. WebKit manages site data. Saved passwords go in Keychain. There’s no account, telemetry or cloud sync.
 
+If a regular window cannot resolve an HTTPS site, aer. retries once using encrypted DNS with Cloudflare as the fallback resolver. Cloudflare may receive the hostname. The route applies to that host and its www address until the window closes. Private windows and connections with a configured system proxy skip this retry.
+
 Passkeys are unavailable. Selected Chrome Web Store extensions work on macOS 15.4 or later. [Privacy policy](https://aer.beauty/privacy)
 
 </details>

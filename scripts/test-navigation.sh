@@ -31,6 +31,6 @@ cp Resources/Info.plist .build/tests/NavigationTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName aer navigation checks' .build/tests/NavigationTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName aer navigation checks' .build/tests/NavigationTests.app/Contents/Info.plist
 /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable navigation-checks' .build/tests/NavigationTests.app/Contents/Info.plist
-compile_aer_app_test .build/module-cache Tests/WebNavigationTests.swift \
+compile_aer_app_test .build/module-cache -D AER_DNS_TESTING Tests/WebNavigationTests.swift \
     -o .build/tests/NavigationTests.app/Contents/MacOS/navigation-checks
 .build/tests/NavigationTests.app/Contents/MacOS/navigation-checks "$(cat "$AER_PORT_FILE")"

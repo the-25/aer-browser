@@ -275,6 +275,8 @@ enum PageReveal {
     private var iconRequested = false
     private var navigationURL: URL?
     private var pendingActionURL: URL?
+    private var preparingDNSRetry = false
+    private weak var dnsRetryNavigation: WKNavigation?
     private var committedDocumentURL: URL?
     private var stopped = false
     private var contentBlockingURL: URL?
@@ -303,7 +305,7 @@ enum PageReveal {
 
     // WebKit includes outstanding images and frames in isLoading. Chrome tracks
     // the main document becoming usable while those requests keep running.
-    var showsNavigationLoading: Bool { navigationIsPending && webView.isLoading }
+    var showsNavigationLoading: Bool { preparingDNSRetry || (navigationIsPending && webView.isLoading) }
     var toolbarColor: NSColor? {
         guard !stopped else { return nil }
         guard documentCommitted else { return lastToolbarColor }
@@ -693,7 +695,7 @@ enum PageReveal {
         guard let url = request.url else { return }
         cancelContentPolicies()
         dismissPendingDialogs()
-        pendingNavigationCanReload = true
+        pendingNavigationCanReload = request.httpMethod == "GET"
         clearPendingScrollPosition()
         navigationURL = url
         // Keep the existing document at its own zoom until another host commits.
@@ -701,6 +703,18 @@ enum PageReveal {
         if committedDocumentURL == nil { model?.applySiteZoom(id, url: url) }
         beginNavigation()
         activeNavigation = webView.load(request)
+    }
+
+    func retryWithEncryptedDNS(_ url: URL) {
+        load(url)
+        // A redirect is still part of this navigation, even if the host changes.
+        dnsRetryNavigation = activeNavigation
+        model?.webStateChanged(id)
+    }
+
+    func finishDNSPreparation() {
+        preparingDNSRetry = false
+        model?.webStateChanged(id)
     }
 
     func reload() {
@@ -934,6 +948,7 @@ enum PageReveal {
     }
 
     private func beginNavigation() {
+        preparingDNSRetry = false
         permitsSnapshot = false
         if navigationGeneration != wakeStartGeneration || navigationURL != wakeURL { dismissWakeCover() }
         webView.layer?.removeAnimation(forKey: PageReveal.animationKey)
@@ -951,6 +966,7 @@ enum PageReveal {
     }
 
     private func endNavigation() {
+        preparingDNSRetry = false
         dismissWakeCover()
         webView.layer?.removeAnimation(forKey: PageReveal.animationKey)
         model?.pageFind.invalidate(webView)
@@ -984,7 +1000,7 @@ enum PageReveal {
         endNavigation()
         restoreDocumentContentBlocking()
         model?.applySiteZoom(id, url: committedDocumentURL)
-        report(error)
+        report(error, provisional: true, isRetry: navigation === dnsRetryNavigation)
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard navigation === activeNavigation else { return }
@@ -993,7 +1009,7 @@ enum PageReveal {
         model?.applySiteZoom(id, url: committedDocumentURL)
         report(error)
     }
-    private func report(_ error: Error) {
+    private func report(_ error: Error, provisional: Bool = false, isRetry: Bool = false) {
         let nsError = error as NSError
         guard nsError.code != NSURLErrorCancelled else {
             navigationURL = nil
@@ -1002,6 +1018,14 @@ enum PageReveal {
         }
         if let failedURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL {
             navigationURL = failedURL
+            #if AER_RELEASE_FEATURES || AER_BUILD_PREVIEW || AER_DNS_TESTING
+            if Self.allowsDNSRetry(nsError, provisional: provisional, canReload: pendingNavigationCanReload, isRetry: isRetry),
+               model?.startDNSRetry(for: self, url: failedURL, failureMessage: Self.navigationFailureKey(for: error)) == true {
+                preparingDNSRetry = true
+                model?.webStateChanged(id)
+                return
+            }
+            #endif
         }
         model?.webStateChanged(id)
         model?.navigationFailed(id, message: Self.navigationFailureKey(for: error))
@@ -1010,6 +1034,11 @@ enum PageReveal {
     /// Browser status follows the app language without changing website text.
     static func navigationFailureMessage(for error: Error) -> String {
         AerL10n.string(navigationFailureKey(for: error))
+    }
+
+    static func allowsDNSRetry(_ error: NSError, provisional: Bool, canReload: Bool, isRetry: Bool = false) -> Bool {
+        provisional && canReload && !isRetry && error.domain == NSURLErrorDomain &&
+            [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(error.code)
     }
 
     private static func navigationFailureKey(for error: Error) -> String {
@@ -1024,7 +1053,9 @@ enum PageReveal {
             return "You're offline. Check your internet connection and try again."
         case NSURLErrorNetworkConnectionLost:
             return "The connection was interrupted. Try again."
-        case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            return "DNS couldn't find this website. Check the address or try another network."
+        case NSURLErrorCannotConnectToHost:
             return "Couldn't connect to this website. Check the address and try again."
         case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateHasBadDate,
              NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
