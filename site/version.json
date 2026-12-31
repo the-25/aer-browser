@@ -1,11 +1,11 @@
 {
-  "version": "1.4",
-  "date": "2026-12-31",
-  "dmgUrl": "https://aer.beauty/download/aer-1.4.dmg",
-  "sha256": "8540983eb3a7f4728769f46ddf14de250cc3cc11d0d6817d8c69c8b19b4bd583",
-  "size": 6256994,
+  "version": "1.4.1",
+  "date": "2027-01-01",
+  "dmgUrl": "https://aer.beauty/download/aer-1.4.1.dmg",
+  "sha256": "5b4ae6161d2f5163935eb92a935185e086bf9d7b5fef0207e34b62a03d3fc493",
+  "size": 6274960,
   "minimumMacOS": "14.0",
   "architecture": "arm64",
   "platform": "Apple Silicon",
-  "sha256Url": "https://aer.beauty/download/aer-1.4.dmg.sha256"
+  "sha256Url": "https://aer.beauty/download/aer-1.4.1.dmg.sha256"
 }

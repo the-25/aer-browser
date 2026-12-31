@@ -27,7 +27,7 @@
 <div class="tools"><a href="https://github.com/the-25/aer-browser">GitHub <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M3 3h10v10"/></svg></a>
 <button id="theme" aria-label="Dark mode" aria-pressed="false" title="Toggle light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path fill="currentColor" stroke="none" d="M12 3a9 9 0 0 1 0 18Z"/></svg></button></div>
 </header>
-<noscript><p class="wrap"><a class="pill" href="/download/aer-1.4.dmg" download>Download beta 1.4</a> · <a href="/install">Installation guide</a></p></noscript>
+<noscript><p class="wrap"><a class="pill" href="/download/aer-1.4.1.dmg" download>Download beta 1.4.1</a> · <a href="/install">Installation guide</a></p></noscript>
 <main class="wrap guide">
   <a href="./">Back to aer.</a>
   <h1>Privacy</h1>
@@ -37,6 +37,8 @@
 
   <h2>Network connections</h2>
   <p>aer. connects to the sites you visit, sends searches to your selected search engine (Google by default; Yandex is also available), and fetches site icons. Websites can make their own network requests and use cookies. aer. has no account, cloud sync, telemetry, or analytics. At launch, aer. automatically checks for updates and downloads the DMG only with your approval.</p>
+
+  <p>If a regular window cannot resolve an HTTPS site, aer. retries once using encrypted DNS with Cloudflare as the fallback resolver. Cloudflare may receive the hostname. The route applies to that host and its www address until the window closes. Private windows and connections with a configured system proxy skip this retry. DNS queries contain no URL path, query string or cookies.</p>
 
   <h2>This website</h2>
   <p>This is a static website. It stores your installation language locally and your theme for the session. It sets no cookies and runs no analytics. The hosting provider may keep technical request logs. GitHub handles requests when you follow a GitHub link or download a release asset hosted there.</p>
@@ -68,16 +70,16 @@
 <div class="platforms" role="group" aria-label="Platform"><button aria-pressed="true">Mac</button><button aria-pressed="false">Windows</button></div>
 <div class="systems">
 <div id="mac">
-<p>Beta 1.4 · 6.3 MB<br>Apple silicon · macOS 14 or later</p>
-<a class="pill" href="/download/aer-1.4.dmg" download>Download DMG</a>
+<p>Beta 1.4.1 · 6.3 MB<br>Apple silicon · macOS 14 or later</p>
+<a class="pill" href="/download/aer-1.4.1.dmg" download>Download DMG</a>
 <div class="steps">
 <div><div class="illustration"><img src="media/aer.svg?v=bird-1" alt="">→<svg viewBox="0 0 80 66" aria-hidden="true"><path d="M1 8Q1 2 7 2H29L38 10H72Q79 10 79 16V57Q79 63 72 63H7Q1 63 1 57Z" fill="#56b8ee"/><rect x="1" y="15" width="78" height="48" rx="6" fill="#8cd6fc"/><path d="M31 51 45 26M37 26 51 51M26 44H55" stroke="#247ebc" stroke-width="4" stroke-linecap="round"/></svg></div>
 <h3>1. Move to Applications</h3><p>Verify the DMG, open it and drag aer into Applications.</p></div>
 <div><div class="illustration"><div class="notice"><img src="media/aer.svg?v=bird-1" alt="">“aer” Not Opened<span>Done</span></div></div>
 <h3>2. First launch</h3><p>Apple hasn’t notarized this beta. If macOS blocks it, check the <a href="/install">installation guide ↗</a>.</p></div>
 </div><details class="checksum"><summary>Verify the download</summary>Run this command in the folder containing the disk image and compare the result with the SHA-256 below.
-<code>shasum -a 256 aer-1.4.dmg</code>
-<code>8540983eb3a7f4728769f46ddf14de250cc3cc11d0d6817d8c69c8b19b4bd583</code><a href="/download/aer-1.4.dmg.sha256" download>Download SHA-256</a></details></div>
+<code>shasum -a 256 aer-1.4.1.dmg</code>
+<code>5b4ae6161d2f5163935eb92a935185e086bf9d7b5fef0207e34b62a03d3fc493</code><a href="/download/aer-1.4.1.dmg.sha256" download>Download SHA-256</a></details></div>
 <div id="windows" inert><div class="mystery">?</div><h3>Windows?</h3><p>For now, aer is only available on Mac.<br>There’s no Windows build or release date.</p><a href="/releases">See updates →</a></div>
 </div>
 
